@@ -124,7 +124,7 @@ GX4000::GX4000() {
         // WHOLE HSYNC (§15.1 p.146, "over a length R3 usec"), and only the end was being
         // delayed here, which stretched every pulse by a usec (GateArray::cHsyncFallArmed).
         if (hsyncDelay > 0) { gateArray->armCHsyncFall(hsyncDelay); gateArrayHsyncPending = hsyncDelay + 1; }
-        else { gateArray->onHsync(); if (plusHardware) asic->onHsyncEnd(((crtc->vertical & 0x3f) << 3) | (crtc->raster & 7)); }
+        else gateArray->onHsync();
         crtc->gateArrayBlanking = gateArray->blanking();   // ACCC §16.2.1
         // ACCC §16.1: C-SYNC reaches the monitor when V26 reaches 2, two HSYNCs
         // after the CRTC raised VSYNC.
@@ -170,6 +170,12 @@ GX4000::GX4000() {
         gateArray->cancelHsyncStart();
         crtc->gateArrayBlanking = gateArray->blanking();
     };
+    // The Plus PRI on an HSYNC that runs past R0: the new line starts with the HSYNC still on
+    // (PlusAsic::onHsyncStart has the measurements). crtc->hsync is the state after the
+    // last character of the old line, so it is true when the HSYNC goes on into C0=0.
+    o.onScanline = [this](int) {
+        if (plusHardware && crtc->hsync) asic->onLineStartInHsync(((crtc->vertical & 0x3f) << 3) | (crtc->raster & 7));
+    };
     o.onCharacterStart = [this]() {
         captureRasterCharacter();
         if (onBeamCharacter && plusHardware == false) onBeamCharacter();
@@ -178,17 +184,6 @@ GX4000::GX4000() {
         ubMicros++;                                   // (the Ultraboost's event clock)
         if (gateArrayHsyncPending > 0 && --gateArrayHsyncPending == 0) {
             gateArray->onHsync();                         // ACCC §27.6.5 (ASIC lag)
-            if (plusHardware) {
-                // CPCSE_TRACE_PRI=<n>: the first n HSYNC ends on a PRI line, with the line and C0 they see
-                static long priTrace = std::getenv("CPCSE_TRACE_PRI") ? std::atol(std::getenv("CPCSE_TRACE_PRI")) : 0;
-                const int line = ((crtc->vertical & 0x3f) << 3) | (crtc->raster & 7);
-                if (priTrace > 0 && asic->rasterInterruptEnabled() && (line == asic->rasterInterruptLine || line + 1 == asic->rasterInterruptLine)) {
-                    priTrace -= 1;
-                    std::printf("PRI f%d hsync end: line %d C0=%d C4=%d C9=%d PRI=%d R2=%d R3=%d\n", crtc->frame, line, crtc->horizontal,
-                                crtc->vertical, crtc->raster, asic->rasterInterruptLine, crtc->registers[2], crtc->registers[3] & 15);
-                }
-                asic->onHsyncEnd(line);
-            }
             crtc->gateArrayBlanking = gateArray->blanking();
         }
         gateArray->onCrtcVsyncPin(crtc->vsync);          // ACCC §16.2.3 / p.164 (CRTC 3/4)
@@ -279,6 +274,7 @@ GX4000::GX4000() {
         static long from = 0;
         budget = std::atol(want);
         from = std::getenv("CPCSE_TRACE_ASIC_FROM") ? std::atol(std::getenv("CPCSE_TRACE_ASIC_FROM")) : 0;
+        asic->traceAsicPalette = std::getenv("CPCSE_TRACE_ASIC_PAL") != nullptr;
         asic->onRegisterWrite = [this](int address, int value) {
             if (budget <= 0 || crtc->frame < from) return;
             budget -= 1;

@@ -107,7 +107,8 @@ void PlusAsic::writeAsicRam(int address, int value) { writeAsicRam(address, valu
 void PlusAsic::writeAsicRam(int address, int value, int previous) {
     value &= 0xff;
     if (onPaletteWrite && address >= 0x2400 && address < 0x2440) onPaletteWrite(onPaletteWriteContext, address, value);
-    if (onRegisterWrite && address >= 0x2800 && address < 0x2808) onRegisterWrite(address, value);
+    if (onRegisterWrite && ((address >= 0x2800 && address < 0x2808) || (traceAsicPalette && address >= 0x2400 && address < 0x2440)))
+        onRegisterWrite(address, value);
     if (address < 0x1000) {
         value &= 0x0f;
         if ((previous & 0x0f) != value) { spriteDataRevision += 1; spriteRevision += 1; }
@@ -201,26 +202,33 @@ void PlusAsic::setDmaStatus(int value) {
     }
     updateDmaStatusRam();
 }
+// THE PRI (&6800). MEASURED on real Plus hardware with the IK+ demo (a GX4000 cartridge): its
+// first PRI handler times a per-line palette loop for the score line, R2=46 R3=14 R0=63. The
+// user's photo of the real machine and the demo's author ("colour changes are late by 14
+// nops") put the raise at the HSYNC START + 3 usec (+2 shows on the left of each zone, +4 on
+// the right): it does not depend on the HSYNC width. The old raise at the HSYNC END (ACCC
+// §27.6.1 is written for the normal interrupt) was R3 = 14 usec late there.
+// cpcplus.html ("not dependant on the width of the horizontal sync ... its position is
+// dependant on the position of the horizontal sync") agrees; its "10us" is marked "to be
+// checked" by its author. CPCEC raises the PRI at the HSYNC start too.
+// An HSYNC that runs past R0 is still active when the next line starts: CPCEC raises the PRI
+// there as well ("CRTC_STATUS_H_OFF_RES during HSYNC (early)"), see onLineStartInHsync.
+// RE-WIRED (BND 26, R2=51 R3=14 R0=63, PRI=1) needs that one: its per-line SSCR writes then
+// land in the border (C0=50) and the plasma reaches the right edge.
+static const int PRI_RAISE_DELAY = 3;   // the ASIC's 1 usec lag + 2 (IK+ above)
+void PlusAsic::armRasterInterrupt(int rasterLine) {
+    if (rasterLine != -1 && rasterInterruptEnabled() && rasterLine == rasterInterruptLine) {
+        pendingRasterLine = rasterLine;
+        rasterInterruptDelay = PRI_RAISE_DELAY;
+    }
+}
 void PlusAsic::onHsyncStart(AY38912* ay, int rasterLine, int hsyncWidth) {
     dmaAy = ay; dmaCycle = DMA_DEAD; dmaCycleDelay = 0;
     legacyDmaPauseTiming = rasterLine == -1 && hsyncWidth == -1;
+    armRasterInterrupt(rasterLine);
     triggerAsicInterrupt();
 }
-// The PRI is armed where the normal interrupt is: the "Arnold V" specification (2.4) has it
-// occur "instead" of the normal interrupt, and ACCC §27.6.1 has every interrupt start "1 µsec
-// after the end of the HSYNC regardless of the CRTC" (§27.6.5: 16 usec after C0vs=R2 with
-// R3=14 on CRTC 3/4). So the line compared is the one the HSYNC ENDS on, and the raise is a
-// microsecond later, with GateArray::onHsync's own countdown. An HSYNC that runs past R0
-// therefore matches the NEXT line. MEASURED on RE-WIRED (BND 26) on a real 6128
-// Plus, R2=51 R3=14 R0=63 with PRI=1: its per-line SSCR writes must land in the border
-// (C0>=R1=50) for the plasma to reach the right edge, and with the old raise (HSYNC start
-// + 7, or the line start when R2+R3 >= R0) they landed on C0=47 and cut it 3 characters short.
-void PlusAsic::onHsyncEnd(int rasterLine) {
-    if (rasterInterruptEnabled() && rasterLine == rasterInterruptLine) {
-        pendingRasterLine = rasterLine;
-        rasterInterruptDelay = 2;
-    }
-}
+void PlusAsic::onLineStartInHsync(int rasterLine) { armRasterInterrupt(rasterLine); }
 void PlusAsic::onCharacter() {
     tickDmaCycle(dmaAy);
     if (rasterInterruptDelay) {

@@ -61,6 +61,7 @@ public:
     // Callbacks wired by the emulator (optional; empty == absent).
     std::function<void()> onSoftScrollChange;
     std::function<void(int address, int value)> onRegisterWrite;   // &6800-&6807 (for CPCSE_TRACE_ASIC)
+    bool traceAsicPalette = false;   // CPCSE_TRACE_ASIC_PAL=1: onRegisterWrite also sees &6400-&643F
     std::function<void()> onInterruptReset;
     std::function<void(int vector)> onAsicInterrupt;
     std::function<bool()> hasPendingInterrupt;
@@ -90,7 +91,8 @@ public:
     void updateDmaStatusRam();
     void setDmaStatus(int value);
     void onHsyncStart(AY38912* ay, int rasterLine = -1, int hsyncWidth = -1);
-    void onHsyncEnd(int rasterLine);   // the GATE ARRAY's HSYNC end: arms the PRI (ACCC §27.6.1)
+    void onLineStartInHsync(int rasterLine);   // a line starts while the HSYNC is still on: arms the PRI
+    void armRasterInterrupt(int rasterLine);
     void onCharacter();
     void checkRasterInterrupt(int rasterLine);
     bool fetchDma(int channelIndex);
