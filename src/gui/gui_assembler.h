@@ -101,6 +101,8 @@ private:
         int program = 0;                        // the program assembled: its messages go to its tabs
         std::string source, path, notSaved;
         int syntax = 0;
+        std::string rasmProgram;                // "" = the built-in RASM; else a separate rasm (rasm_external.h)
+        std::string programFault;               // what the separate rasm said when it stopped with no error line
         int ret = -1, fatal = 0, run = -1, start = -1;
         std::vector<uint8_t> out;
         struct Error { int line = 0; std::string file, text; };
@@ -183,6 +185,10 @@ private:
     bool modified = false;
     int syntax = 0;                             // RASM_SYNTAX_*
     bool brkLabels = true;                      // BRK labels become breakpoints, as rasm -eb
+    // A SEPARATE RASM PROGRAM (a rasm executable from its GitHub): "" = the built-in RASM. A new
+    // RASM release then needs no new build of this program (rasm_external.h).
+    std::string rasmProgram;
+    std::string rasmProgramVersion;             // its first output line, read when it is chosen
     int lastStart = -1, lastRun = -1, lastLength = 0;
     int lineCount = 1;
 
@@ -231,6 +237,7 @@ private:
     void finishCBuild();
     void insertBuiltDisc(const CBuildResult& res);
     void cSettingsPopup();
+    void rasmSettingsPopup();
 
     // C lines in the debugger (Debugger::sourceLines, from the build's .rst listings): the
     // line at a stopped PC is marked and shown (its file opened in a tab if need be); a

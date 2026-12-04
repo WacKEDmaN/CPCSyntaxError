@@ -26,6 +26,7 @@
 #include "core/hd20.h"
 #include "core/mouse_interface.h"
 #include "core/v9990.h"
+#include "core/ultraboost.h"
 #include "core/dac.h"
 
 namespace cpcse {
@@ -71,6 +72,7 @@ bool boardFitted(GX4000& e, BusDevice d) {
         case BusDevice::MouseInterface: return e.mouseIf.kind != MouseInterface::None;
         case BusDevice::Gfx9000: return e.v9990->enabled;
         case BusDevice::AmdrumDac: return e.dac->mode == "amdrum";
+        case BusDevice::Ultraboost: return e.ultraboost->enabled;
         default: return false;
     }
 }

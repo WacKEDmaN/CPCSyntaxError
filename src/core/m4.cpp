@@ -428,12 +428,23 @@ bool M4Board::ack(Z80* cpu) {
             const std::string from = storage ? storage->find(str(0)) : "";
             Bytes data;
             if (from.empty() || !storage->isFile(from) || storage->readFile(from, data) != M4_FR_OK) { respStr("File not found.\r\n"); break; }
-            Cartridge cart = parseCartridge(data);
-            if (cart.banks.empty() || cart.bankCount <= 0) { respStr("Not a cartridge image.\r\n"); break; }
-            // m4info.txt (v2.0.4) says 256 KB, but Alcon 2020 (512 KB) runs from a real M4 by
-            // |CTR (the user, 2026-10-25): the whole 512 KB of the board's ROM space is used.
-            if (cart.banks.size() > 32) cart.banks.resize(32);
-            cartFlash = cart.banks;
+            try {
+                if (from.size() >= 4 && M4Storage::lower(from.substr(from.size() - 4)) == ".cro" && !isCro(data)) {
+                    respStr("Not a CRO file.\r\n");
+                    break;
+                }
+                // The M4 exposes one 512 KiB flash image. The flat cartridge reader
+                // rejects CROs requiring additional ROM slots or selectable groups.
+                Cartridge cart = parseCartridge(data);
+                if (cart.banks.empty() || cart.bankCount <= 0 || cart.banks.size() > BANK_COUNT) {
+                    respStr("Not a cartridge image for the 512 KiB M4 flash.\r\n");
+                    break;
+                }
+                cartFlash = std::move(cart.banks);
+            } catch (const std::exception& ex) {
+                respStr(std::string("Cannot upload cartridge: ") + ex.what() + "\r\n");
+                break;
+            }
             respStr("Cartridge uploaded.\r\n");
             break;
         }

@@ -280,6 +280,7 @@ private:
     void windowPrinter();
     void windowSf3Oled();
     void windowGfx9000();
+    void windowUltraboost();             // the Ultraboost card's HDMI output (its own V9990)
     // The GFX9000's picture alone, in a window of its own that can float onto another
     // display; its own full screen covers the display it is on, borderless, on top.
     void windowGfxScreen();
@@ -343,6 +344,8 @@ private:
     unsigned logoTexture = 0;        // the logo (tools/make_logo.py, style A), uploaded once
     void drawLogo();
     long long gfxTextureFields = -1;
+    unsigned hdmiTexture = 0;            // the Ultraboost's HDMI picture (texture slot 22)
+    long long hdmiTextureFields = -1;
     unsigned video9000Texture = 0;
     std::vector<uint32_t> video9000Pixels;
     // The GFX9000's last field in gfxTexture (uploaded when a new one is complete); its
@@ -383,9 +386,9 @@ private:
     // the CRO editor and builder, and the CRO group chooser (gui_cro.cpp)
     void windowCroEditor();
     void croEditorBody();
-    void croChooser();
     struct CroEditor {
         std::vector<CroGroup> groups;
+        Bytes rootExtraChunks;
         std::string path;                  // the file it came from or was saved to ("" = none yet)
         int group = -1, rom = -1;          // the selected group and ROM (index)
         bool dirty = false;                // changed since it was opened or saved
@@ -393,7 +396,7 @@ private:
     } cro;
     void croOpen(const std::string& path);
     void croSave(const std::string& path);
-    void croAddRomFile(const std::string& path);
+    void croAddRomFile(const std::string& path, bool cartridgePages);
     void croImportCartridge(const std::string& path);
     void croRun(int index);
 

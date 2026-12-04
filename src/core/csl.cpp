@@ -5,6 +5,7 @@
 #include "z80.h"
 #include "crtc.h"
 #include "memory.h"
+#include "multiface.h"
 #include "gate_array.h"
 #include "gate_array_model.h"
 #include "keyboard.h"
@@ -744,6 +745,28 @@ std::string CslPlayer::findSystemCartridge() const {
     return "";
 }
 
+// CRO groups in CSL scripts: from TRONIC GPA (v0.18.0).
+// A script explicitly selects its machine. Apply the same cartridge and expansion
+// mapping as the desktop loader, and retain all groups for commands from the Z80.
+static bool mountCslCro(GX4000& emu, std::vector<CroGroup> groups, const Bytes& data, bool allowWide, std::string& why) {
+    const uint32_t first = groups.front().number;
+    const auto systemCart = emu.cartridge;
+    auto select = [&emu, groups = std::move(groups), systemCart, allowWide](uint32_t number) {
+        auto it = std::find_if(groups.begin(), groups.end(), [number](const CroGroup& g) { return g.number == number; });
+        if (it == groups.end()) return false;
+        auto mapping = mapCroGroup(*it, allowWide);
+        const bool mf2 = mapping.roms && !mapping.roms->mf2.empty();
+        if (mf2 && emu.plusHardware) return false;
+        if (mf2) emu.multiface->setEnabled(emu.multiface->setRom(mapping.roms->mf2));
+        else if (emu.memory->croRoms && !emu.memory->croRoms->mf2.empty()) emu.multiface->setEnabled(false);
+        emu.applyCroMapping(std::move(mapping), systemCart);
+        return true;
+    };
+    if (!select(first)) { why = "the initial CRO group requires a Multiface II on a classic CPC"; return false; }
+    emu.memory->mountCroSwitch(first, data, std::move(select));
+    return true;
+}
+
 bool CslPlayer::hardReset(std::string& why) {
     const int crtcWanted = settings.forceCrtc >= 0 ? settings.forceCrtc : crtcSelected;
     // The CRTC 3 is the 6128 Plus's ASIC, so selecting it with no model named builds that
@@ -778,22 +801,42 @@ bool CslPlayer::hardReset(std::string& why) {
     }
 
     plusMenu = false;
+    std::vector<CroGroup> groups;
+    Bytes cartData;
+    std::string cartPath;
+    const bool croExtension = lower(fs::path(cartridgeFile).extension().string()) == ".cro";
+    if (!cartridgeFile.empty() && (plus || croExtension)) {
+        cartPath = romPath(cartridgeFile);
+        if (cartPath.empty() || !load(cartPath, cartData)) return false;
+        if (croExtension || isCro(cartData)) {
+            groups = parseCro(cartData);
+            const auto problems = croProblems(groups, settings.croWideRom);
+            if (!problems.empty()) { why = problems.front(); return false; }
+        }
+    }
+    if (emu.memory->croRoms && !emu.memory->croRoms->mf2.empty()) emu.multiface->setEnabled(false);
+    emu.memory->unmountCroSwitch();
+    emu.memory->croRoms.reset();
     if (plus) {
         if (crtcWanted >= 0 && crtcWanted != 3) {
             why = std::string("the ") + modelName(m) + "'s CRTC is its ASIC, the CRTC 3; CRTC " + std::to_string(crtcWanted) + " cannot be fitted";
             return false;
         }
         if (gateArray) { why = std::string("the ") + modelName(m) + " has no separate Gate Array (the ASIC is one)"; return false; }
-        std::string cartPath;
-        if (!cartridgeFile.empty()) { cartPath = romPath(cartridgeFile); if (cartPath.empty()) return false; }
-        else {
-            cartPath = findSystemCartridge();
-            if (cartPath.empty()) { why = "the Plus system cartridge (a .cpr named \"...Burning Rubber...\") is not in " + settings.romDir; return false; }
+        Cartridge cart;
+        // A ROM-only group overlays the Plus system firmware. A self-contained
+        // cartridge group supplies all pages from the file and can boot without it.
+        const bool needsSystem = std::any_of(groups.begin(), groups.end(), [](const CroGroup& g) { return !g.hasBankable(); });
+        if (cartridgeFile.empty() || needsSystem) {
+            const std::string firmware = findSystemCartridge();
+            if (firmware.empty()) { why = "the Plus system cartridge (a .cpr named \"...Burning Rubber...\") is not in " + settings.romDir; return false; }
+            Bytes data;
+            if (!load(firmware, data)) return false;
+            cart = parseCartridge(data);
+            if (cartPath.empty()) cartPath = firmware;
+        } else if (groups.empty()) {
+            cart = parseCartridge(cartData);
         }
-        Bytes data;
-        if (!load(cartPath, data)) return false;
-        Cartridge cart = parseCartridge(data);
-        if (cart.banks.empty()) { why = "not a CPR cartridge: " + cartPath; return false; }
         GX4000::LoadCartridgeOptions o;
         o.plusComputer = m != 6;
         o.ramKiB = ram;
@@ -833,6 +876,7 @@ bool CslPlayer::hardReset(std::string& why) {
         say("  machine: %s, %dK, CRTC %s%s", modelName(m), ram, crtc == 5 ? "1-B" : std::to_string(crtc).c_str(),
             gateArray ? (", Gate Array " + std::to_string(gateArray)).c_str() : "");
     }
+    if (!groups.empty() && !mountCslCro(emu, std::move(groups), cartData, settings.croWideRom, why)) return false;
     for (const auto& [slot, file] : upperRomFiles) {
         if (!plus && (slot == 0 || slot == 7)) continue;          // the firmware's own, fitted above
         std::string p = romPath(file);

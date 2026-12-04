@@ -22,6 +22,8 @@ enum {
 int rasm_bridge_assemble(const char* source, int length, int syntax,
                          unsigned char** out, int* outLength, struct s_rasm_info** info, int* fatal);
 void rasm_bridge_free(unsigned char* out, struct s_rasm_info* info);
+/* The built-in RASM's version, as rasm.h gives it ("3.3.5"). */
+const char* rasm_bridge_version(void);
 
 #ifdef __cplusplus
 }

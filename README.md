@@ -9,6 +9,12 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.20.0: a preview of the Ultraboost card.** The Ultraboost is a CPC expansion card on an
+> RP2350B that is not built yet. CPCSyntaxError runs the card's own firmware code, so you can
+> write programs for it now: upper ROMs and a ROM manager, a maths and 3D coprocessor, and its own
+> V9990 with an HDMI output on the video monitor. The card's test and demo disc is included
+> (`examples/ultraboost/ultraboost.dsk`). Read [the Ultraboost document](docs/ultraboost/README.md).
+
 - [Screenshots](#screenshots)
 - [Features](#features)
 - [Getting started](#getting-started), [Keys](#keys), [Command line](#command-line)
@@ -116,11 +122,16 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
     as they are. This works with the OS ROMs of the 464, 664, 6128 and the Plus.
   - **Turbo**: while the tape moves, the full CPC runs faster. The speed is up to 20 times, or
     the maximum speed of your computer. All loaders work, protected loaders too.
-- **Cartridges (CPR and CRO) and snapshots (SNA)** are available. Each type of media has an
-  **Eject** command. You can drop a file on the window. A **CRO** file holds groups of ROMs:
-  a group of cartridge ROMs is a Plus cartridge, and a group of CPC ROMs starts a classic CPC
-  with them fitted (Cartridge → CRO group selects the group). **Tools → CRO editor** makes and
-  changes CRO files: groups, ROM files, a CPR imported as a group, and a list of problems.
+- **Cartridges (CPR, CRO and XPR) and snapshots (SNA)** can be opened by dropping the file on the
+  window. A CRO can combine cartridge pages and expansion ROMs. The first group in file
+  order starts by default. **Media → Cartridge → CRO group** switches groups during execution.
+  **Tools → CRO editor** edits groups, ROMs and target machine hints and imports CPR images.
+  [CRO loading and group selection](#cro-loading-and-group-selection)
+  - **XPR** cartridges of up to 4 MB (256 banks) run in the cartridge slot: a program changes the
+    512 KB block with a read of bank 0 at `&3FF8` to `&3FFF`. A snapshot keeps the block.
+  - **For a new cartridge, use CRO, not XPR.** The XPR switch is not protected (a program that
+    reads one of those bytes as data changes all its ROMs); a CRO group changes only after a
+    contact sequence. See [docs/cartridge-formats.md](docs/cartridge-formats.md).
 - **A cartridge on a classic CPC.** Load a CPR on a 464, 664 or 6128 and the machine stays as it
   is, with its CRTC and its expansions (on a real CPC an M4 Board loads them the same way). Most
   cartridges run. A cartridge that unlocks the Plus ASIC needs a Plus or a GX4000.
@@ -207,6 +218,15 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   commands. The blitter takes its real time, and the **/WAIT** signal stops the Z80 while the
   chip is busy. The picture of the GFX9000 can be next to the CPC picture or in its own
   window. It can also share one monitor, with a switch or through a **Video9000**.
+- **The Ultraboost card (a preview).** An expansion card on an RP2350B that is not built yet: the
+  emulator runs the card's own firmware code, so programs can be written for it now. Upper ROMs
+  and a ROM manager (`&FF50`), a maths and 3D coprocessor (`&FF40`), and its own V9990 (`&FF60`)
+  with an HDMI output. The HDMI output is the video monitor, with all the GFX9000 monitor's
+  settings (**Video → Ultraboost HDMI monitor**: beside, own window or switched, and the screen
+  look). At power-on it shows the card's V9990, black as a real V9990; `|SCREEN,1` shows the CPC's
+  screen. Its commands take the time they take on the card. It is separate from the GFX9000; both use `&FF60-&FF6F`, so fit one or the other.
+  Documents: [docs/ultraboost](docs/ultraboost/README.md); demos and its ROM source:
+  `examples/ultraboost`.
 - **OPL4 sound card** (YMF278B, on the AMSDAP at `&FFC4` and `&FF7E`): 18 FM channels and 24
   wavetable channels, for the sound daemon of SymbOS and for SymAmp. The General MIDI samples
   need the YRW801 ROM from Yamaha. It is not included. The emulator asks for it.
@@ -306,7 +326,10 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   run. You can change the colours of the syntax.
   - Several programs can be open, each in its tab with the files it links after it. F9 builds
     the program of the tab on show.
-  - RASM is the original from its GitHub (version 3.3.3), with no changes of ours.
+  - RASM is the original from its GitHub (version 3.3.5), with no changes of ours.
+  - **A separate RASM program**: choose a `rasm` executable (the button **RASM: built-in**), and
+    it assembles instead of the built-in one. A new RASM release then needs no new version of
+    this program.
   - **Undo and redo** (Ctrl+Z, Ctrl+Y) for each tab, also after the editor loses the focus.
   - **Find and replace** (Ctrl+F, Ctrl+H, F3), **go to definition** (F12 or Ctrl+click), and
     a **Labels** tab with the names the file defines. Ctrl+/ puts a comment on or off for the
@@ -485,6 +508,8 @@ cpcse.exe --shot out.bmp --model cpc6128 --frames 200 [--disk game.dsk] [--type 
           [--hhold -79..79] [--vhold -50..50]
           [--m4 <folder>] [--multiface] [--sf2] [--sf3] [--xmass] [--ide <folder>] [--xrom <slot>=<rom file>]
           [--mouse-interface amx|kempston|multiplay-a|multiplay-b] [--cro-group <n>]
+          [--cro-machine auto|ask|keep] [--cro-ignore-hint] [--cro-wide-rom]
+          [--ultraboost] [--ultraboost-roms <folder>] [--hdmi-shot hdmi.bmp]
           [--serial tcp:<host>:<port>|listen:<port>|com:<port>|loopback]
           [--gfx9000] [--v9990-shot gfx.bmp] [--video9000-shot mixed.bmp]
           [--opl4] [--playcity] [--speech ssa1|dktronics|lambdaspeak3] [--mp3card <folder>]
@@ -526,6 +551,44 @@ The models are `cpc464`, `cpc664`, `cpc6128`, `cpc464plus`, `cpc6128plus` and `g
 The headless modes write to the Command Prompt that started them. `cpcse.exe` is a windowed
 program, thus the prompt does not wait for it. In a batch file that needs the result, use
 `start /wait cpcse.exe ...`.
+
+### CRO loading and group selection
+
+On a standard Plus cartridge the active group exposes 32 physical pages of 16 KiB.
+In a group containing bankable ROMs, pages 0–31 are placed by `RPHY`, including
+`HIGH` pages produced by CROMANAGER. Additional `HIGH` ROMs are fitted at the expansion
+slots given by `RLOG`. Programs can use the cartridge and those slots in the same group.
+The cartridge address is masked by `GMSK` within the active group. Missing pages read
+as zero. Groups of CPC ROMs can supply an OS, upper ROMs and a Multiface II ROM.
+
+**Media → Cartridge → CRO loading options** controls machine selection. Auto honours a
+recognised `GTGT` machine hint and asks before switching based on cartridge layout alone.
+Choose Ask to confirm a model change, Keep to retain the selected machine, or ignore
+the file's hint. The editor uses the proposed `GTGT` bit assignments from the integration
+guide. In headless mode, an explicit `--model` keeps that machine unless
+`--cro-machine auto` is also given.
+
+```sh
+./build/cpcse --shot frame.bmp --cart demo.cro --cro-group 5 --model cpc6128plus
+```
+
+CPCSyntaxError also implements the guide's **experimental** PicoGX-style group commands.
+Run the sequence from RAM. Read cartridge offsets `&133C`, then `&25C4` consecutively,
+then the command offset. For `&10`, the low byte of the next cartridge read address selects
+the group. For `&11`, the next two cartridge reads return the group number and status
+(0 for success, 1 for an unavailable group, 2 for no CRO on the PicoGX).
+The bus protocol uses one-byte group numbers. The menu and `--cro-group` take the full
+32-bit `GNUM`. To resume a CRO snapshot, mount the same file using the same interface.
+
+The optional **virtual 256-page ROM board** is an emulator extension. Enable it in the
+CRO loading options or pass `--cro-wide-rom` for files with bankable pages above 31.
+For those groups, writing page number 0–255 to `&DFxx` selects that physical page at
+`&C000` (up to 4 MiB per group). Normal cartridge groups retain their Plus mapping.
+The desktop's file reader accepts files up to 1 GiB, subject to available host memory.
+
+The [4 MiB validation cartridge](examples/cro-4mib/Diagnostic-CRO-4Mio.cro) runs
+eight groups on a standard 512 KiB window. Its on-screen results cover all 256 pages,
+rejected requests and interrupted contact sequences. [Test details](examples/cro-4mib/README.md)
 
 ## External debugging
 
@@ -698,7 +761,9 @@ third_party/   Dear ImGui (docking branch), RASM, ymfm, the SP0256 core, minimp3
 | Albireo | Working: the SD card, a USB stick, a USB mouse, and the Albireo 1.1 serial link with its interrupts. The CH376 and SC16C650B datasheets, the Albireo manual, its test program and UniDOS check them. |
 | SYMBiFACE III sound card, WiFi and functions | Working: SymAmp's MP3 driver, TMTLOGIC's programs (SEPLAYER, SAMPLER, SE-TALK, SE-SYNTH, EMR, WEB-DK) and ROM, and SF3Monitor. The ROM banks of the SD card work with SF3-RM.BAS. Not emulated: the file functions, DFU, MIDI files, the FM radio's sound. |
 | Mouse interfaces (AMX, Kempston, MultiPlay) | Working. Their CPCWiki pages check them. They are not yet tested with AMX Art, OCP Art Studio or Carrier Command. |
-| CRO ROM containers | Working. The two example files of the format start on the Plus. The CRO editor writes files byte for byte as Logon-System's CRO manager. |
+| CRO ROM containers | Working. The two example files of the format start on the Plus. The CRO editor writes files byte for byte as Logon-System's CRO manager. The reader follows Longshot's integration guide for emulators. |
+| XPR cartridges | Working, up to 4 MB. The layout is the XPR writer of RASM; a test cartridge made by RASM switches all 8 blocks. |
+| Ultraboost (preview) | The card's own firmware code. Its command times were measured on the RP2350. The card is not built yet. |
 | GFX9000 (V9990) and Video9000 | Working. The data comes from the application manual from Yamaha and from tests of a real V9990 on a CPC. The blitter speeds are from the measurements of openMSX. |
 | OPL4 (YMF278B) | Working (the ymfm core). It needs `yrw801*.rom` for the General MIDI samples. |
 | SSA-1 and dk'tronics speech | Working (the SP0256 core from MAME). It needs `sp0256-al2.bin`. |
@@ -736,6 +801,8 @@ licence does not cover the Amstrad firmware and the system cartridge in `roms/` 
 The CRTC data comes from the **"Amstrad CPC CRTC Compendium" by Longshot** (CC BY-NC-ND 4.0).
 His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 
+- **TRONIC GPA**: the sound drop-out fix, the Plus's sound output, CRO groups on the cartridge
+  bus, the virtual 256-page ROM board and the CRO loading options.
 - The assembler is **RASM by Edouard BERGE**.
 - The M4 ROM is by **Duke**.
 - The **SPS decoder library** (KryoFlux Products & Services) reads IPF images.

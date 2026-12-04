@@ -36,20 +36,47 @@ void GXMemory::setRamSize(int ramKiB) {
 }
 
 void GXMemory::reset(bool clearRam) {
+    croSwitch.contact = 0;
+    croSwitch.transfer = CroSwitchState::Idle;
+    croSwitch.status = mapCroGroup ? CroSwitchState::Ok : CroSwitchState::NoCro;
+    selectXprBlock(0);                  // an XPR starts again from its first 512 KB block
     if (clearRam) { std::fill(ram.begin(), ram.end(), 0); std::fill(asicRam.begin(), asicRam.end(), 0); }
     lowerEnabled = true; upperEnabled = false; ramConfig = 0; ram4MbSegment = 0;
-    upperRom = 0; useCartridgeUpper = true; upperCartridgePage = 1;
+    upperRom = 0; plusSelectedRom = 0; useCartridgeUpper = true; upperCartridgePage = 1;
     lowerPage = 0; lowerLocation = 0; asicRamEnabled = false; asicRamLocation = 0;
     remap();
 }
 
 void GXMemory::loadCartridge(const std::vector<Bytes>& banks) {
+    if (banks.size() > (size_t)BANK_COUNT) {      // an XPR of more than 512 KB: block 0 first
+        auto all = std::make_shared<std::vector<Bytes>>(banks);
+        for (Bytes& b : *all) if (b.size() != 0x4000) b.resize(0x4000, 0);   // a bank it left out reads 0
+        xprBanks = std::move(all);
+        xprBlock = -1;
+        selectXprBlock(0);
+        return;
+    }
+    xprBanks.reset();
     cartridge.assign(BANK_COUNT, Bytes{});
     for (int i = 0; i < BANK_COUNT; i++) if (i < (int)banks.size() && !banks[i].empty()) cartridge[i] = banks[i];
     // every page is read as [address & 0x3fff]: a short one (from any source) is filled out
     for (Bytes& b : cartridge) if (!b.empty() && b.size() != 0x4000) b.resize(0x4000, 0xff);
     populatedBanks = 0;
     for (const Bytes& b : cartridge) if (!b.empty()) populatedBanks++;
+    remap();
+}
+// The 32 banks of one 512 KB block of an XPR into the slot. A block past the image's end is
+// ignored (the PicoGX's notes: a block it does not have changes nothing); the pages past the
+// image's end in its last block read 0.
+void GXMemory::selectXprBlock(int block) {
+    if (!xprBanks || block < 0 || block == xprBlock) return;
+    const size_t first = (size_t)block * BANK_COUNT;
+    if (first >= xprBanks->size()) return;
+    xprBlock = block;
+    cartridge.assign(BANK_COUNT, Bytes{});
+    for (size_t i = 0; i < (size_t)BANK_COUNT; i++)
+        cartridge[i] = first + i < xprBanks->size() ? (*xprBanks)[first + i] : Bytes(0x4000, 0);
+    populatedBanks = BANK_COUNT;
     remap();
 }
 void GXMemory::setLowerRom(const Bytes& bytes) { lowerRom = normalizeRom(bytes); remap(); }
@@ -187,14 +214,27 @@ bool GXMemory::lowerSlotFor(int address) const {
     return lowerLocation <= 6 && address >= lowerLocation * SLOT_SIZE && address < (lowerLocation + 2) * SLOT_SIZE;
 }
 
+// A CRO extension may decode all eight bits of the ROM select port.
+static const Bytes* croUpper(const GXMemory& memory) {
+    if (!memory.croRoms) return nullptr;
+    const unsigned slot = memory.useCartridgeUpper ? memory.plusSelectedRom : memory.upperRom;
+    const Bytes& rom = memory.croRoms->upper[slot & 0xff];
+    if (!rom.empty()) return &rom;
+    if (!memory.croRoms->wide) return nullptr;
+    static const Bytes emptyPage(ROM_SIZE, 0);
+    return &emptyPage;
+}
+
 MemoryIdentity GXMemory::debugIdentity(int address) {
     address &= 0xffff;
     if (lowerEnabled && lowerSlotFor(address)) {
+        if (croRoms && !croRoms->lower.empty() && lowerLocation == 0) return { "rom", 256, false, -1 };
         int cart = cartridgeByte(lowerPage, address);
         if (cart != -1) return { "rom", lowerPage, true, -1 };
         if (lowerLocation == 0 && (!snapshotLowerRom.empty() || !lowerRom.empty())) return { "rom", 256, false, -1 };
     }
     if (upperEnabled && address >= 0xc000) {
+        if (croUpper(*this)) return { "rom", useCartridgeUpper ? plusSelectedRom : upperRom, false, -1 };
         if (useCartridgeUpper && plusSelectedRom < 0x80 && !upperRoms[(size_t)plusSelectedRom].empty()) return { "rom", plusSelectedRom, false, -1 };
         if (useCartridgeUpper && cartridgeByte(upperCartridgePage, address) != -1) return { "rom", upperCartridgePage, true, -1 };
         return { "rom", upperRom & 0xff, false, -1 };
@@ -206,11 +246,62 @@ MemoryIdentity GXMemory::debugIdentity(int address) {
     return { "ram", (int)std::floor(physical / (double)ROM_SIZE), false, physical };
 }
 
+void GXMemory::mountCroSwitch(uint32_t group, const Bytes& file, std::function<bool(uint32_t)> mapGroup) {
+    croFingerprint = UINT64_C(14695981039346656037); // FNV-1a, identifies the media a snapshot requires
+    for (uint8_t byte : file) croFingerprint = (croFingerprint ^ byte) * UINT64_C(1099511628211);
+    mapCroGroup = std::move(mapGroup);
+    croSwitch = {};
+    croSwitch.group = group;
+    croSwitch.status = CroSwitchState::Ok;
+}
+
+void GXMemory::unmountCroSwitch() {
+    mapCroGroup = {};
+    croSwitch = {};
+    croFingerprint = 0;
+}
+
+bool GXMemory::selectCroGroup(uint32_t group) {
+    if (!mapCroGroup) { croSwitch.status = CroSwitchState::NoCro; return false; }
+    if (croSwitch.group != group && !mapCroGroup(group)) {
+        croSwitch.status = CroSwitchState::UnknownGroup;
+        return false;
+    }
+    croSwitch.group = group;
+    croSwitch.status = CroSwitchState::Ok;
+    return true;
+}
+
+// The CRO group switch on the cartridge bus: from TRONIC GPA (v0.18.0).
+int GXMemory::readCartridgeBus(int page, int offset, int value) {
+    switch (croSwitch.transfer) {
+    case CroSwitchState::Select:
+        croSwitch.transfer = CroSwitchState::Idle;
+        if (selectCroGroup(offset & 0xff)) return cartridgeByte(page, offset);
+        return value;
+    case CroSwitchState::ReplyGroup:
+        croSwitch.transfer = CroSwitchState::ReplyStatus;
+        return croSwitch.group & 0xff;
+    case CroSwitchState::ReplyStatus:
+        croSwitch.transfer = CroSwitchState::Idle;
+        return croSwitch.status;
+    case CroSwitchState::Idle:
+        if (picoGx) return picoGx->onRead(page, offset, value, &croSwitch, bool(mapCroGroup));
+        croSwitch.command(PicoGX::contactCommand((page << 14) | offset, croSwitch.contact));
+        return value;
+    }
+    return value;
+}
+
 int GXMemory::read(int address) {
-    if (picoGx) {
+    if (picoGx || mapCroGroup || xprBanks) {
         lastReadCartPage = -1;
         int value = readMapped(address);
-        if (lastReadCartPage >= 0) value = picoGx->onRead(lastReadCartPage, address & 0x3fff, value) & 0xff;
+        if (lastReadCartPage >= 0) {
+            if (picoGx || mapCroGroup) value = readCartridgeBus(lastReadCartPage, address & 0x3fff, value) & 0xff;
+            // an XPR's block switch: this read gives the old block's byte, the next read the new block's
+            else if (lastReadCartPage == 0 && (address & 0x3ff8) == 0x3ff8) selectXprBlock(7 - (address & 7));
+        }
         if (watchArmed) watchHook(address & 0xffff, value & 0xff, false);
         return value;
     }
@@ -224,11 +315,13 @@ int GXMemory::readMapped(int address) {
     address &= 0xffff;
     if (overlayLow && address < 0x4000) return address < 0x2000 ? overlayLow[address] : overlayRam[address - 0x2000];
     if (lowerEnabled && lowerSlotFor(address)) {
+        if (croRoms && !croRoms->lower.empty() && lowerLocation == 0) return croRoms->lower[address];
         int value = cartridgeByte(lowerPage, address); if (value != -1) { lastReadCartPage = lowerPage; return value; }
         const Bytes& lower = !snapshotLowerRom.empty() ? snapshotLowerRom : lowerRom;
         if (lowerLocation == 0 && !lower.empty()) return lower[address];
     }
     if (upperEnabled && address >= 0xc000) {
+        if (const Bytes* rom = croUpper(*this)) return (*rom)[address & 0x3fff];
         int hooked = -1;
         if (!useCartridgeUpper && upperRomReadHandler) {
             hooked = upperRomReadHandler(address, upperRom);
@@ -265,6 +358,7 @@ int GXMemory::readMapped(int address) {
 void GXMemory::write(int address, int value) {
     address &= 0xffff; value &= 0xff;
     if (watchArmed) watchHook(address, value, true);
+    if (busWriteHook) busWriteHook(address, value);
     if (overlayRam && address >= 0x2000 && address < 0x4000) {
         overlayRam[address - 0x2000] = (uint8_t)value;
         // the card's RAMDIS stops only the read on a 464 or 664 (memory.h): the internal RAM
@@ -290,11 +384,13 @@ int GXMemory::physicalAddress(int address, bool write) const {
     if (overlayLow && address < 0x4000 && (!write || address >= 0x2000)) return -1;   // the card's, not RAM
     if (!write) {   // readMapped()'s order: the ROMs and the cartridge before the RAM
         if (lowerEnabled && lowerSlotFor(address)) {
+            if (croRoms && !croRoms->lower.empty() && lowerLocation == 0) return -1;
             if (cartridgeByte(lowerPage, address) != -1) return -1;
             const Bytes& lower = !snapshotLowerRom.empty() ? snapshotLowerRom : lowerRom;
             if (lowerLocation == 0 && !lower.empty()) return -1;
         }
         if (upperEnabled && address >= 0xc000) {
+            if (croUpper(*this)) return -1;
             if (useCartridgeUpper && cartridgeByte(upperCartridgePage, address) != -1) return -1;
             if (!snapshotUpperRoms[upperRom].empty() || !upperRoms[upperRom].empty() ||
                 !snapshotUpperRoms[0].empty() || !upperRoms[0].empty() || (!useCartridgeUpper && upperRomReadHandler))

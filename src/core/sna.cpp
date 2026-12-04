@@ -2,6 +2,7 @@
 #include "sna.h"
 #include "emulator.h"
 #include "memory.h"
+#include "picogx.h"
 #include "asic.h"
 #include "z80.h"
 #include "crtc.h"
@@ -159,8 +160,27 @@ Snapshot parseSna(const Bytes& bytes) {
     Bytes ram;
     int pos = 256;
     Bytes plus; bool hasPlus = false;
+    Bytes croState;
+    int xprBlock = -1;
     DebugMetadata debugMetadata = makeDebugMetadata();
     auto handleChunk = [&](const std::string& id, const Bytes& payload, int) {
+        // XPRB (this emulator's): version 1, then the XPR's 512 KB block (0-7)
+        if (id == "XPRB") {
+            if (payload.size() < 2 || payload[0] != 1 || payload[1] > 7)
+                throw std::runtime_error("Invalid XPR block in snapshot.");
+            xprBlock = payload[1];
+            return;
+        }
+        // The CRGS chunk (the CRO group state): from TRONIC GPA (v0.18.0).
+        if (id == "CRGS") {
+            if (payload.size() < 16 || payload[0] != 1 || payload[1] > 2 ||
+                payload[2] > CroSwitchState::ReplyStatus || payload[3] > CroSwitchState::NoCro ||
+                (payload[1] != 0 && payload[2] != CroSwitchState::Idle) ||
+                (payload.size() > 16 && !PicoGX::validSession(payload, 16)))
+                throw std::runtime_error("Invalid CRO group state in snapshot.");
+            croState = payload;
+            return;
+        }
         // The chunk is 0x8f8 bytes; a shorter one is not one (applySna reads up to 0x8f7).
         if (id == "CPC+" && payload.size() >= 0x8f8 && payload.size() < 0x1000) { plus = payload; hasPlus = true; }
         collectDebugChunk(debugMetadata, id, payload);
@@ -187,6 +207,8 @@ Snapshot parseSna(const Bytes& bytes) {
         if (ram.empty()) ram.assign(64 * 1024, 0);
     }
     Snapshot s; s.header = header; s.ram = ram; s.plus = plus; s.hasPlus = hasPlus; s.debugMetadata = debugMetadata; s.version = version; s.cpcType = header[0x6d];
+    s.croState = std::move(croState);
+    s.xprBlock = xprBlock;
     return s;
 }
 
@@ -271,7 +293,8 @@ Bytes createSna(GX4000* emulator, bool compressed) {
     h[0x42] = (uint8_t)(emulator->crtc->selected & 0x1f);
     for (int i = 0; i < 18; i++) h[0x43 + i] = emulator->crtc->registers[i];
     // the ROM select (&DFxx): on the Plus the cartridge page it chose for &C000
-    h[0x55] = (uint8_t)(emulator->plusHardware ? emulator->memory->plusSelectedRom : emulator->memory->upperRom);
+    h[0x55] = (uint8_t)((emulator->plusHardware || emulator->memory->cartridgeOnClassic) ?
+                         emulator->memory->plusSelectedRom : emulator->memory->upperRom);
     h[0x56] = (uint8_t)emulator->ppi->portA; h[0x57] = (uint8_t)emulator->ppi->portB;
     h[0x58] = (uint8_t)emulator->ppi->portC; h[0x59] = (uint8_t)(emulator->ppi->control | 0x80);
     h[0x5a] = (uint8_t)emulator->ay->selected;
@@ -335,6 +358,24 @@ Bytes createSna(GX4000* emulator, bool compressed) {
         if (emulator->plusHardware) parts.push_back(buildPlusChunk(emulator));
         for (auto& c : buildDebugChunks(emulator)) parts.push_back(c);
     }
+    const GXMemory& memory = *emulator->memory;
+    if (memory.xprBanks) parts.push_back(buildChunk("XPRB", Bytes{ 1, (uint8_t)memory.xprBlock }));   // (an XPR's block)
+    // The CRGS chunk (the CRO group state): from TRONIC GPA (v0.18.0).
+    if (memory.mapCroGroup) {
+        Bytes state(16);
+        state[0] = 1;
+        state[1] = memory.croSwitch.contact;
+        state[2] = memory.croSwitch.transfer;
+        state[3] = memory.croSwitch.status;
+        put32(state, 4, memory.croSwitch.group);
+        put32(state, 8, static_cast<uint32_t>(memory.croFingerprint));
+        put32(state, 12, static_cast<uint32_t>(memory.croFingerprint >> 32));
+        if (memory.picoGx) {
+            const Bytes session = memory.picoGx->saveSession();
+            state.insert(state.end(), session.begin(), session.end());
+        }
+        parts.push_back(buildChunk("CRGS", state));
+    }
     int total = 0; for (auto& p : parts) total += (int)p.size();
     Bytes result(total); int at = 0;
     for (auto& p : parts) { for (int i = 0; i < (int)p.size(); i++) result[at + i] = p[i]; at += (int)p.size(); }
@@ -342,6 +383,23 @@ Bytes createSna(GX4000* emulator, bool compressed) {
 }
 
 void applySna(GX4000* emulator, const Snapshot& snapshot) {
+    GXMemory& memory = *emulator->memory;
+    const Bytes& state = snapshot.croState;
+    if (!state.empty()) {
+        const uint64_t media = read32(state, 8) | (uint64_t(read32(state, 12)) << 32);
+        if (!memory.mapCroGroup || memory.croFingerprint != media)
+            throw std::runtime_error("Mount the same CRO before loading this snapshot.");
+        if ((state.size() > 16) != (memory.picoGx != nullptr))
+            throw std::runtime_error("Use the same cartridge interface as the CRO snapshot.");
+        if (!memory.selectCroGroup(read32(state, 4)))
+            throw std::runtime_error("The CRO group in this snapshot cannot be selected on this machine.");
+        if (memory.picoGx) memory.picoGx->restoreSession(Bytes(state.begin() + 16, state.end()));
+    }
+    if (snapshot.xprBlock >= 0) {           // the XPR's block: the same cartridge must be in the slot
+        if (!memory.xprBanks || (size_t)snapshot.xprBlock * BANK_COUNT >= memory.xprBanks->size())
+            throw std::runtime_error("Load the same XPR cartridge before this snapshot.");
+        memory.selectXprBlock(snapshot.xprBlock);
+    }
     const Bytes& h = snapshot.header;
     const Bytes& ram = snapshot.ram;
     const Bytes& plus = snapshot.plus; bool hasPlusChunk = snapshot.hasPlus;
@@ -378,6 +436,7 @@ void applySna(GX4000* emulator, const Snapshot& snapshot) {
     int cpcType = h[0x6d];
     emulator->plusHardware = cpcType >= 4 || hasPlusChunk;
     emulator->gateArray->setPlusHardware(emulator->plusHardware);
+    emulator->ay->plusStereo = emulator->plusHardware;
     emulator->plusComputer = cpcType == 4 || cpcType == 5;
     emulator->ramKiB = (int)(emulator->memory->ram.size() / 1024);
     emulator->crtc->setType(emulator->plusHardware ? 3 : (h[0xa4] == 1 ? 1 : 0));
@@ -393,7 +452,7 @@ void applySna(GX4000* emulator, const Snapshot& snapshot) {
     emulator->memory->setRamConfig(h[0x41] & 0x3f, hasExt ? ((0x7f - ram4MbSegment) << 8) : 0x7f00);
     // The ROM select. On the Plus it pages the cartridge at &C000 (the &DFxx write), which a
     // banking game (Sonic) needs back, or &C000 holds another page's code after a load.
-    if (!emulator->plusHardware) emulator->memory->setUpperRomSelect(h[0x55]);
+    if (!emulator->plusHardware && !memory.cartridgeOnClassic) emulator->memory->setUpperRomSelect(h[0x55]);
     else emulator->memory->selectUpperCartridgeFromPort(h[0x55]);
     emulator->ppi->portA = h[0x56]; emulator->ppi->portB = h[0x57];
     emulator->ppi->portC = h[0x58]; emulator->ppi->setMode(h[0x59]);
@@ -532,6 +591,10 @@ void applySna(GX4000* emulator, const Snapshot& snapshot) {
         emulator->crtc->vlc = emulator->crtc->videoRaster();
     }
     emulator->rasterCapture.clear();
+    memory.croSwitch.contact = state.empty() ? 0 : state[1];
+    memory.croSwitch.transfer = state.empty() ? CroSwitchState::Idle : static_cast<CroSwitchState::Transfer>(state[2]);
+    memory.croSwitch.status = memory.mapCroGroup ? CroSwitchState::Ok : CroSwitchState::NoCro;
+    if (!state.empty()) memory.croSwitch.status = static_cast<CroSwitchState::Status>(state[3]);
     emulator->rasterFrame.clear();
     emulator->timingInstructionActive = false;
 }

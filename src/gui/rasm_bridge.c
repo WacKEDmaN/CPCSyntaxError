@@ -61,6 +61,8 @@ int rasm_bridge_assemble(const char* source, int length, int syntax,
     return ret;
 }
 
+const char* rasm_bridge_version(void) { return PROGRAM_VERSION PROGRAM_SUBVERSION; }
+
 void rasm_bridge_free(unsigned char* out, struct s_rasm_info* info) {
     if (info) RasmFreeInfoStruct(info);
     if (out) free(out);

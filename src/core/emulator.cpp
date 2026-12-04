@@ -14,6 +14,7 @@
 #include "fdc.h"
 #include "m4.h"
 #include "v9990.h"
+#include "ultraboost.h"
 #include "opl4.h"
 #include "playcity.h"
 #include "rs232.h"
@@ -46,6 +47,10 @@ GX4000::GX4000() {
     gateArray = new GateArray(memory, asic, true);
     m4 = new M4Board(this);
     v9990 = new V9990();
+    ultraboost = new UltraboostCard();
+    ultraboost->attach([this] { return machineCycles + hardwareCyclesAdvanced; });   // (its own V9990: not the GFX9000)
+    ultraboost->microsClock = [this] { return ubMicros; };
+    memory->busWriteHook = [this](int address, int value) { if (ultraboost->enabled) ultraboost->memoryWrite(address, value); };
     opl4 = new Opl4Card();
     playcity = new PlayCity();
     serial = new AmstradSerial();
@@ -60,7 +65,12 @@ GX4000::GX4000() {
     albireoSerial = new AlbireoSerial();
     hd20 = new Hd20();
     multiface = new Multiface2();
-    memory->setUpperRomReadHandler([this](int address, int rom) { return m4 ? m4->readMemory(address, rom) : -1; });
+    memory->setUpperRomReadHandler([this](int address, int rom) {
+        // The Ultraboost drives ROMDIS for its own ROM numbers (it decodes &DFxx itself)
+        const int card = ultraboost->readUpperRom(address);
+        if (card >= 0) return card;
+        return m4 ? m4->readMemory(address, rom) : -1;
+    });
     classicMonitorCharacter = 0; classicMonitorLine = 0; classicMonitorFrame = 0;
     classicMonitorLineCharacters = 64; classicMonitorHsyncLimit = 64 * 16; classicMonitorHsyncCount = 0;
     classicMonitorHsyncMatch = 0;
@@ -69,6 +79,13 @@ GX4000::GX4000() {
     // ACCC §16.2.2: the GATE ARRAY divides CK16 down for the CRTC. The monitor is on
     // the fast side of that divider, so it is clocked from here -- on a Plus as on a
     // CPC: the ASIC is that machine's GATE ARRAY, and its C-SYNC goes to a monitor too.
+    // the Gate Array's /INT as the Ultraboost sees it: an edge only if the line was high (not
+    // still held from one the Z80 hasn't taken, nor by the card)
+    gateArray->onIntRaise = [this]() {
+        static int dbg = std::getenv("CPCSE_UB_DBG") ? std::atoi(std::getenv("CPCSE_UB_DBG")) : 0;
+        if (dbg > 0) { dbg--; std::printf("[dbg] GA INT at us=%lld C0=%d C4=%d C9=%d R2=%d\n", ubMicros, crtc->horizontal, crtc->vertical, crtc->raster, crtc->registers[2]); }
+        if (ultraboost->enabled && cpu && cpu->pendingInterrupt == -1 && !ultraboost->intAsserted()) ultraboost->intEdge();
+    };
     gateArray->pixelSink = [](void* machine) { static_cast<GX4000*>(machine)->advanceClassicMonitorCharacter(); };
     gateArray->pixelSinkContext = this;
     gateArray->pixelRunSink = [](void* machine, int n) { static_cast<GX4000*>(machine)->advanceClassicMonitorRun(n); };
@@ -158,6 +175,7 @@ GX4000::GX4000() {
         if (onBeamCharacter && plusHardware == false) onBeamCharacter();
     };
     o.onCharacter = [this]() {
+        ubMicros++;                                   // (the Ultraboost's event clock)
         if (gateArrayHsyncPending > 0 && --gateArrayHsyncPending == 0) {
             gateArray->onHsync();                         // ACCC §27.6.5 (ASIC lag)
             if (plusHardware) {
@@ -274,6 +292,7 @@ GX4000::GX4000() {
         else if (mode == "gunstick") refreshGunstickRenderedSample();
     };
     ay = new AY38912(keyboard);
+    ay->plusStereo = plusHardware;
     dac = new CpcDac();
     tape = new CPCTapeDrive(ay);
     ppi = new PPI8255(ay, [this]() { return crtc->vsyncPinActive(); }, tape);
@@ -294,7 +313,7 @@ GX4000::GX4000() {
     // (its pin description, p.5), and lets it go when it is done. The Gate Array lets the
     // Z80 go only on its microsecond, so the hold is whole microseconds.
     ports.ioWait = [this](int port, int timingOffset, bool write) -> int {
-        if (!v9990->handlesPort(port)) return 0;
+        if (!v9990->handlesPort(port)) return 0;   // (the GFX9000's /WAIT; the Ultraboost has none)
         const double us = v9990->ioWait(port, write, machineCycles + timingOffset);
         return us > 0 ? (int)std::ceil(us - 1e-9) * 4 : 0;
     };
@@ -369,7 +388,7 @@ GX4000::GX4000() {
 
 GX4000::~GX4000() {
     delete cpu; delete fdc; delete gamepad; delete ppi; delete tape; delete dac; delete ay; delete keyboard;
-    delete crtc; delete monitorRenderer; delete sf3; delete ide; delete albireo[0]; delete albireo[1]; delete albireoSerial; delete hd20; delete multiface; delete sf2Rtc; delete symbifaceMouse; delete v9990; delete opl4; delete playcity; delete serial; delete speech;
+    delete crtc; delete monitorRenderer; delete sf3; delete ide; delete albireo[0]; delete albireo[1]; delete albireoSerial; delete hd20; delete multiface; delete sf2Rtc; delete symbifaceMouse; delete v9990; delete ultraboost; delete opl4; delete playcity; delete serial; delete speech;
     delete m4; delete gateArray; delete asic; delete memory;
 }
 
@@ -599,6 +618,7 @@ uint32_t GX4000::busDecoders(int port, bool write) {
     if (!write && mouseIf.handlesPort(port)) set(BusDevice::MouseInterface);
     if (v9990->handlesPort(port)) set(BusDevice::Gfx9000);
     if (dac->mode == "amdrum" && high == 0xff) set(BusDevice::AmdrumDac);
+    if (ultraboost->enabled && ((port & 0xffc0) == 0xff40 || (write && (port & 0xe000) == 0xc000))) set(BusDevice::Ultraboost);
     return m;
 }
 
@@ -1104,6 +1124,18 @@ void GX4000::loadCartridge(const Cartridge& cart, LoadCartridgeOptions options) 
     memory->loadCartridge(cart.banks); cartridge = std::make_shared<Cartridge>(cart); reset();
 }
 void GX4000::loadCartridge(const Cartridge& cart) { loadCartridge(cart, LoadCartridgeOptions{}); }
+
+void GX4000::applyCroMapping(CroMapping mapping, const std::shared_ptr<Cartridge>& systemCart) {
+    const bool onboard = !mapping.cartridge.banks.empty();
+    cartridge = onboard ? std::make_shared<Cartridge>(std::move(mapping.cartridge)) : systemCart;
+    const bool wasCartridge = memory->cartridgeOnClassic;
+    memory->cartridgeOnClassic = onboard && !plusHardware;
+    if (cartridge) memory->loadCartridge(cartridge->banks);
+    else memory->loadCartridge({});
+    if (memory->cartridgeOnClassic && !wasCartridge) memory->selectUpperCartridgeFromPort(memory->upperRom);
+    if (!memory->cartridgeOnClassic && wasCartridge) memory->setUpperRomSelect(memory->plusSelectedRom);
+    memory->croRoms = std::move(mapping.roms);
+}
 // A cartridge on a CLASSIC CPC, as a board on its expansion port (the M4's |CTR, a ROM board
 // with a cartridge image) presents it: the machine stays as it is (its CRTC, Gate Array, RAM,
 // ROMs and expansions), and the cartridge is mapped as a Plus maps it, page 0 as the lower ROM
@@ -1162,8 +1194,12 @@ void GX4000::writePort(int port, int value) {
     if (busProbe.enabled) noteBusIo(port, value, true);
     if (machineCycles >= traceIoFrom() && traceIoPort(port))
         std::fprintf(stderr, "IO OUT %04x <- %02x @%lld pc %04x\n", port & 0xffff, value & 0xff, machineCycles + hardwareCyclesAdvanced, cpu->instructionStartPc & 0xffff);
+    { static int dbg = std::getenv("CPCSE_UB_DBGIO") ? std::atoi(std::getenv("CPCSE_UB_DBGIO")) : 0;
+      if (dbg > 0 && (port & 0xc000) == 0x4000 && ((value & 0xc0) == 0x40 || (value & 0xc0) == 0x80)) { dbg--; std::printf("[dbg] GA ink at us=%lld C0=%d C4=%d C9=%d|", ubMicros, crtc->horizontal, crtc->vertical, crtc->raster); } }
     int high = (unsigned)port >> 8 & 0xff;
     if (multiface->enabled && multiface->ioWrite(port, value)) return;   // it also notes GA/CRTC/PPI writes
+    ultraboost->writePort(port, value);   // it sees every write, and takes none from the others
+    // The GFX9000 is a separate device (the card has its own V9990): a fitted GFX9000 takes its writes.
     if (v9990->writePort(port, value, machineCycles + hardwareCyclesAdvanced)) return;
     if (opl4->handlesPort(port)) { opl4->writePort(port, value, machineCycles + hardwareCyclesAdvanced); return; }
     // &F8FF is the expansion bus's peripheral reset: every board on it hears it.
@@ -1246,6 +1282,7 @@ int GX4000::readPort(int port) {
 int GX4000::readPortUntraced(int port) {
     int value = 0xff;
     int high = (unsigned)port >> 8 & 0xff;
+    if (ultraboost->handlesReadPort(port)) return ultraboost->readPort(port);
     if (v9990->handlesPort(port)) return v9990->readPort(port, machineCycles + hardwareCyclesAdvanced);
     if (opl4->handlesPort(port)) return opl4->readPort(port, machineCycles + hardwareCyclesAdvanced);
     if (playcity->handlesPort(port)) return playcity->readPort(port);
@@ -1271,7 +1308,10 @@ int GX4000::readPortUntraced(int port) {
     }
     if (hasFdc != false && (port & 0x0580) == 0x0100) value &= fdc->read(port);   // ACCC §5.1
     if ((port & 0x0800) == 0) {
-        value &= ppi->read(port);
+        const int ppiValue = ppi->read(port);
+        value &= ppiValue;
+        // the Ultraboost sees the PPI's port B (its VSYNC) as the bus carries it (io_strobe: A15 = A14 = 1)
+        if ((port & 0x0300) == 0x0100 && (port & 0xc000) == 0xc000 && ultraboost->enabled) ultraboost->ppiRead(ppiValue);
         if (crtc && crtc->traceR0xWindow > 0 && (port & 0x0300) == 0x0100) {   // PPI port B
             crtc->traceR0xWindow -= 1;
             std::fprintf(stderr, "R0X PPI.B -> %02X  C0=%d C4=%d C9=%d R0=%d vsync=%d\n", value & 0xff, crtc->horizontal,
@@ -1389,13 +1429,13 @@ bool GX4000::casReadTrap() {
     const int pc = cpu->pc & 0xffff;
     const uint8_t* sign = pc == 0x2836 ? os464 : pc == 0x29a6 ? os6128 : nullptr;
     if (!sign || !memory->lowerEnabled || cpu->halted) return false;
-    for (int i = 0; i < 9; i++) if ((memory->read(pc + i) & 0xff) != sign[i]) return false;
+    for (int i = 0; i < 9; i++) if ((memory->readMapped(pc + i) & 0xff) != sign[i]) return false;
     const int length = cpu->d << 8 | cpu->e, to = cpu->h << 8 | cpu->l;
     std::vector<uint8_t> bytes;
     if (!tape->instantRead(cpu->a, length, bytes)) return false;
     static const bool trace = std::getenv("CPCSE_TRACE_INSTANT") != nullptr;
     if (trace) std::fprintf(stderr, "INSTANT at %.2f s: sync %02X, %d bytes to &%04X, return &%04X, motor %d\n", machineCycles / 4000000.0,
-                            cpu->a & 0xff, length, to, (memory->read(cpu->sp) & 0xff) | (memory->read((cpu->sp + 1) & 0xffff) & 0xff) << 8, tape->motorOn ? 1 : 0);
+                            cpu->a & 0xff, length, to, (memory->readMapped(cpu->sp) & 0xff) | (memory->readMapped((cpu->sp + 1) & 0xffff) & 0xff) << 8, tape->motorOn ? 1 : 0);
     for (size_t i = 0; i < bytes.size(); i++) memory->write((to + (int)i) & 0xffff, bytes[i]);
     // as the routine leaves it: carry set (read), IX past the bytes, the interrupts on; then its RET
     cpu->f |= 0x01;
@@ -1416,8 +1456,8 @@ bool GX4000::motorStartWaitTrap() {
     const int pc = cpu->pc & 0xffff;
     const uint8_t* sign = pc == 0x2a72 ? os464 : pc == 0x2be2 ? os6128 : nullptr;
     if (!sign || !memory->lowerEnabled || cpu->halted || !tape->playing || tape->recording || !tape->loaded) return false;
-    for (int i = 0; i < 5; i++) if ((memory->read(pc + i) & 0xff) != sign[i]) return false;
-    const int back = (memory->read(cpu->sp) & 0xff) | (memory->read((cpu->sp + 1) & 0xffff) & 0xff) << 8;
+    for (int i = 0; i < 5; i++) if ((memory->readMapped(pc + i) & 0xff) != sign[i]) return false;
+    const int back = (memory->readMapped(cpu->sp) & 0xff) | (memory->readMapped((cpu->sp + 1) & 0xffff) & 0xff) << 8;
     if (back != (pc == 0x2a72 ? 0x2a6e : 0x2bde)) return false;
     cpu->a = 0; cpu->b = 0; cpu->c = 0;
     cpu->f = (cpu->f & ~0xc5) | 0x41;            // Z and carry set, S and P/V clear (OR C of 0)
@@ -1578,6 +1618,10 @@ int GX4000::stepInstruction() {
         m4->ctrBoot = false;
         if ((plusComputer || !plusHardware) && !m4->cartFlash.empty()) {
             Cartridge flashed; flashed.format = "m4"; flashed.banks = m4->cartFlash; flashed.bankCount = (int)flashed.banks.size();
+            memory->unmountCroSwitch();
+            if (memory->croRoms && !memory->croRoms->mf2.empty()) multiface->setEnabled(false);
+            memory->croRoms.reset();
+            memory->picoGx = nullptr;
             if (!plusHardware) loadCartridgeOnClassic(flashed);
             else {
                 memory->cartridgeOnClassic = false;
@@ -1747,6 +1791,11 @@ int GX4000::stepInstruction() {
         v9990->advanceTo(machineCycles);
         if (v9990->intAsserted() && cpu->pendingInterrupt == -1 && interruptHeldOver == -1) cpu->requestInterrupt(0xff);
     }
+    // The Ultraboost's own V9990 runs on the same clock; its /INT is a level too.
+    if (ultraboost->enabled) {
+        ultraboost->advance(machineCycles);
+        if (ultraboost->intAsserted() && cpu->pendingInterrupt == -1 && interruptHeldOver == -1) cpu->requestInterrupt(0xff);
+    }
     // The OPL4's IRQ (its timers) is a level on /INT too.
     if (opl4->enabled) {
         opl4->tick(machineCycles);
@@ -1796,6 +1845,7 @@ bool GX4000::debuggerBreakpointHit() {
 }
 int GX4000::runFrame() {
     if (debuggerPaused) return 0;
+    if (ultraboost->enabled) ultraboost->tick();   // the card's core 0: long jobs, a slice a frame
     // One call is one MONITOR picture, on every machine: a rupture display restarts the
     // CRTC several times per picture (Alcon 2020's R4=9 sub-frames), and one CRTC frame
     // per call ran such a game at a third of its speed with a picture every third call.
@@ -1818,6 +1868,7 @@ int GX4000::runFrame() {
 }
 void GX4000::reset() {
     resetCount += 1;                    // the expansion connector's /RESET (expansion_bus.h)
+    if (ultraboost) ultraboost->reset();
     breakpointSkipOnce = -1; watchpointPending.reset();
     amsdosOpen = AmsdosOpen{}; discInstantFiles = 0; discInstantSectors = 0; discInstantLast.clear();
     timingInstructionActive = false; hardwareCyclesAdvanced = 0; classicFrameOvershoot = 0;
@@ -1833,6 +1884,7 @@ void GX4000::reset() {
     memory->reset(); asic->reset(); gateArray->reset(); rasterCapture.clear(); rasterFrame.clear(); previousRasterFrame.clear();
     spritePatternSnapshot.clear(); spritePatternRevision = -1; crtc->reset();
     videoFrameRegisters = crtc->registers; videoCaptureRegisters = crtc->registers;
+    ay->plusStereo = plusHardware;
     keyboard->reset(); ay->reset(); ppi->reset(); fdc->reset(); dac->reset(); tape->reset(); m4->reset(); v9990->reset(); opl4->reset(); playcity->reset(); serial->reset(); speech->reset(); symbifaceMouse->reset(); sf2Rtc->reset(); sf3->reset(); ide->reset(); if (!albireoSerial->enabled || albireoSerial->s2) albireo[0]->reset(); albireo[1]->reset(); albireoSerial->reset(); hd20->reset(); multiface->reset(); cpu->reset();
     cpu->sp = 0xbfff;
 }

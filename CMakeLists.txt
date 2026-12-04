@@ -49,6 +49,26 @@ endif()
 file(GLOB CPCSE_CORE_SOURCES CONFIGURE_DEPENDS src/core/*.cpp)
 add_library(cpcse-core STATIC ${CPCSE_CORE_SOURCES})
 target_include_directories(cpcse-core PUBLIC src src/core)
+# THE ULTRABOOST CARD (preview). Its device code is the card firmware's own code: src/ultraboost
+# is a copy of the firmware's device files (github.com/WacKEDmaN/Ultraboost, firmware/src). It is
+# built here with the host bus + HAL in src/core/ultraboost.cpp. The card has its OWN V9990: the
+# firmware's core, in namespace ub. The GFX9000 is a separate device with the emulator's own
+# V9990 (src/core/v9990.cpp, namespace cpcse).
+set(CPCSE_ULTRABOOST_FW "${CMAKE_CURRENT_SOURCE_DIR}/src/ultraboost" CACHE PATH "Ultraboost firmware device files")
+target_sources(cpcse-core PRIVATE
+  ${CPCSE_ULTRABOOST_FW}/rom.c
+  ${CPCSE_ULTRABOOST_FW}/devices.c
+  ${CPCSE_ULTRABOOST_FW}/copro.c
+  ${CPCSE_ULTRABOOST_FW}/font_ub8.c
+  ${CPCSE_ULTRABOOST_FW}/v9990_core.cpp
+  ${CPCSE_ULTRABOOST_FW}/v9990_port.cpp
+  ${CPCSE_ULTRABOOST_FW}/cpcvid.c)
+target_include_directories(cpcse-core PUBLIC ${CPCSE_ULTRABOOST_FW})
+# The card at its own speed: each coprocessor command takes the time the card's bench measured
+# (copro_timing.h). CPCSE_ULTRABOOST_FAST=1 at run time makes the card instant.
+target_compile_definitions(cpcse-core PUBLIC UB_TIMING_MODEL=1)
+# The card's V9990 core in its own namespace (not the GFX9000's cpcse::V9990).
+target_compile_definitions(cpcse-core PUBLIC UB_V9990_NS=ub)
 
 # ymfm (Aaron Giles, BSD-3; third_party/ymfm) -- the YMF278B (OPL4) inside the OPL4 card.
 add_library(ymfm STATIC
@@ -236,6 +256,7 @@ add_executable(cpcse
   src/gui/gui_assembler_edit.cpp
   src/gui/asm_nops.cpp
   src/gui/c_build.cpp
+  src/gui/rasm_external.cpp
   src/gui/cpct_assets.cpp
   src/gui/cpct_media.cpp
   src/gui/cpct_img.cpp

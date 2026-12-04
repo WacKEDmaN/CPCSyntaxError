@@ -38,6 +38,7 @@
 //     (0-terminated lines, an empty one ends them), &3FFF busy / launch progress.
 #pragma once
 #include "common.h"
+#include "cro_switch.h"
 
 #include <functional>
 #include <string>
@@ -76,7 +77,12 @@ public:
 
     // A cartridge read by the CPU on page `page` (A14-A18) at `offset` (A0-A13), whose ROM
     // byte is `value`. Answers the byte the bus carries.
-    int onRead(int page, int offset, int value);
+    int onRead(int page, int offset, int value, CroSwitchState* cro = nullptr, bool croMounted = false);
+    // Returns the complete cartridge address of the command, or -1 while listening.
+    static int contactCommand(int address, uint8_t& contact);
+    Bytes saveSession() const;
+    static bool validSession(const Bytes& data, size_t offset = 0);
+    void restoreSession(const Bytes& data);
 
     // ---- the menu
     static constexpr int ROWS = 13;           // rows 4, 6 ... 28 of the menu's screen
@@ -102,7 +108,7 @@ private:
     void menuCommand(int command, int argument);
     void fillWindow(bool pageChanged);
     void putInfo(const Entry& e);
-    int sequence = 0;                 // 0, 1 after &0133C, 2 after &025C4
+    uint8_t sequence = 0;             // 0, 1 after &0133C, 2 after &025C4
     int writeMark = 0;                // writePos when the sequence started (see onRead)
     // The last three bytes written, with what they replaced: a stop sequence's own reads
     // are written before they can be told from data, and the stop takes them back.

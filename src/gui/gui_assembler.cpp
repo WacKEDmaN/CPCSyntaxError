@@ -16,6 +16,7 @@
 #include "gui_debugger.h"
 #include "gui_widgets.h"
 #include "rasm_bridge.h"
+#include "rasm_external.h"
 #include "core/dsk_edit.h"
 #include "core/emulator.h"
 #include "core/gate_array.h"
@@ -641,6 +642,7 @@ void AssemblerWindow::loadSettings(const std::map<std::string, std::string>& ini
     if (it != ini.end()) syntax = std::clamp(std::atoi(it->second.c_str()), 0, (int)IM_ARRAYSIZE(SYNTAX_NAMES) - 1);
     it = find("asm_brk");
     if (it != ini.end()) brkLabels = std::atoi(it->second.c_str()) != 0;
+    if ((it = find("asm_rasm_program")) != ini.end()) rasmProgram = it->second;
     it = find(key("highlight"));
     if (it == ini.end()) it = find("asm_highlight");
     if (it != ini.end()) highlight = std::atoi(it->second.c_str()) != 0;
@@ -684,6 +686,7 @@ void AssemblerWindow::saveSettings(std::ostream& out) const {
     if (lang == Language::Asm) {
         out << "asm_syntax=" << syntax << "\n";
         out << "asm_brk=" << (brkLabels ? 1 : 0) << "\n";
+        out << "asm_rasm_program=" << rasmProgram << "\n";
     }
     // every program's main file (each brings its links); <key>file is the one on show
     out << key("file") << "=" << tabPath(mainTab()) << "\n";
@@ -970,6 +973,39 @@ void AssemblerWindow::pageForRun(int start, int length) {
     if (rmr != (host.emu->gateArray->romConfig & 0x0f)) host.emu->writePort(0x7f00, 0x80 | rmr);
 }
 
+// The RASM that assembles: the built-in one (third_party/rasm), or a separate rasm program.
+void AssemblerWindow::rasmSettingsPopup() {
+    if (!ImGui::BeginPopup("RASM program")) return;
+    ImGui::TextUnformatted("The assembler: RASM by Edouard BERGE (github.com/EdouardBERGE/rasm)");
+    ImGui::Separator();
+    if (ImGui::RadioButton("Built-in", rasmProgram.empty())) { rasmProgram.clear(); rasmProgramVersion.clear(); }
+    ImGui::SameLine();
+    ImGui::TextDisabled("RASM %s (built into this program)", rasm_bridge_version());
+    ImGui::RadioButton("A separate rasm program", !rasmProgram.empty());
+    static char pathBuf[1024];
+    if (ImGui::IsWindowAppearing()) std::snprintf(pathBuf, sizeof pathBuf, "%s", rasmProgram.c_str());
+    fitNextItemWidth(420, "Program");
+    if (ImGui::InputTextWithHint("Program", "the rasm executable (rasm.exe)", pathBuf, sizeof pathBuf, ImGuiInputTextFlags_EnterReturnsTrue)) {
+        rasmProgram = pathBuf;
+        rasmProgramVersion = rasmProgram.empty() ? "" : externalRasmVersion(rasmProgram);
+    }
+    if (after().smallButton("Browse...##rasm")) {
+#ifdef _WIN32
+        std::vector<std::string> exts = { ".exe" };
+#else
+        std::vector<std::string> exts;
+#endif
+        browser.open("The rasm program", rasmProgram.empty() ? host.romDir : std::filesystem::u8path(rasmProgram).parent_path().u8string(), exts,
+                     [this](const std::string& p) { rasmProgram = p; rasmProgramVersion = externalRasmVersion(p); std::snprintf(pathBuf, sizeof pathBuf, "%s", p.c_str()); });
+    }
+    if (!rasmProgram.empty())
+        ImGui::TextDisabled("  %s", rasmProgramVersion.empty() ? "no RASM answered from this program" : rasmProgramVersion.c_str());
+    ImGui::TextWrapped("A separate rasm assembles exactly as on the command line: it reads INCLUDE and INCBIN from the "
+                       "main file's folder, and its new directives work at once. Only the editor's colours for brand-new "
+                       "words wait for a new build of this program.");
+    ImGui::EndPopup();
+}
+
 void AssemblerWindow::cSettingsPopup() {
     if (!ImGui::BeginPopup("C settings")) return;
     ImGui::TextUnformatted("C programs: SDCC (with CPCtelera's library), or z88dk");
@@ -1058,9 +1094,26 @@ void AssemblerWindow::assemble(bool thenRun) {
     run->source = tabSource(mainTab());
     run->path = tabPath(mainTab());
     run->syntax = syntax;
+    run->rasmProgram = rasmProgram;
     run->notSaved = notSaved;
     AsmRun* r = run.get();
     run->worker = std::thread([r]() {
+        if (!r->rasmProgram.empty()) {          // a separate rasm: no shared state, no lock needed
+            ExternalRasmResult x = runExternalRasm(r->rasmProgram, r->source, r->path, r->syntax);
+            std::lock_guard<std::mutex> g(r->lock);
+            r->ret = x.ret;
+            r->programFault = x.fatal;
+            r->out = std::move(x.out);
+            for (const ExternalRasmResult::Error& xe : x.errors) {
+                AsmRun::Error e; e.line = xe.line; e.file = xe.file; e.text = xe.text;
+                r->errors.push_back(e);
+            }
+            r->symbols = std::move(x.symbols);
+            r->run = x.run;
+            r->start = x.start;
+            r->done = true;
+            return;
+        }
         unsigned char* out = nullptr; int outLength = 0; s_rasm_info* info = nullptr; int fatal = 0;
         int ret;
         {
@@ -1126,6 +1179,7 @@ void AssemblerWindow::finishAsm() {
     if (res->fatal) {
         Message m; m.text = "rasm stopped (fatal error " + std::to_string(res->fatal) + ")"; messages.push_back(m);
     }
+    if (!res->programFault.empty()) { Message m; m.text = "RASM program: " + res->programFault; messages.push_back(m); }
     if (!res->notSaved.empty()) { Message m; m.text = "Could not save before assembling:" + res->notSaved; messages.push_back(m); }
     refreshErrorLines();
     const int outLength = (int)res->out.size();
@@ -1398,6 +1452,14 @@ void AssemblerWindow::draw(bool* open) {
             ImGui::SetTooltip("rasm's compatibility switches. WinAPE: & is hex and Maxam's expressions (-m, no\n"
                               "ampersand). The WinAPE directives rasm knows itself (BRK, LIST, NOLIST, LET, CHARSET,\n"
                               "RELOCATE_START...) work in every mode.");
+        if (after().button(rasmProgram.empty() ? "RASM: built-in" : "RASM: separate")) {
+            ImGui::OpenPopup("RASM program");
+            if (!rasmProgram.empty() && rasmProgramVersion.empty()) rasmProgramVersion = externalRasmVersion(rasmProgram);
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The RASM that assembles: the one built into this program, or a separate rasm program\n"
+                              "(a newer RASM from its GitHub, with no new build of this program)");
+        rasmSettingsPopup();
         after().checkbox("BRK labels", &brkLabels);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Labels named BRK..., @BRK... or ....BRK become breakpoints (rasm -eb)");
         after().checkbox("NOPs", &showNops);

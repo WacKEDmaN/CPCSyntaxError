@@ -1,0 +1,111 @@
+<title>Ultraboost Pinout</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&family=IBM+Plex+Mono:wght@500;700&display=swap">
+<style>
+/* Layout: one connector per block, drawn the way it sits on the board (component side up) */
+:root {
+  --bg: #f3f5f2; --panel: #ffffff; --fg: #18201b; --mute: #69736c; --line: #d5dbd6;
+  --adr: #d8e8ff; --adr-b: #2f6fd6; --dat: #d9f3dc; --dat-b: #2c8c3c; --ctl: #ffe6c7; --ctl-b: #c56a00;
+  --pwr: #ffd9d6; --pwr-b: #c62d22; --gnd: #2a2f2c; --gnd-f: #ffffff; --dvi: #eadcff; --dvi-b: #7a45d0;
+  --io: #d3f1ef; --io-b: #13827a; --nc: #eceeec; --nc-f: #9aa29c;
+  --sans: "IBM Plex Sans", system-ui, sans-serif; --mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121614; --panel: #1b201d; --fg: #e6ebe7; --mute: #8f9a92; --line: #2e3631;
+  --adr: #1d3150; --adr-b: #6ea3ff; --dat: #1c3a22; --dat-b: #6fd182; --ctl: #43301a; --ctl-b: #ffaa4a;
+  --pwr: #4a201d; --pwr-b: #ff7a6e; --gnd: #000000; --gnd-f: #e6ebe7; --dvi: #33244f; --dvi-b: #b892ff;
+  --io: #183a37; --io-b: #5fd3c8; --nc: #222825; --nc-f: #5f6862; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121614; --panel: #1b201d; --fg: #e6ebe7; --mute: #8f9a92; --line: #2e3631;
+  --adr: #1d3150; --adr-b: #6ea3ff; --dat: #1c3a22; --dat-b: #6fd182; --ctl: #43301a; --ctl-b: #ffaa4a;
+  --pwr: #4a201d; --pwr-b: #ff7a6e; --gnd: #000000; --gnd-f: #e6ebe7; --dvi: #33244f; --dvi-b: #b892ff;
+  --io: #183a37; --io-b: #5fd3c8; --nc: #222825; --nc-f: #5f6862; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 15px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 24px 48px; }
+main { max-width: 1180px; margin: 0 auto; display: grid; gap: 22px; }
+h1 { font-size: 26px; margin: 0; letter-spacing: -0.01em; }
+h2 { font-size: 17px; margin: 0 0 4px; }
+p.note { margin: 0 0 12px; color: var(--mute); font-size: 13.5px; max-width: 75ch; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; min-width: 0; }
+.scroll { overflow-x: auto; padding-bottom: 4px; }
+.key { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.key span { padding: 3px 9px; border-radius: 5px; border-left: 4px solid; }
+.pin { border-radius: 5px; border-left: 4px solid; padding: 4px 5px; display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
+.pin b { font-family: var(--mono); font-size: 11px; opacity: .7; font-weight: 500; }
+.pin span { font-family: var(--mono); font-weight: 700; font-size: 13px; white-space: nowrap; }
+.pin i { font-style: normal; font-family: var(--mono); font-size: 11px; opacity: .75; }
+.adr { background: var(--adr); border-color: var(--adr-b); } .dat { background: var(--dat); border-color: var(--dat-b); }
+.ctl { background: var(--ctl); border-color: var(--ctl-b); } .pwr { background: var(--pwr); border-color: var(--pwr-b); }
+.gnd { background: var(--gnd); border-color: var(--gnd); color: var(--gnd-f); } .dvi { background: var(--dvi); border-color: var(--dvi-b); }
+.io { background: var(--io); border-color: var(--io-b); } .nc { background: var(--nc); border-color: var(--nc); color: var(--nc-f); }
+.one { outline: 2px solid var(--fg); outline-offset: -2px; }
+.j1 { display: grid; grid-template-columns: 54px repeat(25, 58px); gap: 4px; min-width: max-content; }
+.j1 .lab { font-size: 11px; color: var(--mute); align-self: center; line-height: 1.2; }
+.edge { margin-top: 6px; border-top: 3px solid var(--mute); padding-top: 4px; font-size: 12px; color: var(--mute); text-align: center; grid-column: 2 / -1; }
+.mod { display: grid; grid-template-columns: repeat(10, 64px); grid-template-rows: repeat(10, 46px); gap: 4px; min-width: max-content; }
+.hole { display: none; }
+.mid { grid-column: 3 / 9; grid-row: 3 / 9; display: grid; place-items: center; text-align: center; border: 2px dashed var(--line); border-radius: 8px; color: var(--mute); font-size: 14px; line-height: 1.5; }
+.mod .pin span { font-size: 12px; }
+.row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 22px; }
+.list { display: grid; gap: 4px; }
+.row { display: grid; grid-template-columns: 30px 1fr auto; align-items: center; gap: 10px; border-left: 4px solid; border-radius: 5px; padding: 6px 10px; font-family: var(--mono); }
+.row b { font-size: 13px; } .row span { font-weight: 700; } .row i { font-style: normal; font-size: 12px; opacity: .75; }
+.swd { display: grid; grid-template-columns: repeat(3, 70px); gap: 4px; }
+ul.pol { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+</style>
+
+<main>
+  <div>
+    <h1>Ultraboost pinout</h1>
+    <p class="note">Every connector drawn as it sits on the board, component side up, CPC connector at the bottom. Small grey number = pin, big = signal, bottom line = module GPIO. Taken from the routed board file.</p>
+    <div class="key">
+      <span class="adr">Address</span><span class="dat">Data</span><span class="ctl">Control</span><span class="pwr">Power</span>
+      <span class="gnd">GND</span><span class="dvi">DVI</span><span class="io">I2C / SPI</span><span class="nc">Not connected</span>
+    </div>
+  </div>
+
+  <section>
+    <h2>J1 · CPC / MX4 port</h2>
+    <p class="note">Pin 1 (SOUND) at the left end. Odd pins on the row nearest the board edge.</p>
+    <div class="scroll"><div class="j1">
+      <div class="lab">inner row<br>(even)</div><div class="pin gnd"><b>2</b><span>GND</span><i></i></div><div class="pin adr"><b>4</b><span>A14</span><i>GP32</i></div><div class="pin adr"><b>6</b><span>A12</span><i>GP9</i></div><div class="pin adr"><b>8</b><span>A10</span><i>GP7</i></div><div class="pin adr"><b>10</b><span>A8</span><i>GP5</i></div><div class="pin adr"><b>12</b><span>A6</span><i>GP3</i></div><div class="pin adr"><b>14</b><span>A4</span><i>GP1</i></div><div class="pin adr"><b>16</b><span>A2</span><i>GP31</i></div><div class="pin adr"><b>18</b><span>A0</span><i>GP29</i></div><div class="pin dat"><b>20</b><span>D6</span><i>GP27</i></div><div class="pin dat"><b>22</b><span>D4</span><i>GP25</i></div><div class="pin dat"><b>24</b><span>D2</span><i>GP23</i></div><div class="pin dat"><b>26</b><span>D0</span><i>GP21</i></div><div class="pin nc "><b>28</b><span>/MREQ</span></div><div class="pin nc "><b>30</b><span>/RFSH</span></div><div class="pin ctl"><b>32</b><span>/RD</span><i>GP35</i></div><div class="pin nc "><b>34</b><span>/HALT</span></div><div class="pin nc "><b>36</b><span>/NMI</span></div><div class="pin nc "><b>38</b><span>/BUSAK</span></div><div class="pin nc "><b>40</b><span>/BRST</span></div><div class="pin ctl"><b>42</b><span>/ROMEN</span><i>GP11</i></div><div class="pin nc "><b>44</b><span>/RAMRD</span></div><div class="pin nc "><b>46</b><span>CURSOR</span></div><div class="pin nc "><b>48</b><span>/EXP</span></div><div class="pin nc "><b>50</b><span>CLK</span></div>
+      <div class="lab">edge row<br>(odd)</div><div class="pin nc "><b>1</b><span>SOUND</span></div><div class="pin adr"><b>3</b><span>A15</span><i>GP33</i></div><div class="pin adr"><b>5</b><span>A13</span><i>GP10</i></div><div class="pin adr"><b>7</b><span>A11</span><i>GP8</i></div><div class="pin adr"><b>9</b><span>A9</span><i>GP6</i></div><div class="pin adr"><b>11</b><span>A7</span><i>GP4</i></div><div class="pin adr"><b>13</b><span>A5</span><i>GP2</i></div><div class="pin adr"><b>15</b><span>A3</span><i>GP0</i></div><div class="pin adr"><b>17</b><span>A1</span><i>GP30</i></div><div class="pin dat"><b>19</b><span>D7</span><i>GP28</i></div><div class="pin dat"><b>21</b><span>D5</span><i>GP26</i></div><div class="pin dat"><b>23</b><span>D3</span><i>GP24</i></div><div class="pin dat"><b>25</b><span>D1</span><i>GP22</i></div><div class="pin pwr"><b>27</b><span>+5V</span><i></i></div><div class="pin nc "><b>29</b><span>/M1</span></div><div class="pin ctl"><b>31</b><span>/IORQ</span><i>GP34</i></div><div class="pin ctl"><b>33</b><span>/WR</span><i>GP36</i></div><div class="pin ctl"><b>35</b><span>/INT</span><i>GP38</i></div><div class="pin nc "><b>37</b><span>/BUSRQ</span></div><div class="pin nc "><b>39</b><span>READY</span></div><div class="pin ctl"><b>41</b><span>/RESET</span><i>GP37</i></div><div class="pin ctl"><b>43</b><span>ROMDIS</span><i>GP20</i></div><div class="pin nc "><b>45</b><span>RAMDIS</span></div><div class="pin nc "><b>47</b><span>LPEN</span></div><div class="pin gnd"><b>49</b><span>GND</span><i></i></div>
+      <div class="edge">board edge · into the CPC</div>
+    </div></div>
+  </section>
+
+  <section>
+    <h2>U1 · Core2350B2 module socket (top view)</h2>
+    <p class="note">Outlined pad = pad 1 (top-left GND). Built from 4× 2×8 female headers in a pinwheel. GP39 is the module's own LED and GP47 its PSRAM: nothing on the card.</p>
+    <div class="scroll"><div class="mod"><div class="pin gnd one"><b>GND</b><span>GND</span></div><div class="pin adr "><b>GP0</b><span>A3</span></div><div class="pin pwr "><b>VBUS</b><span>VBUS</span></div><div class="pin nc "><b>3V3EN</b><span>—</span></div><div class="pin ctl "><b>RUN</b><span>RUN</span></div><div class="pin nc "><b>USB DP</b><span>—</span></div><div class="pin nc "><b>USB DM</b><span>—</span></div><div class="pin ctl "><b>BOOTSEL</b><span>BOOTSEL</span></div><div class="pin nc "><b>GP47</b><span>PSRAM</span></div><div class="pin gnd "><b>GND</b><span>GND</span></div><div class="pin adr "><b>GP2</b><span>A5</span></div><div class="pin adr "><b>GP1</b><span>A4</span></div><div class="pin pwr "><b>3V3</b><span>3V3</span></div><div class="pin gnd "><b>GND</b><span>GND</span></div><div class="pin nc "><b>VREF</b><span>—</span></div><div class="pin ctl "><b>SWCLK</b><span>SWCLK</span></div><div class="pin gnd "><b>GND</b><span>GND</span></div><div class="pin ctl "><b>SWDIO</b><span>SWDIO</span></div><div class="pin io "><b>GP46</b><span>GP46</span></div><div class="pin io "><b>GP45</b><span>SCL</span></div><div class="pin adr "><b>GP4</b><span>A7</span></div><div class="pin adr "><b>GP3</b><span>A6</span></div><div class="mid">Core2350B2<br>top view<br>(USB end up)</div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="pin io "><b>GP43</b><span>MOSI</span></div><div class="pin io "><b>GP44</b><span>SDA</span></div><div class="pin adr "><b>GP6</b><span>A9</span></div><div class="pin adr "><b>GP5</b><span>A8</span></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="pin io "><b>GP41</b><span>CS</span></div><div class="pin io "><b>GP42</b><span>SCK</span></div><div class="pin adr "><b>GP8</b><span>A11</span></div><div class="pin adr "><b>GP7</b><span>A10</span></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="pin nc "><b>GP39</b><span>LED</span></div><div class="pin io "><b>GP40</b><span>MISO</span></div><div class="pin adr "><b>GP10</b><span>A13</span></div><div class="pin adr "><b>GP9</b><span>A12</span></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="pin ctl "><b>GP37</b><span>/RESET</span></div><div class="pin ctl "><b>GP38</b><span>/INT</span></div><div class="pin dvi "><b>GP12</b><span>CK-</span></div><div class="pin ctl "><b>GP11</b><span>/ROMEN</span></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="pin ctl "><b>GP35</b><span>/RD</span></div><div class="pin ctl "><b>GP36</b><span>/WR</span></div><div class="pin dvi "><b>GP14</b><span>D0-</span></div><div class="pin dvi "><b>GP13</b><span>CK+</span></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="hole"></div><div class="pin adr "><b>GP33</b><span>A15</span></div><div class="pin ctl "><b>GP34</b><span>/IORQ</span></div><div class="pin dvi "><b>GP15</b><span>D0+</span></div><div class="pin dvi "><b>GP16</b><span>D1-</span></div><div class="pin dvi "><b>GP18</b><span>D2-</span></div><div class="pin ctl "><b>GP20</b><span>ROMDIS</span></div><div class="pin dat "><b>GP22</b><span>D1</span></div><div class="pin dat "><b>GP24</b><span>D3</span></div><div class="pin dat "><b>GP26</b><span>D5</span></div><div class="pin dat "><b>GP28</b><span>D7</span></div><div class="pin adr "><b>GP31</b><span>A2</span></div><div class="pin adr "><b>GP32</b><span>A14</span></div><div class="pin gnd "><b>GND</b><span>GND</span></div><div class="pin dvi "><b>GP17</b><span>D1+</span></div><div class="pin dvi "><b>GP19</b><span>D2+</span></div><div class="pin dat "><b>GP21</b><span>D0</span></div><div class="pin dat "><b>GP23</b><span>D2</span></div><div class="pin dat "><b>GP25</b><span>D4</span></div><div class="pin dat "><b>GP27</b><span>D6</span></div><div class="pin adr "><b>GP29</b><span>A0</span></div><div class="pin adr "><b>GP30</b><span>A1</span></div><div class="pin gnd "><b>GND</b><span>GND</span></div></div></div>
+  </section>
+
+  <div class="row2">
+    <section>
+      <h2>J2 · Adafruit DVI 4984</h2>
+      <p class="note">11-pin column (pin 1 at the top), then the 3-pin row.</p>
+      <div class="list"><div class="row dvi"><b>1</b><span>CK-</span><i>GP12</i></div><div class="row dvi"><b>2</b><span>CK+</span><i>GP13</i></div><div class="row gnd"><b>3</b><span>GND</span><i></i></div><div class="row dvi"><b>4</b><span>D0-</span><i>GP14</i></div><div class="row dvi"><b>5</b><span>D0+</span><i>GP15</i></div><div class="row gnd"><b>6</b><span>GND</span><i></i></div><div class="row dvi"><b>7</b><span>D1-</span><i>GP16</i></div><div class="row dvi"><b>8</b><span>D1+</span><i>GP17</i></div><div class="row gnd"><b>9</b><span>GND</span><i></i></div><div class="row dvi"><b>10</b><span>D2-</span><i>GP18</i></div><div class="row dvi"><b>11</b><span>D2+</span><i>GP19</i></div><div class="row pwr"><b>12</b><span>5V</span><i></i></div><div class="row nc"><b>13</b><span>SDA (not connected)</span><i></i></div><div class="row nc"><b>14</b><span>SCL (not connected)</span><i></i></div></div>
+    </section>
+    <section>
+      <h2>J4 · I2C (3.3 V)</h2>
+      <p class="note">Right edge, top. 4k7 pull-ups on SDA and SCL.</p>
+      <div class="list"><div class="row gnd"><b>1</b><span>GND</span><i></i></div><div class="row pwr"><b>2</b><span>3V3</span><i></i></div><div class="row io"><b>3</b><span>SCL</span><i>GP45</i></div><div class="row io"><b>4</b><span>SDA</span><i>GP44</i></div></div>
+      <h2 style="margin-top:20px">J5 · SPI (3.3 V)</h2>
+      <p class="note">Right edge, below J4.</p>
+      <div class="list"><div class="row gnd"><b>1</b><span>GND</span><i></i></div><div class="row pwr"><b>2</b><span>3V3</span><i></i></div><div class="row io"><b>3</b><span>SCK</span><i>GP42</i></div><div class="row io"><b>4</b><span>MOSI</span><i>GP43</i></div><div class="row io"><b>5</b><span>MISO</span><i>GP40</i></div><div class="row io"><b>6</b><span>CS</span><i>GP41</i></div><div class="row io"><b>7</b><span>GP46</span><i>GP46</i></div></div>
+    </section>
+    <section>
+      <h2>J3 · SWD</h2>
+      <p class="note">Left to right.</p>
+      <div class="swd"><div class="pin ctl "><b>3</b><span>DIO</span></div><div class="pin gnd "><b>2</b><span>GND</span></div><div class="pin ctl "><b>1</b><span>CLK</span></div></div>
+      <h2 style="margin-top:20px">Buttons</h2>
+      <p class="note">SW1 RUN and SW2 BOOTSEL: each to GND.</p>
+      <h2 style="margin-top:20px">Polarity</h2>
+      <ul class="pol">
+        <li><b>D1 1N5817:</b> band on the LEFT pad (VBUS).</li>
+        <li><b>C1 10u:</b> + on the LEFT pad (VBUS).</li>
+        <li><b>R1 1k:</b> VBUS → DVI 5V.</li>
+      </ul>
+    </section>
+  </div>
+</main>

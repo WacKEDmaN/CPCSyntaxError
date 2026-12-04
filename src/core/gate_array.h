@@ -81,6 +81,7 @@ public:
     // the last µsecond of the HSYNC (C0=R2+R3-1), then THE RESET TO 0 HAS PRIORITY OVER
     // INCREMENTATION". The host supplies that position test, which needs the CRTC.
     std::function<void()> onInterruptReset;
+    std::function<void()> onIntRaise;   // just before this chip raises INT (the Ultraboost watches /INT)
     void resetInterruptCounter() { if (onInterruptReset) onInterruptReset(); }
 
     GateArray(GXMemory* memory, PlusAsic* asic, bool plusHardware = false);

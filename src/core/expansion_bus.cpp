@@ -85,6 +85,7 @@ const char* busDeviceName(BusDevice d) {
         case BusDevice::MouseInterface: return "Mouse interface";
         case BusDevice::Gfx9000: return "GFX9000";
         case BusDevice::AmdrumDac: return "Amdrum";
+        case BusDevice::Ultraboost: return "Ultraboost";
         case BusDevice::Count: break;
     }
     return "?";

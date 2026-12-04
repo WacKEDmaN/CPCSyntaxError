@@ -47,6 +47,7 @@
 #include "core/sf3.h"
 #include "core/hd20.h"
 #include "core/v9990.h"
+#include "core/ultraboost.h"
 #include "core/opl4.h"
 #include "core/speech.h"
 #include "core/tape.h"
@@ -168,13 +169,18 @@ void GuiShell::sectionVideo(bool asMenu) {
               [this](const char* v) { host.setBeamRenderer(std::string(v) == "beam"); });
 
     // Scaling, the CRT effect and the advanced CRT filter: each screen has its own. With a
-    // GFX9000 fitted, a choice says which screen's are shown here.
-    if (host.v9990Enabled) {
+    // GFX9000 or an Ultraboost fitted, a choice says which screen's are shown here.
+    if (host.videoCardFitted()) {
         if (asMenu) ImGui::Separator(); else sectionHeading("Screen");
         static const Choice screens[] = {
             { "CPC screen", "cpc", "The settings below are the CPC monitor's" },
             { "GFX9000 screen", "gfx9000", "The settings below are the GFX9000 monitor's" } };
-        choiceRow(asMenu, screens, lookScreen == 1 ? "gfx9000" : "cpc", [this](const char* v) { lookScreen = std::string(v) == "gfx9000" ? 1 : 0; });
+        static const Choice hdmiScreens[] = {
+            { "CPC screen", "cpc", "The settings below are the CPC monitor's" },
+            { "Ultraboost HDMI", "gfx9000", "The settings below are the Ultraboost HDMI monitor's" } };
+        auto pickScreen = [this](const char* v) { lookScreen = std::string(v) == "gfx9000" ? 1 : 0; };
+        if (host.videoMonitorIsUltraboost()) choiceRow(asMenu, hdmiScreens, lookScreen == 1 ? "gfx9000" : "cpc", pickScreen);
+        else choiceRow(asMenu, screens, lookScreen == 1 ? "gfx9000" : "cpc", pickScreen);
         if (lookScreen == 1) {
             const bool copy = asMenu ? ImGui::MenuItem("Copy the CPC screen's settings") : ImGui::SmallButton("Copy the CPC screen's settings");
             if (copy) host.gfxLook = host.cpcLook;
@@ -229,7 +235,18 @@ void GuiShell::sectionVideo(bool asMenu) {
         ImGui::TreePop();
     }
 
-    if (asMenu) ImGui::Separator(); else sectionHeading("GFX9000 monitor");
+    // The video monitor: the GFX9000's, or (no GFX9000 fitted) the Ultraboost's HDMI output.
+    const bool hdmi = host.videoMonitorIsUltraboost();
+    if (asMenu) {
+        ImGui::Separator();
+        ImGui::TextDisabled(hdmi ? "Ultraboost HDMI monitor" : "GFX9000 monitor");
+    } else sectionHeading(hdmi ? "Ultraboost HDMI monitor" : "GFX9000 monitor");
+    static const Choice hdmiPlace[] = {
+        { "Beside the CPC screen", "beside", "Two monitors: the card's HDMI picture next to the CPC's, in the Screen window" },
+        { "Own window", "window", "Two monitors: the card's HDMI picture in its own screen window, which can go onto\nanother display and be full screen there (F11 while it has the focus)" },
+        { "One monitor (switched)", "switch",
+          "One monitor: the card's HDMI picture while it shows the card's V9990 with its display on\n"
+          "(|SCREEN,0, as at power-on), the CPC's otherwise (|SCREEN,1 gives the CPC's screen)." } };
     static const Choice gfxPlace[] = {
         { "Beside the CPC screen", "beside", "Two monitors: its own picture next to the CPC's, in the Screen window" },
         { "Own window", "window", "Two monitors: the GFX9000's in the GFX9000 screen window, which can go onto\nanother display and be full screen there (F11 while it has the focus)" },
@@ -240,15 +257,23 @@ void GuiShell::sectionVideo(bool asMenu) {
           "A Sunrise Video9000 on the GFX9000: its genlock superimposes the GFX9000's picture\n"
           "on the CPC's, as programs set it through &FF6F (GEN, TRAN, YMIX, YM, input) and\n"
           "the V9990's YS bits. Powers on at &10: the CPC's picture." } };
-    ImGui::BeginDisabled(!host.v9990Enabled);
+    ImGui::BeginDisabled(!host.videoCardFitted());
+    const Choice* places = hdmi ? hdmiPlace : gfxPlace;
+    const size_t placeCount = hdmi ? 3 : 4;
     if (!asMenu) {
-        for (size_t i = 0; i < 4; i++) {      // too wide for one line in a docked window
-            if (ImGui::RadioButton(gfxPlace[i].label, host.gfx9000Monitor == gfxPlace[i].value)) {
-                host.gfx9000Monitor = gfxPlace[i].value;
+        for (size_t i = 0; i < placeCount; i++) {      // too wide for one line in a docked window
+            const bool on = host.gfx9000Monitor == places[i].value || (hdmi && i == 2 && host.gfx9000Monitor == "video9000");
+            if (ImGui::RadioButton(places[i].label, on)) {
+                host.gfx9000Monitor = places[i].value;
                 if (host.gfx9000Monitor == "window") panelOpen("GFX9000 screen") = true;
             }
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", gfxPlace[i].tip);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", places[i].tip);
         }
+    } else if (hdmi) {
+        choiceRow(true, hdmiPlace, host.gfx9000Monitor == "video9000" ? "switch" : host.gfx9000Monitor.c_str(), [this](const char* v) {
+            host.gfx9000Monitor = v;
+            if (host.gfx9000Monitor == "window") panelOpen("GFX9000 screen") = true;
+        });
     } else {
         choiceRow(true, gfxPlace, host.gfx9000Monitor, [this](const char* v) {
             host.gfx9000Monitor = v;
@@ -889,10 +914,22 @@ void GuiShell::sectionExpansions(bool asMenu) {
         ImGui::Separator();
         if (ImGui::MenuItem("GFX9000 (V9990)", nullptr, &gfx)) host.setV9990(gfx);
         ImGui::MenuItem("GFX9000 monitor", nullptr, &panelOpen("GFX9000"), host.v9990Enabled);
+        bool ub = host.ultraboostEnabled;
+        if (ImGui::MenuItem("Ultraboost (RP2350B, preview)", nullptr, &ub)) host.setUltraboost(ub);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A preview of the Ultraboost card: upper ROMs, ROM manager &FF50, coprocessor &FF40,\n"
+                              "its own V9990 at &FF60 (HDMI out). Its ROMs show after a reset.\n"
+                              "The GFX9000 is a separate card at the same ports: fit one or the other.");
+        ImGui::MenuItem("Ultraboost HDMI", nullptr, &panelOpen("Ultraboost HDMI"), host.ultraboostEnabled);
     } else {
         sectionHeading("Graphics cartridge");
         if (checkboxWrapped("GFX9000 (Yamaha V9990 at &FF60)", &gfx)) host.setV9990(gfx);
         if (host.v9990Enabled) { if (after().smallButton("Monitor")) panelOpen("GFX9000") = true; }
+        bool ub = host.ultraboostEnabled;
+        if (checkboxWrapped("Ultraboost preview (RP2350B card: upper ROMs, ROM manager &FF50, coprocessor &FF40, its own V9990 at &FF60 with HDMI out; ROMs show after a reset)", &ub)) host.setUltraboost(ub);
+        if (host.ultraboostEnabled) { if (after().smallButton("HDMI")) panelOpen("Ultraboost HDMI") = true; }
+        if (host.ultraboostEnabled && host.v9990Enabled)
+            ImGui::TextColored(kWarn, "The GFX9000 and the Ultraboost both use &FF60-&FF6F: fit one or the other.");
     }
 
     // THE OPL4: a MoonSound-style card on the AMSDAP
@@ -1404,7 +1441,7 @@ void GuiShell::romPrompt() {
 
 // ============================================================== GFX9000 monitor
 const V9990Picture* GuiShell::gfxPictureTexture() {
-    const V9990Picture* pic = host.v9990Picture();
+    const V9990Picture* pic = host.videoMonitorPicture();   // the GFX9000's, or the Ultraboost's HDMI
     if (!pic || !uploadTexture) return nullptr;
     if (pic->fields != gfxTextureFields || !gfxTexture) {
         gfxTexture = uploadTexture(1, pic->pixels.data(), pic->width, pic->height);
@@ -1458,7 +1495,8 @@ void GuiShell::drawGfxMonitor(ImDrawList* dl, float x, float y, float w, float h
         p.colourTube = true;                 // the GFX9000 drives an RGB colour monitor
         drawThroughLook(dl, host.gfxLook, gfxLookState, p, r[0], r[1], r[2], r[3]);
         char label[48];
-        std::snprintf(label, sizeof label, "GFX9000  %s", v9990ModeName(pic->mode));
+        if (host.videoMonitorIsUltraboost()) std::snprintf(label, sizeof label, "Ultraboost HDMI  %d x %d", pic->width, pic->height);
+        else std::snprintf(label, sizeof label, "GFX9000  %s", v9990ModeName(pic->mode));
         dl->AddText(ImVec2(x + 6, y + h - ImGui::GetTextLineHeight() - 4), IM_COL32(255, 255, 255, 90), label);
     } else {
         const char* msg = "GFX9000: no signal";
@@ -1539,8 +1577,8 @@ void GuiShell::windowGfxScreen() {
         const float x = at.x + (avail.x - w) * 0.5f, y = at.y + (avail.y - h) * 0.5f;   // the Video9000's 4:3 set
         ImDrawList* dl = ImGui::GetWindowDrawList();
         int vw = 0, vh = 0;
-        if (!host.v9990Enabled) {
-            const char* msg = "No GFX9000 fitted (Settings > Expansions)";
+        if (!host.videoCardFitted()) {
+            const char* msg = "No GFX9000 or Ultraboost fitted (Settings > Expansions)";
             const ImVec2 ts = ImGui::CalcTextSize(msg);
             dl->AddText(ImVec2(at.x + (avail.x - ts.x) * 0.5f, at.y + (avail.y - ts.y) * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled), msg);
         } else if (host.gfx9000Monitor == "video9000" && uploadTexture && host.video9000Picture(video9000Pixels, vw, vh)) {
@@ -1626,6 +1664,71 @@ void GuiShell::windowGfx9000() {
           }
           gfxInternalsTabs();
           ImGui::EndTabBar();
+        }
+    }
+    ImGui::End();
+}
+
+// ============================================================== the Ultraboost's HDMI output
+// The Ultraboost card (a preview): fitted or not, and its HDMI output, which shows the card's
+// OWN V9990, or the CPC's screen (|SCREEN,1). With no GFX9000 fitted the card's HDMI is what the
+// VIDEO MONITOR shows, with all the GFX9000 monitor's settings: beside the CPC's screen, in its own
+// screen window (full screen), on the one monitor (switched), the screen look, recording.
+void GuiShell::windowUltraboost() {
+    if (!panelOpen("Ultraboost HDMI")) return;
+    if (beginTool("Ultraboost HDMI")) {
+        WrapText wrapText;                     // text wraps at the window's edge
+        bool ub = host.ultraboostEnabled;
+        FlowRow head;
+        if (head.checkbox("Fitted", &ub)) host.setUltraboost(ub);
+        head.spacing = 20.0f;
+        static const char* places[] = { "beside", "window", "switch" };
+        static const char* placeNames[] = { "beside the CPC's screen", "its own screen window", "one monitor, switched" };
+        int place = 2;
+        for (int i = 0; i < 3; i++) if (host.gfx9000Monitor == places[i]) place = i;
+        ImGui::BeginDisabled(!host.videoMonitorIsUltraboost());
+        head.field(ImGui::GetFontSize() * 16, "picture##ub");
+        if (ImGui::Combo("picture##ub", &place, placeNames, 3)) {
+            host.gfx9000Monitor = places[place];
+            if (host.gfx9000Monitor == "window") panelOpen("GFX9000 screen") = true;
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Where the card's HDMI picture goes: the video monitor's setting, the same as the GFX9000's.\n"
+                              "Switched: the HDMI picture takes the one monitor while it shows the card's V9990 (|SCREEN,0).\n"
+                              "The screen look (CRT effect, filter, scaling): Settings > Screen, \"Video monitor\".");
+        if (head.button(panelOpen("GFX9000 screen") ? "Show the screen window##ub" : "Open the screen in its own window##ub")) {
+            panelOpen("GFX9000 screen") = true;
+            focusWindowNextFrame = "GFX9000 screen";
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("The card's HDMI picture alone, in a window you can drag anywhere, onto another display,\n"
+                              "and make full screen there (F11 or a double-click).");
+        ImGui::EndDisabled();
+        if (host.ultraboostEnabled && host.v9990Enabled)
+            ImGui::TextColored(kWarn, "A GFX9000 is fitted too: both use &FF60-&FF6F, and the video monitor shows the GFX9000. Fit one or the other.");
+        const V9990Picture* pic = host.ultraboostHdmi();
+        if (!host.ultraboostEnabled) ImGui::TextDisabled("Not fitted.");
+        else if (!pic) ImGui::TextDisabled("No picture.");
+        else {
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            const float textH = ImGui::GetTextLineHeightWithSpacing();
+            const float h = std::max(1.0f, std::min(avail.y - textH, avail.x * 0.75f)), w = h * 4.0f / 3.0f;
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            if (host.videoMonitorIsUltraboost()) {
+                drawGfxMonitor(ImGui::GetWindowDrawList(), at.x + (avail.x - w) * 0.5f, at.y, w, h);   // the monitor's look
+            } else if (uploadTexture) {                // (a GFX9000 has the video monitor: the card's picture as it is)
+                if (pic->fields != hdmiTextureFields || !hdmiTexture) {
+                    hdmiTexture = uploadTexture(22, pic->pixels.data(), pic->width, pic->height);
+                    hdmiTextureFields = pic->fields;
+                }
+                ImGui::GetWindowDrawList()->AddImage((ImTextureID)(intptr_t)hdmiTexture, ImVec2(at.x + (avail.x - w) * 0.5f, at.y),
+                                                     ImVec2(at.x + (avail.x + w) * 0.5f, at.y + h));
+            }
+            ImGui::InvisibleButton("##hdmiarea", ImVec2(std::max(1.0f, avail.x), h));
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && host.emulatedMouseActive() && !host.mouseCaptured)
+                mouseCaptureRequested = true;      // its picture grabs the mouse too
+            const bool cpc = host.emu && host.emu->ultraboost && host.emu->ultraboost->hdmiShowsCpc();
+            ImGui::TextDisabled("%d x %d: %s", pic->width, pic->height, cpc ? "the CPC's screen (|SCREEN,1)" : "the card's V9990 (|SCREEN,0)");
         }
     }
     ImGui::End();
@@ -1729,6 +1832,7 @@ void GuiShell::windowCslScripts() {
             if (!cslDiskDir.empty()) cmd += " --disk-dir " + quoteArg(cslDiskDir);
             if (!cslChain) cmd += " --no-chain";
             if (!cslErrata) cmd += " --no-errata";
+            if (host.croWideRom) cmd += " --cro-wide-rom";
             std::error_code ec;
             std::filesystem::create_directories(cslOut, ec);
 
@@ -1778,6 +1882,7 @@ void GuiShell::windowCslScripts() {
             if (!cslDiskDir.empty()) { args.push_back("--disk-dir"); args.push_back(cslDiskDir); }
             if (!cslChain) args.push_back("--no-chain");
             if (!cslErrata) args.push_back("--no-errata");
+            if (host.croWideRom) args.push_back("--cro-wide-rom");
             std::error_code ec;
             std::filesystem::create_directories(cslOut, ec);
             auto run = std::make_shared<CslRun>();

@@ -13,7 +13,7 @@
 
 namespace cpcse {
 
-class GXMemory; class PlusAsic; class GateArray; class M4Board; class SymbifaceIde; class Hd20; class Multiface2; class V9990; class Opl4Card;
+class GXMemory; class PlusAsic; class GateArray; class M4Board; class SymbifaceIde; class Hd20; class Multiface2; class V9990; class Opl4Card; class UltraboostCard;
 class PlayCity; class AmstradSerial;
 class SpeechSynth; class Ch376; class AlbireoSerial;
 class SymbifaceMouse; class Symbiface2Rtc; class Symbiface3; class CtmMonitor;
@@ -29,6 +29,7 @@ public:
     GateArray* gateArray = nullptr;
     M4Board* m4 = nullptr;
     V9990* v9990 = nullptr;
+    UltraboostCard* ultraboost = nullptr;   // the Ultraboost RP2350B card (ultraboost.h)
     Opl4Card* opl4 = nullptr;          // an OPL4 card on the AMSDAP (&FFC4-7, &FF7E-F)
     PlayCity* playcity = nullptr;      // TotO's PlayCity: two YMZ294 + a Z80 CTC (&F880-&F988)
     AmstradSerial* serial = nullptr;   // Amstrad's RS232C: a Z80 DART (&FADC-F) + 8253 (&FBDC-F)
@@ -180,6 +181,7 @@ public:
     struct LoadCartridgeOptions { bool plusComputer = false; int ramKiB = -1; bool ram128 = false; int internalRamKiB = -1; bool classicExpansion = true; };
     void loadCartridge(const Cartridge& cartridge, LoadCartridgeOptions options);
     void loadCartridge(const Cartridge& cartridge);
+    void applyCroMapping(CroMapping mapping, const std::shared_ptr<Cartridge>& systemCart);
     void loadCartridgeOnClassic(const Cartridge& cartridge);   // a classic CPC keeps its chips
     struct LoadClassicOptions { Bytes lowerRom; Bytes basicRom; Bytes amsdosRom; int ramKiB = -1; bool ram128 = false; int crtcType = 0; std::string model = "CPC"; };
     void loadClassicFirmware(const LoadClassicOptions& options);
@@ -248,6 +250,7 @@ public:
     // ran it, i.e. after the CPC's rounding to whole usec. cpu->tStates is the Z80's own
     // count and runs ~14% short of this -- it is not a clock for anything outside the CPU.
     long long machineCycles = 0;
+    long long ubMicros = 0;             // characters (us) the hardware has run: the Ultraboost's event times
     long traceMonitorEdgeBudget = 0;   // diagnostic: log this many monitor frame edges
     long traceGateArrayBudget = 0;     // diagnostic: log this many GATE ARRAY writes
     bool debuggerBreakpointHit();

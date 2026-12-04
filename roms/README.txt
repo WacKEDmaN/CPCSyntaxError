@@ -31,3 +31,7 @@ same prompt; it is saved here as sp0256-al2.bin.
 These are not part of CPCSyntaxError and are not covered by its MIT licence.
 cpcse.exe looks for them in the "roms" folder of its working directory
 (File > ROM folder... chooses another).
+
+The Ultraboost card (a preview):
+  ultraboost/05_ultraboost.rom   the card's own ROM (ROM 5): its RSX commands. It is part of the
+                                 Ultraboost project (by WacKEDmaN), under CPCSyntaxError's MIT licence.

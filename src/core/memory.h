@@ -3,6 +3,7 @@
 #pragma once
 #include "common.h"
 #include "cpr_loader.h"
+#include "cro_switch.h"
 #include "z80.h"
 
 namespace cpcse {
@@ -27,9 +28,21 @@ public:
     Bytes ram;
     Bytes asicRam;
     std::vector<Bytes> cartridge;      // BANK_COUNT slots, empty == null
+    // AN XPR OF MORE THAN 32 BANKS (up to 256: 4 MB in 8 blocks of 512 KB). xprBanks is the whole
+    // image; `cartridge` holds the block selected (xprBlock). A CPU read of cartridge bank 0 at
+    // &3FF8-&3FFF selects block 7 - (A0-A2): &3FFF block 0 (the start), &3FFE block 1 ... &3FF8
+    // block 7. This is the PicoGX's &3FFC-&3FFF switch (its Programming.md) on 3 bits, as the
+    // XPR programs drive it (media/Joe Dassin ... .xpr, its routine at &0334). A /RESET gives
+    // block 0 again. Shared: a copy of the memory (the timeline) does not copy the image.
+    std::shared_ptr<const std::vector<Bytes>> xprBanks;
+    int xprBlock = 0;
+    void selectXprBlock(int block);
     int populatedBanks = 0;            // how many of them are not empty: set where they are (the constructor, loadCartridge)
     Bytes lowerRom;                    // empty == null
     std::vector<Bytes> upperRoms;      // 256 slots
+    // ROMs owned by the active CRO group. Swapping the group reveals any
+    // underlying firmware and user-fitted boards at the same slot immediately.
+    std::shared_ptr<const CroRomSet> croRoms;
     Bytes snapshotLowerRom;
     std::vector<Bytes> snapshotUpperRoms;
     std::array<uint32_t, 8> readMap{};
@@ -123,16 +136,28 @@ public:
     MemoryIdentity debugIdentity(int address);
     int read(int address) override;
     void write(int address, int value) override;
-    int readMapped(int address);           // read() without the debugger's watch hook
+    int readMapped(int address) override;  // peek without watch hooks or cartridge commands
     // A PicoGX in the cartridge slot (picogx.h): every CPU read the cartridge answers goes
     // past it, with the page it was on (A14-A18). The host owns it; readMapped (the
     // debugger's views) does not reach it. lastReadCartPage is the page readMapped took a
     // byte from, -1 when the byte came from elsewhere (set on the cartridge paths only).
     PicoGX* picoGx = nullptr;
+    // Both a directly mounted CRO and one on the PicoGX can switch groups on the CPU bus.
+    // Host and debugger reads through readMapped() do not advance the transfer.
+    CroSwitchState croSwitch;
+    uint64_t croFingerprint = 0;
+    std::function<bool(uint32_t)> mapCroGroup;
+    void mountCroSwitch(uint32_t group, const Bytes& file, std::function<bool(uint32_t)> mapGroup);
+    void unmountCroSwitch();
+    bool selectCroGroup(uint32_t group);
+    int readCartridgeBus(int page, int offset, int value);
     int lastReadCartPage = -1;
     // Debugger watchpoints. While armed, every read()/write() is reported to the hook;
     // the front end arms it only while the machine runs, so its own views stay silent.
     std::function<void(int address, int value, bool write)> watchHook;
+    // Every Z80 write as the bus carries it (address, byte), before any mapping: a card that
+    // watches the bus (the Ultraboost's copy of the CPC's screen) sees what the CPU wrote.
+    std::function<void(int address, int value)> busWriteHook;
     bool watchArmed = false;
     // The memory map's recording: one byte per byte of `ram`, the Z80Memory::AccessKind
     // bits of every access the CPU made there since it was cleared. Kept only while

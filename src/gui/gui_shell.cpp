@@ -66,6 +66,7 @@ GuiShell::GuiShell(EmuHost& h) : host(h), debugger(h) {
         { "CPC keyboard", "win_cpc_keyboard", false, false },
         { "GFX9000", "win_gfx9000", false, false },
         { "GFX9000 screen", "win_gfx9000screen", false, false },
+        { "Ultraboost HDMI", "win_ultraboost", false, false },
         { "Assembler", "win_asm", false, false },
         { "C", "win_c", false, false },
         { "BASIC", "win_basic", false, false },
@@ -321,11 +322,11 @@ void GuiShell::draw(const ShellFrameInfo& info) {
     windowSf3Oled();
     romPrompt();
     windowGfx9000();
+    windowUltraboost();
     windowGfxScreen();
     windowProfiler();
     windowGraphicsFinder();
     windowCroEditor();
-    croChooser();
     windowCpcKeyboard();
     windowCslScripts();
     if (panelOpen("DSK editor")) {
@@ -452,7 +453,7 @@ void GuiShell::screenPicture(const ShellFrameInfo& info) {
         const ScreenLook& look = host.cpcLook;
         const bool video9000 = host.v9990Enabled && host.gfx9000Monitor == "video9000";
         const bool gfxOnMain = host.gfx9000OnMainScreen() || video9000;
-        const bool beside = host.v9990Enabled && host.gfx9000Monitor == "beside";
+        const bool beside = host.videoCardFitted() && host.gfx9000Monitor == "beside";
         const float gap = beside ? 6.0f : 0.0f;
         const V9990Picture* gfxPic = beside ? gfxPictureTexture() : nullptr;
         const float gfxAspect = gfxPic ? gfxPictureAspect(*gfxPic) : 4.0f / 3.0f;
@@ -953,7 +954,7 @@ void GuiShell::menuFile() {
         if (ImGui::MenuItem("Disk into drive A...")) browser.open("Insert disk A", host.romDir, { ".dsk", ".edsk", ".hfe", ".ipf" }, [this](const std::string& p) { host.loadDiskFile(p, 0); });
         if (ImGui::MenuItem("Disk into drive B...")) browser.open("Insert disk B", host.romDir, { ".dsk", ".edsk", ".hfe", ".ipf" }, [this](const std::string& p) { host.loadDiskFile(p, 1); });
         if (ImGui::MenuItem("Tape...")) browser.open("Insert tape", host.romDir, { ".cdt", ".tzx", ".tap", ".wav" }, [this](const std::string& p) { host.loadTapeFile(p); });
-        if (ImGui::MenuItem("Cartridge (.cpr, .cro)...")) browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); });
+        if (ImGui::MenuItem("Cartridge (.cpr, .cro, .xpr)...")) browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".xpr", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); });
         if (ImGui::MenuItem("Snapshot (.sna)...")) browser.open("Load snapshot", host.romDir, { ".sna" }, [this](const std::string& p) { host.loadSnapshot(p); });
         if (ImGui::MenuItem("Machine profile (.cpcmachine)..."))
             browser.open("Load machine profile", host.machineDir, { ".cpcmachine" }, [this](const std::string& p) { host.openMachineProfile(p); });
@@ -1147,8 +1148,21 @@ void GuiShell::menuMedia() {
     }
     if (ImGui::BeginMenu("Cartridge")) {
         if (!host.cartName.empty()) ImGui::TextDisabled("%s", host.cartName.c_str());
-        if (ImGui::MenuItem("Load cartridge (.cpr, .cro)...")) browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); });
+        if (ImGui::MenuItem("Load cartridge (.cpr, .cro, .xpr)...")) browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".xpr", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); });
         if (ImGui::MenuItem("Eject", nullptr, false, !host.cartName.empty())) host.ejectCartridge();
+        if (ImGui::BeginMenu("CRO loading options")) {
+            using Mode = EmuHost::CroMachineMode;
+            if (ImGui::MenuItem("Select machine automatically", nullptr, host.croMachineMode == Mode::Auto))
+                host.croMachineMode = Mode::Auto;
+            if (ImGui::MenuItem("Ask before changing machine", nullptr, host.croMachineMode == Mode::Ask))
+                host.croMachineMode = Mode::Ask;
+            if (ImGui::MenuItem("Keep current machine", nullptr, host.croMachineMode == Mode::Keep))
+                host.croMachineMode = Mode::Keep;
+            ImGui::Separator();
+            ImGui::MenuItem("Ignore target machine hint (GTGT)", nullptr, &host.croIgnoreHint);
+            ImGui::MenuItem("Enable virtual 256-page ROM board", nullptr, &host.croWideRom);
+            ImGui::EndMenu();
+        }
         // A CRO with more than one group: which one the machine runs.
         if (host.croGroupLabels.size() > 1 && ImGui::BeginMenu("CRO group")) {
             for (size_t i = 0; i < host.croGroupLabels.size(); i++) {
@@ -1192,6 +1206,7 @@ void GuiShell::menuTools() {
     ImGui::MenuItem("CSL scripts", nullptr, &panelOpen("CSL scripts"));
     ImGui::MenuItem("Printer output", nullptr, &panelOpen("Printer"));
     ImGui::MenuItem("GFX9000", nullptr, &panelOpen("GFX9000"));
+    ImGui::MenuItem("Ultraboost HDMI", nullptr, &panelOpen("Ultraboost HDMI"));
     ImGui::Separator();
     ImGui::MenuItem("Assembler", nullptr, &panelOpen("Assembler"));
     ImGui::MenuItem("C programs", nullptr, &panelOpen("C"));
@@ -1254,7 +1269,7 @@ void GuiShell::menuWindow() {
         ImGui::EndMenu();
     }
     ImGui::Separator();
-    for (const char* w : { "Debugger", "Chips", "Memory", "Watches", "Logic analyser", "Expansion port", "Profiler", "GFX9000", "GFX9000 screen" }) ImGui::MenuItem(w, nullptr, &panelOpen(w));
+    for (const char* w : { "Debugger", "Chips", "Memory", "Watches", "Logic analyser", "Expansion port", "Profiler", "GFX9000", "GFX9000 screen", "Ultraboost HDMI" }) ImGui::MenuItem(w, nullptr, &panelOpen(w));
     ImGui::Separator();
     for (const char* w : { "Assembler", "C", "BASIC", "DSK editor", "Cheats", "Graphics finder", "CRO editor", "CSL scripts", "Printer" }) ImGui::MenuItem(w, nullptr, &panelOpen(w));
     ImGui::Separator();
@@ -1416,7 +1431,7 @@ void GuiShell::recordMenu() {
             { "Screen, with its effects", "screen", "The Screen window's picture as it is drawn: the CRT effect or the advanced\nCRT filter included, at the size it is shown when the recording starts\n(the Screen window in the main window, or full screen)." } };
         for (const auto& src : sources) {
             const bool needsGfx = std::string(src[1]) == "gfx" || std::string(src[1]) == "both";
-            if (ImGui::MenuItem(src[0], nullptr, host.recordSource == src[1], !host.recording() && (!needsGfx || host.v9990Enabled)))
+            if (ImGui::MenuItem(src[0], nullptr, host.recordSource == src[1], !host.recording() && (!needsGfx || host.videoCardFitted())))
                 host.recordSource = src[1];
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", src[2]);
         }
@@ -1604,7 +1619,7 @@ void GuiShell::windowMedia() {
             loaded(host.cartName, "(no cartridge)");
             FlowRow row;
             if (row.smallButton("Load .CPR..."))
-                browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); });
+                browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".xpr", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); });
             ImGui::BeginDisabled(host.cartName.empty());
             if (row.smallButton("Eject")) host.ejectCartridge();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -1713,6 +1728,9 @@ void GuiShell::windowAbout() {
         ImGui::Separator();
         ImGui::TextUnformatted("Advanced CRT filter + other tweaks: AndyHOvine");
         ImGui::TextDisabled("https://github.com/AndyHOvine");
+        ImGui::Separator();
+        ImGui::TextWrapped("Sound drop-out and speed fixes, Plus sound output, CRO group switching, "
+                           "the virtual 256-page ROM board and CRO snapshots: TRONIC GPA");
         ImGui::Separator();
         // ACCC §2.2 "Attribution Directive": the compendium the CRTC emulation is built
         // from asks for its mention "within the About / Credits window or documentation

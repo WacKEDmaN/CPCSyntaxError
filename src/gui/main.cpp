@@ -23,6 +23,7 @@
 #include "imgui_impl_opengl3.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -43,6 +44,7 @@
 #include "app_icon_png.h"
 #include "png_decode.h"
 #include "crash_report.h"
+#include "core/ultraboost.h"
 #include "core/machine_sounds.h"
 #include "gui_shell.h"
 #include "gui_widgets.h"
@@ -239,7 +241,7 @@ int main(int argc, char** argv) {
     {
         std::string cslPath, outDir = "screenshots", romDir, modelId, emuName = "CPCSE", logPath, diskDir, tapeDir;
         int forceCrtc = -1;
-        bool chain = true, errata = true;
+        bool chain = true, errata = true, croWideRom = false;
         for (int i = 1; i < argc; i++) { std::string a = argv[i];
             if (a == "--csl" && i + 1 < argc) cslPath = argv[++i];
             else if (a == "--out" && i + 1 < argc) outDir = argv[++i];
@@ -251,6 +253,7 @@ int main(int argc, char** argv) {
             else if (a == "--disk-dir" && i + 1 < argc) diskDir = argv[++i];
             else if (a == "--tape-dir" && i + 1 < argc) tapeDir = argv[++i];
             else if (a == "--no-chain") chain = false;
+            else if (a == "--cro-wide-rom") croWideRom = true;
             else if (a == "--no-errata") errata = false; }
         if (!cslPath.empty()) {
             attachParentConsole();
@@ -273,6 +276,7 @@ int main(int argc, char** argv) {
             cs.tapeDir = tapeDir;
             cs.emulatorName = emuName;
             cs.followCslLoad = chain;
+            cs.croWideRom = croWideRom;
             cs.errata = errata;
             cs.forceCrtc = forceCrtc;
             cs.logPath = logPath.empty() ? outDir + "/csl.log" : logPath;
@@ -290,7 +294,11 @@ int main(int argc, char** argv) {
     // uses, with no window. --shot out.bmp [--model id] [--sna f] [--crtc N] [--gate-array 40007|40008|40010]
     // [--frames N] [--beam] [--gfx9000] [--v9990-shot out.bmp] (the GFX9000's own monitor).
     {
-        std::string picoGxSd, picoGxFile, picoGxMenu; std::string shot, modelId, snaPath, saveSnaPath, dumpRamPath, diskPath, cartPath, tapePath, typeStr, keysStr; int croGroup = -1, wantCrtc = -1, wantGa = 0, frames = 200, f1at = -1; bool f1first = false; int wantRam = -1, seq = 0; bool beam = false, diag = false, gfx9000 = false, opl4 = false, playcity = false; std::string v9990Shot, video9000Shot, m4Folder, ideFolder, mouseScript, mouseInterface, cbuildPath, cbuildCpct, cbuildSdcc, wavPath, speechKind, mp3Card, dacType; int cbuildLoc = -1; bool cbuildForce = false; std::string cbuildZ88dk, sf3Usb, sf3Sd, hd20Image; int sf3RomBank = -2; bool cbuildSccz80 = false; bool cbuildUseZ88dk = false; std::string albireoArg[2], albireoUsbArg[2], albireoSerialArg, albireoSwitchArg; bool sf2 = false, sf3 = false, xmass = false, multiface = false, diskWriteBack = false, discInstant = false; int monitorHHold = std::getenv("CPCSE_MONITOR_HHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_HHOLD")) : 0; int monitorVHold = std::getenv("CPCSE_MONITOR_VHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_VHOLD")) : 0; std::vector<std::string> xroms; std::string serialLine, recordTape, tapeFast, recordPath, recordFormat = "mjpeg", recordSource = "shown", gfx9000Monitor; bool rasterOverlayOn = false; bool z80Cmos = false, gx4000Ram128 = false, plusExpansionClassic = true; std::string monitorSet; TubeKnobs monitorKnobs; std::array<int, 3> monitorIntensity = TubeKnobs().intensity;
+        std::string croMode;
+        bool croIgnoreHint = false, croWideRom = false;
+        std::string picoGxSd, picoGxFile, picoGxMenu; std::string shot, modelId, snaPath, saveSnaPath, dumpRamPath, diskPath, cartPath, tapePath, typeStr, keysStr; int64_t croGroup = -1; int wantCrtc = -1, wantGa = 0, frames = 200, f1at = -1; bool f1first = false; int wantRam = -1, seq = 0; bool beam = false, diag = false, gfx9000 = false, opl4 = false, playcity = false; std::string v9990Shot, video9000Shot, m4Folder, ideFolder, mouseScript, mouseInterface, cbuildPath, cbuildCpct, cbuildSdcc, wavPath, speechKind, mp3Card, dacType; int cbuildLoc = -1; bool cbuildForce = false; std::string cbuildZ88dk, sf3Usb, sf3Sd, hd20Image; int sf3RomBank = -2; bool cbuildSccz80 = false; bool cbuildUseZ88dk = false; std::string albireoArg[2], albireoUsbArg[2], albireoSerialArg, albireoSwitchArg; bool sf2 = false, sf3 = false, xmass = false, multiface = false, diskWriteBack = false, discInstant = false; int monitorHHold = std::getenv("CPCSE_MONITOR_HHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_HHOLD")) : 0; int monitorVHold = std::getenv("CPCSE_MONITOR_VHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_VHOLD")) : 0; std::vector<std::string> xroms; std::string serialLine, recordTape, tapeFast, recordPath, recordFormat = "mjpeg", recordSource = "shown", gfx9000Monitor; bool rasterOverlayOn = false; bool z80Cmos = false, gx4000Ram128 = false, plusExpansionClassic = true; std::string monitorSet; TubeKnobs monitorKnobs; std::array<int, 3> monitorIntensity = TubeKnobs().intensity;
+        std::string hdmiShot, cpcCopyShot, cpcCopyDump;   // the Ultraboost card's HDMI picture, its CPC screen, its copy of the CPC's 64K
+        bool ultraboostOn = false; std::string ultraboostRomDir;
         for (int i = 1; i < argc; i++) { std::string a = argv[i];
             if (a == "--shot" && i + 1 < argc) shot = argv[++i];
             else if (a == "--ram" && i + 1 < argc) wantRam = std::atoi(argv[++i]);
@@ -303,7 +311,26 @@ int main(int argc, char** argv) {
             else if (a == "--picogx" && i + 1 < argc) picoGxSd = argv[++i];          // the PicoGX's SD card folder
             else if (a == "--picogx-launch" && i + 1 < argc) picoGxFile = argv[++i]; // ...and the file it launches
             else if (a == "--picogx-menu" && i + 1 < argc) picoGxMenu = argv[++i];   // ...or its menu, from this firmware (.uf2)
-            else if (a == "--cro-group" && i + 1 < argc) croGroup = std::atoi(argv[++i]);   // the CRO group (GNUM) --cart takes
+            else if (a == "--cro-group") {
+                const std::string number = i + 1 < argc ? argv[++i] : "";
+                uint32_t n = 0;
+                const char* end = number.data() + number.size();
+                const auto parsed = std::from_chars(number.data(), end, n);
+                if (parsed.ec != std::errc{} || parsed.ptr != end) {
+                    std::fprintf(stderr, "--cro-group requires a decimal group number from 0 to 4294967295.\n");
+                    return 2;
+                }
+                croGroup = n;
+            }
+            else if (a == "--cro-machine") {
+                croMode = i + 1 < argc ? argv[++i] : "";
+                if (croMode != "auto" && croMode != "ask" && croMode != "keep") {
+                    std::fprintf(stderr, "--cro-machine requires auto, ask or keep.\n");
+                    return 2;
+                }
+            }
+            else if (a == "--cro-ignore-hint") croIgnoreHint = true;
+            else if (a == "--cro-wide-rom") croWideRom = true;
             else if (a == "--cbuild" && i + 1 < argc) cbuildPath = argv[++i];        // build this C file's project with SDCC, then run it
             else if (a == "--cpctelera" && i + 1 < argc) cbuildCpct = argv[++i];     // ...with CPCtelera's library from this folder
             else if (a == "--sdcc" && i + 1 < argc) cbuildSdcc = argv[++i];          // ...SDCC from this folder (default: found)
@@ -347,6 +374,8 @@ int main(int argc, char** argv) {
             else if (a == "--record-source" && i + 1 < argc) recordSource = argv[++i];   // shown (default), cpc, gfx or both
             else if (a == "--record-format" && i + 1 < argc) recordFormat = argv[++i];   // mjpeg (default), zmbv or h264 (ffmpeg)
             else if (a == "--m4" && i + 1 < argc) m4Folder = argv[++i];   // an M4 board, this folder its SD card
+            else if (a == "--ultraboost") ultraboostOn = true;            // the Ultraboost card (and its V9990)
+            else if (a == "--ultraboost-roms" && i + 1 < argc) { ultraboostRomDir = argv[++i]; ultraboostOn = true; }   // its NN_name.rom folder
             else if (a == "--sf2") sf2 = true;                                // a Symbiface II (its PS/2 mouse)
             else if (a == "--ide" && i + 1 < argc) { ideFolder = argv[++i]; sf2 = true; }   // its IDE, this folder the disc
             else if (a == "--xmass") xmass = true;                            // an X-MASS IDE interface (with --ide)
@@ -368,6 +397,9 @@ int main(int argc, char** argv) {
             else if (a == "--mouse" && i + 1 < argc) { mouseScript = argv[++i]; sf2 = true; }
             else if (a == "--mouse-interface" && i + 1 < argc) mouseInterface = argv[++i];   // amx, kempston, multiplay-a, multiplay-b
             else if (a == "--v9990-shot" && i + 1 < argc) { v9990Shot = argv[++i]; gfx9000 = true; }
+            else if (a == "--hdmi-shot" && i + 1 < argc) hdmiShot = argv[++i];
+            else if (a == "--cpc-copy-shot" && i + 1 < argc) cpcCopyShot = argv[++i];
+            else if (a == "--cpc-copy-dump" && i + 1 < argc) cpcCopyDump = argv[++i];
             else if (a == "--video9000-shot" && i + 1 < argc) { video9000Shot = argv[++i]; gfx9000 = true; } }
         if (!shot.empty()) {
             attachParentConsole();
@@ -375,6 +407,11 @@ int main(int argc, char** argv) {
             loadMachineSounds();
             host.gateArrayPart = wantGa;
             host.croGroup = croGroup;
+            host.croWideRom = croWideRom;
+            host.croIgnoreHint = croIgnoreHint;
+            if (croMode == "keep" || (croMode.empty() && !modelId.empty()))
+                host.croMachineMode = EmuHost::CroMachineMode::Keep;
+            if (croMode == "ask") host.croMachineMode = EmuHost::CroMachineMode::Ask;
             host.monitorHHold = monitorHHold; host.monitorVHold = monitorVHold;
             host.z80Cmos = z80Cmos;
             host.gx4000Ram128 = gx4000Ram128;
@@ -382,6 +419,8 @@ int main(int argc, char** argv) {
             host.monitorKnobs = monitorKnobs;
             host.monitorSetId = monitorSet;
             if (!m4Folder.empty()) { host.m4Enabled = true; host.m4Folder = m4Folder; }
+            host.ultraboostStore = homeDir() + "ultraboost_flash.bin";   // the card's flash, kept
+            if (ultraboostOn) { host.ultraboostEnabled = true; host.ultraboostRoms = ultraboostRomDir; }   // (its own V9990: --gfx9000 is the GFX9000)
             if (!mouseInterface.empty()) host.mouseInterface = mouseInterface;
             if (sf2) host.symbifaceModule = "sf2";
             if (sf3) host.symbifaceModule = "sf3";
@@ -441,7 +480,10 @@ int main(int argc, char** argv) {
             int mi = 0; for (int i = 0; i < (int)host.models.size(); i++) if (host.models[i].id == modelId) mi = i;
             if (!host.bootModel(mi, wantRam, wantCrtc)) { std::printf("[shot] %s\n", host.status.c_str()); return 2; }
             if (monitorIntensity != TubeKnobs().intensity) host.setMonitorIntensity(monitorIntensity);   // for the set now plugged in
-            if (!snaPath.empty()) host.loadSnapshot(snaPath);
+            const bool snapshotAfterCart = !cartPath.empty() || !picoGxFile.empty() || !picoGxMenu.empty();
+            if (!snaPath.empty() && !snapshotAfterCart && !host.loadSnapshot(snaPath)) {
+                std::printf("[sna] %s\n", host.status.c_str()); return 2;
+            }
             if (wantCrtc >= 0 && host.emu && host.emu->crtc) host.emu->crtc->setType(wantCrtc);
             host.setBeamRenderer(beam);
             if (rasterOverlayOn) host.setRasterOverlay(true);
@@ -478,12 +520,21 @@ int main(int argc, char** argv) {
             }
             if (!picoGxFile.empty()) {   // the PicoGX: its card, then the file it launches
                 host.picoGxSd = picoGxSd;
-                if (!host.launchPicoGx(picoGxFile) || diag) std::printf("[picogx] %s\n", host.status.c_str());
+                const bool loaded = host.launchPicoGx(picoGxFile);
+                if (!loaded || diag) std::printf("[picogx] %s\n", host.status.c_str());
+                if (!loaded) return 2;
                 run(150);
             }
-            if (!cartPath.empty()) { if (!host.loadCartridgeFile(cartPath) || diag) std::printf("[cart] %s\n", host.status.c_str()); if (wantCrtc >= 0 && host.emu && host.emu->crtc) host.emu->crtc->setType(wantCrtc); run(150);
-                // a snapshot of a cartridge program: the cartridge restarted the machine, so the snapshot goes in after it
-                if (!snaPath.empty()) host.loadSnapshot(snaPath); }
+            if (!cartPath.empty()) {
+                const bool loaded = host.loadCartridgeFile(cartPath);
+                if (!loaded || diag) std::printf("[cart] %s\n", host.status.c_str());
+                if (!loaded) return 2;
+                if (wantCrtc >= 0 && host.emu && host.emu->crtc) host.emu->crtc->setType(wantCrtc);
+                run(150);
+            }
+            if (!snaPath.empty() && snapshotAfterCart && !host.loadSnapshot(snaPath)) {
+                std::printf("[sna] %s\n", host.status.c_str()); return 2;
+            }
             if (!diskPath.empty()) { host.loadDiskFile(diskPath, 0); run(150); }  // let BASIC settle
             if (!cbuildPath.empty()) {
                 // A C program built (c_build.h) and started as from BASIC (EmuHost::startProgram);
@@ -547,7 +598,9 @@ int main(int argc, char** argv) {
             for (size_t k = 0; k < keysStr.size(); ) {
                 size_t e = keysStr.find(',', k); std::string code = keysStr.substr(k, e == std::string::npos ? e : e - k);
                 if (!code.empty()) {
-                    if (code[0] == 'r' && code.size() > 1 && code.find_first_not_of("0123456789", 1) == std::string::npos) {
+                    if (code == "RESET" && host.emu) {                 // the machine's reset (as the window's)
+                        host.emu->reset();
+                    } else if (code[0] == 'r' && code.size() > 1 && code.find_first_not_of("0123456789", 1) == std::string::npos) {
                         run(std::atoi(code.c_str() + 1));               // r<N>: run N frames (no key)
                     } else if (kb) {
                         // "ArrowLeft!": pressed and left held (for --seq frames that follow)
@@ -612,6 +665,12 @@ int main(int argc, char** argv) {
                     case 'k': if (kb) { kb->setKey(tok.substr(1), true); run(4); kb->setKey(tok.substr(1), false); run(4); } break;
                     case 'n': host.multifaceStop(); run(2); break;   // n: the Multiface II's STOP
                     case 's': host.render(); host.saveScreenshotBmp(tok.substr(1)); std::printf("[mouse] shot %s\n", tok.c_str() + 1); break;
+                    case 'g': {                    // g<file.bmp>: the Ultraboost's HDMI picture now, as its window shows it
+                        const V9990Picture* pic = host.ultraboostHdmi();
+                        const bool ok = pic && writeVideoBmp(tok.substr(1), pic->pixels, pic->width, pic->height);
+                        std::printf("[mouse] ultraboost hdmi shot %s (%s)\n", tok.c_str() + 1, ok ? "ok" : "no card");
+                        break;
+                    }
                     case 'v': {                    // v<file.bmp>: the GFX9000's picture now
                         const V9990Picture* pic = host.v9990Picture();
                         const bool ok = pic && writeVideoBmp(tok.substr(1), pic->pixels, pic->width, pic->height);
@@ -738,7 +797,26 @@ int main(int argc, char** argv) {
                     std::printf("[ram] %s (%zu bytes, %s)\n", dumpRamPath.c_str(), ram.size(), ok2 ? "ok" : "FAILED");
                 } else std::printf("[ram] %s (FAILED to open)\n", dumpRamPath.c_str());
             }
-            if (!v9990Shot.empty()) {
+            if ((!hdmiShot.empty() || !cpcCopyShot.empty() || !cpcCopyDump.empty()) && host.emu && host.emu->ultraboost) {
+                UltraboostCard* card = host.emu->ultraboost;
+                for (int k = 0; k < 2; k++) {
+                    const std::string& out = k ? cpcCopyShot : hdmiShot;
+                    if (out.empty()) continue;
+                    std::vector<uint32_t> px; int w = 0, h = 0;
+                    card->hdmiPicture(px, w, h, k == 1);
+                    for (uint32_t& p : px) p = (p & 0xff00u) | (p >> 16 & 0xffu) | (p & 0xffu) << 16;   // (writeVideoBmp: 0x00BBGGRR)
+                    const bool ok = card->enabled && writeVideoBmp(out, px, w, h);
+                    std::printf("[ultraboost] %s %dx%d -> %s (%s)\n", k ? "CPC screen copy" : "HDMI", w, h, out.c_str(), ok ? "ok" : "FAILED");
+                    std::printf("[cpcvid] %s\n", card->videoStats().c_str());
+                }
+                if (!cpcCopyDump.empty()) {
+                    std::FILE* f = std::fopen(cpcCopyDump.c_str(), "wb");
+                    const bool ok = f && card->enabled && std::fwrite(card->cpcCopy(), 1, 65536, f) == 65536;
+                    if (f) std::fclose(f);
+                    std::printf("[ultraboost] screen copy's 64K -> %s (%s)\n", cpcCopyDump.c_str(), ok ? "ok" : "FAILED");
+                }
+            }
+            if (!v9990Shot.empty()) {                  // (the GFX9000's picture; --hdmi-shot: the Ultraboost's HDMI)
                 const V9990Picture* pic = host.v9990Picture();
                 const bool ok = pic && writeVideoBmp(v9990Shot, pic->pixels, pic->width, pic->height);
                 if (pic) std::printf("[v9990] %s %dx%d fields=%lld P#F=%02x%s -> %s (%s)\n", v9990ModeName(pic->mode), pic->width, pic->height,
@@ -952,6 +1030,34 @@ int main(int argc, char** argv) {
     // the GFX9000's screen: as the CPC's until it has settings of its own
     if (!host.gfxLook.load(ini, "gfx9000.")) host.gfxLook = host.cpcLook;
     host.m4Folder       = gets("m4folder", "");
+    host.croMachineMode = static_cast<EmuHost::CroMachineMode>(std::clamp(geti("cro_machine_mode", 0), 0, 2));
+    host.croIgnoreHint = geti("cro_ignore_hint", 0) != 0;
+    host.croWideRom = geti("cro_wide_rom", 0) != 0;
+    host.askCroWideBoard = [window]() {
+        const SDL_MessageBoxButtonData buttons[] = {
+            { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel load" },
+            { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Use virtual board" }
+        };
+        SDL_MessageBoxData dialog{SDL_MESSAGEBOX_INFORMATION, window, "CRO cartridge capacity",
+            "This file needs the virtual 256-page ROM board. Use it for this file?", 2, buttons, nullptr};
+        int choice = 0;
+        return SDL_ShowMessageBox(&dialog, &choice) == 0 && choice == 1;
+    };
+    host.askCroModel = [&](int current, int suggested, const std::string& reason) {
+        const std::string change = "Switch to " + host.models[suggested].label;
+        const std::string keep = "Keep " + host.models[current].label;
+        const std::string message = reason + " Loading the CRO will reset the machine.";
+        const SDL_MessageBoxButtonData buttons[] = {
+            { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, -1, "Cancel load" },
+            { 0, current, keep.c_str() },
+            { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, suggested, change.c_str() }
+        };
+        SDL_MessageBoxData dialog{SDL_MESSAGEBOX_INFORMATION, window, "CRO machine selection",
+                                  message.c_str(), 3, buttons, nullptr};
+        int choice = -1;
+        if (SDL_ShowMessageBox(&dialog, &choice) < 0) return -1;
+        return choice;
+    };
     host.picoGxSd       = gets("picogx_sd", "");
     host.picoGxLast     = gets("picogx_last", "");
     host.picoGxFirmware = gets("picogx_firmware", "");
@@ -1003,6 +1109,9 @@ int main(int argc, char** argv) {
     host.mouseSensitivity = level("mousesens", 1.0, 0.25, 4.0);
     host.lightgunType   = gets("lightgun", "none");       // these four are applied by applySettings
     host.v9990Enabled   = geti("v9990", 0) != 0;
+    host.ultraboostEnabled = geti("ultraboost", 0) != 0;      // the Ultraboost card (with its own V9990)
+    host.ultraboostRoms = gets("ultraboost_roms", "");
+    host.ultraboostStore = homeDir() + "ultraboost_flash.bin";
     host.opl4Enabled    = geti("opl4", 0) != 0;
     host.playCityEnabled = geti("playcity", 0) != 0;
     if (ini.count("speech")) host.speechKind = ini.at("speech");
@@ -1110,7 +1219,7 @@ int main(int argc, char** argv) {
     SDL_AudioSpec want{}, have{};
     want.freq = host.sampleRate; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 1024; want.callback = nullptr;
     SDL_AudioDeviceID audioDev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-    if (audioDev) SDL_PauseAudioDevice(audioDev, 0);
+    bool audioPrimed = false;
 
     auto toggleFullscreen = [&]() {
         host.fullscreen = !host.fullscreen;
@@ -1162,13 +1271,15 @@ int main(int argc, char** argv) {
     };
 
     const double FRAME_SECONDS = 1.0 / 50.08;
+    constexpr double CPC_CLOCK = 4000000.0;
     uint64_t perfFreq = SDL_GetPerformanceFrequency();
     uint64_t prev = SDL_GetPerformanceCounter();
     double accumulator = 0.0;
 
-    // Emulation-speed tracker (emulated frames vs real time).
+    // The speed from CPC clock cycles, and the sound primed before it plays (no drop-outs): from TRONIC GPA (v0.18.0).
+    // Emulation-speed tracker (elapsed CPC clock cycles vs real time).
     double spdTimer = 0.0;
-    int emuFrameCount = 0;
+    uint64_t emuCycles = 0;
     float emuSpeedPct = 0.0f;
 
     // Physical joysticks and joypads -> the CPC's joysticks (joypads.h): each CPC joystick
@@ -1250,7 +1361,6 @@ int main(int argc, char** argv) {
         prev = now;
         accumulator += dt;
         bool ran = false;
-        int framesThisIter = 0;
         // tape turbo: faster while the tape moves (unlimited at the slider's top)
         // disc turbo: the same while the disc controller works
         const bool tapeFast = host.tapeTurboActive(), discFast = host.discTurboActive();
@@ -1258,9 +1368,23 @@ int main(int argc, char** argv) {
         const bool unlimited = host.turbo || loadFactor >= EmuHost::TAPE_TURBO_UNLIMITED;
         const float speed = host.speed * (float)loadFactor;
         auto feedAudio = [&]() {
-            if (audioDev && !host.audioOut.empty() && !unlimited && speed <= 1.5f &&
-                SDL_GetQueuedAudioSize(audioDev) < (Uint32)(host.sampleRate * 2 * sizeof(int16_t) / 5))
-                SDL_QueueAudio(audioDev, host.audioOut.data(), (Uint32)(host.audioOut.size() * sizeof(int16_t)));
+            if (!audioDev || host.audioOut.empty() || unlimited || speed > 1.5f) return;
+            const Uint32 queued = SDL_GetQueuedAudioSize(audioDev);
+            const Uint32 bytesPerSecond = host.sampleRate * 2 * sizeof(int16_t);
+            // The sound fix (no drop-outs): from TRONIC GPA (v0.18.0).
+            // Prime the device on startup or after starvation. A monitor step can
+            // produce up to 50 ms of audio and the UI may wait for a host refresh.
+            if (audioPrimed && queued == 0) {
+                SDL_PauseAudioDevice(audioDev, 1);
+                audioPrimed = false;
+            }
+            if (queued >= bytesPerSecond / 5) return;
+            const Uint32 bytes = (Uint32)(host.audioOut.size() * sizeof(int16_t));
+            if (SDL_QueueAudio(audioDev, host.audioOut.data(), bytes) == 0 &&
+                !audioPrimed && queued + bytes >= bytesPerSecond * 2 / 25) {
+                SDL_PauseAudioDevice(audioDev, 0);
+                audioPrimed = true;
+            }
         };
         // Unlimited: frames for about 30 ms of this computer's time, then one picture, and the
         // swap does not wait for the display's refresh (a fixed 8 frames then a wait for the
@@ -1273,21 +1397,28 @@ int main(int argc, char** argv) {
         static uint64_t uiCost = 0;
         if (unlimited) {
             const uint64_t budget = perfFreq * 30 / 1000 + std::min<uint64_t>(uiCost, perfFreq / 20);
-            do { host.runFrame(); feedAudio(); framesThisIter++; }
-            while (SDL_GetPerformanceCounter() - now < budget && framesThisIter < 200 && !host.paused);
+            int steps = 0;
+            do { emuCycles += host.runFrame(); ++steps; }
+            while (SDL_GetPerformanceCounter() - now < budget && steps < 200 && !host.paused);
             ran = true; accumulator = 0.0;
         }
         else {
-            double period = FRAME_SECONDS / std::max(0.1f, speed);
-            int steps = 0;
+            const double rate = std::max(0.1f, speed);
+            const double period = FRAME_SECONDS / rate;
             const int most = std::max(6, (int)std::ceil(speed * 2));
-            while (accumulator >= period && steps < most) { host.runFrame(); feedAudio(); ran = true; steps++; accumulator -= period; }
-            framesThisIter = steps;
+            for (int step = 0; accumulator >= period && step < most; ++step) {
+                const int elapsed = host.runFrame();
+                emuCycles += elapsed;
+                feedAudio();
+                ran = true;
+                // A monitor picture can span a different number of CPC cycles
+                // during synchronization or after the CRTC timing has changed.
+                accumulator -= elapsed > 0 ? elapsed / (CPC_CLOCK * rate) : period;
+            }
             if (accumulator > 0.25) accumulator = 0.0;
         }
-        emuFrameCount += framesThisIter;
         spdTimer += dt;
-        if (spdTimer >= 0.5) { emuSpeedPct = (float)(emuFrameCount / (50.08 * spdTimer) * 100.0); emuFrameCount = 0; spdTimer = 0.0; }
+        if (spdTimer >= 0.5) { emuSpeedPct = (float)(emuCycles / (CPC_CLOCK * spdTimer) * 100.0); emuCycles = 0; spdTimer = 0.0; }
         const uint64_t uiStart = SDL_GetPerformanceCounter();
         if (ran) host.render();
         // a new picture: from the frames just run, a debugger step, or the timeline going back
@@ -1425,6 +1556,9 @@ int main(int argc, char** argv) {
             host.gfxLook.save(f, "gfx9000.");
             f << "m4=" << (host.m4Enabled ? 1 : 0) << "\n";
             f << "m4folder=" << host.m4Folder << "\n";
+            f << "cro_machine_mode=" << static_cast<int>(host.croMachineMode) << "\n";
+            f << "cro_ignore_hint=" << host.croIgnoreHint << "\n";
+            f << "cro_wide_rom=" << host.croWideRom << "\n";
             f << "picogx_sd=" << host.picoGxSd << "\n";
             f << "picogx_last=" << host.picoGxLast << "\n";
             f << "picogx_firmware=" << host.picoGxFirmware << "\n";
@@ -1461,6 +1595,8 @@ int main(int argc, char** argv) {
             f << "mousesens=" << host.mouseSensitivity << "\n";
             f << "lightgun=" << host.lightgunType << "\n";
             f << "v9990=" << (host.v9990Enabled ? 1 : 0) << "\n";
+            f << "ultraboost=" << (host.ultraboostEnabled ? 1 : 0) << "\n";
+            f << "ultraboost_roms=" << host.ultraboostRoms << "\n";
             f << "opl4=" << (host.opl4Enabled ? 1 : 0) << "\n";
             f << "playcity=" << (host.playCityEnabled ? 1 : 0) << "\n";
             f << "speech=" << host.speechKind << "\n";

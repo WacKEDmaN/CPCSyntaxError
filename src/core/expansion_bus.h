@@ -45,7 +45,7 @@ inline constexpr int CURSOR = 46, LPEN = 47, EXP = 48, GND2 = 49, CLOCK = 50;
 enum class BusDevice : uint8_t {
     GateArray, Crtc, RomSelect, Ppi, FdcMotor, Fdc, Printer,      // the CPC's own
     M4, Multiface, Rs232, Opl4, PlayCity, Speech, Sf2Mouse, Sf2Rtc, Sf3, Ide,
-    Albireo1, Albireo2, AlbireoUart, Hd20, MouseInterface, Gfx9000, AmdrumDac,
+    Albireo1, Albireo2, AlbireoUart, Hd20, MouseInterface, Gfx9000, AmdrumDac, Ultraboost,
     Count
 };
 inline constexpr int BUS_DEVICE_COUNT = (int)BusDevice::Count;

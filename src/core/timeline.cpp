@@ -6,6 +6,7 @@
 
 #include "emulator.h"
 #include "memory.h"
+#include "picogx.h"
 #include "asic.h"
 #include "gate_array.h"
 #include "v9990.h"
@@ -32,6 +33,7 @@ struct MachineSnapshot::Parts {
     alignas(GX4000) unsigned char core[sizeof(GX4000)];
     bool hasCore = false;
     std::optional<GXMemory> memory;
+    Bytes picoCroSession;
     std::optional<PlusAsic> asic;
     std::optional<GateArray> gateArray;
     std::optional<V9990> v9990;
@@ -151,6 +153,7 @@ std::unique_ptr<MachineSnapshot> MachineSnapshot::capture(GX4000& m) {
         ownLines(p.coreCopy().rasterCapture);
     }
     { RomBulk roms; roms.take(*m.memory); p.memory.emplace(*m.memory); roms.give(*m.memory); }
+    if (m.memory->mapCroGroup && m.memory->picoGx) p.picoCroSession = m.memory->picoGx->saveSession();
     { TapeBulk bulk; bulk.take(*m.tape); p.tape.emplace(*m.tape); bulk.give(*m.tape); }
     p.asic.emplace(*m.asic);
     p.gateArray.emplace(*m.gateArray);
@@ -177,6 +180,7 @@ std::unique_ptr<MachineSnapshot> MachineSnapshot::capture(GX4000& m) {
     p.cpu.emplace(*m.cpu);
     // what it holds: every buffer of any size in the copies (the budget counts this)
     size_t b = sizeof(Parts);
+    b += p.picoCroSession.capacity();
     b += p.memory->ram.capacity() + p.memory->asicRam.capacity() + p.memory->accessMap.capacity();
     b += p.tape->pulseQueue.capacity() * sizeof(PulseEvent) + p.tape->recordPulses.capacity() * sizeof(uint32_t)
        + p.tape->recorded.capacity() + p.tape->loopStack.capacity() * sizeof(LoopFrame)
@@ -193,6 +197,14 @@ std::unique_ptr<MachineSnapshot> MachineSnapshot::capture(GX4000& m) {
 
 void MachineSnapshot::restore(GX4000& m) const {
     const Parts& p = *parts;
+    // The CRO group in the timeline: from TRONIC GPA (v0.18.0).
+    // ROM bytes are excluded from timeline copies. Put the saved group back on the
+    // live bus before RomBulk below retains those bytes across the chip restore.
+    if (p.memory->mapCroGroup && m.memory->croFingerprint == p.memory->croFingerprint)
+        m.memory->selectCroGroup(p.memory->croSwitch.group);
+    // The same for an XPR's 512 KB block (the image is shared, so the same pointer = the same file).
+    if (p.memory->xprBanks && p.memory->xprBanks == m.memory->xprBanks)
+        m.memory->selectXprBlock(p.memory->xprBlock);
     {
         HostSide host;
         host.take(m);
@@ -210,6 +222,7 @@ void MachineSnapshot::restore(GX4000& m) const {
         *m.memory = *p.memory;
         m.memory->watchHook = watchHook; m.memory->watchArmed = watchArmed; m.memory->trackAccess = trackAccess;
         m.memory->picoGx = picoGx;
+        if (picoGx && !p.picoCroSession.empty()) picoGx->restoreSession(p.picoCroSession);
         roms.give(*m.memory);
     }
     { TapeBulk bulk; bulk.take(*m.tape); *m.tape = *p.tape; bulk.give(*m.tape); }
@@ -260,7 +273,7 @@ MachineSnapshot::~MachineSnapshot() {
     if (!parts || !parts->hasCore) return;
     // the copy's chip pointers are the live machine's: never deleted from here
     GX4000& c = parts->coreCopy();
-    c.memory = nullptr; c.asic = nullptr; c.gateArray = nullptr; c.m4 = nullptr; c.v9990 = nullptr; c.opl4 = nullptr;
+    c.memory = nullptr; c.asic = nullptr; c.gateArray = nullptr; c.m4 = nullptr; c.v9990 = nullptr; c.ultraboost = nullptr; c.opl4 = nullptr;
     c.playcity = nullptr; c.serial = nullptr; c.speech = nullptr; c.symbifaceMouse = nullptr; c.sf2Rtc = nullptr;
     c.sf3 = nullptr; c.ide = nullptr; c.albireo[0] = nullptr; c.albireo[1] = nullptr; c.albireoSerial = nullptr; c.hd20 = nullptr; c.multiface = nullptr; c.monitorRenderer = nullptr; c.crtc = nullptr;
     c.keyboard = nullptr; c.ay = nullptr; c.dac = nullptr; c.tape = nullptr; c.ppi = nullptr; c.gamepad = nullptr;

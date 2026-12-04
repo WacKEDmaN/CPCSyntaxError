@@ -56,7 +56,7 @@ void Z80::busWrite(int address, int value, int cycles) {
     if (inInstruction) { const int aligned = busCycleStart(); alignmentWaits += aligned - busOffset; busOffset = aligned; }
     applyMemoryWait(address, true);
     if (inInstruction) memory->accessTiming(address, busOffset + waitStates + cycles, true);
-    int previous = memory->read(address) & 0xff;
+    const int previous = accessObserver ? memory->readMapped(address) & 0xff : 0;
     memory->write(address, value);
     memoryWrites += 1;
     if (memory->trackAccess) memory->noteAccess(address, Z80Memory::ACCESS_WRITE);

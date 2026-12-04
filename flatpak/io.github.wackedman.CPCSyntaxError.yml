@@ -29,7 +29,7 @@ modules:
       - install -Dm755 build/cpcse-ctl /app/bin/cpcse-ctl
       - install -Dm755 flatpak/cpcse-flatpak.sh /app/bin/cpcse-flatpak
       - mkdir -p /app/share/cpcsyntaxerror
-      - cp -r roms sounds docs /app/share/cpcsyntaxerror/
+      - cp -r roms sounds docs examples /app/share/cpcsyntaxerror/
       - install -Dm644 flatpak/io.github.wackedman.CPCSyntaxError.desktop /app/share/applications/io.github.wackedman.CPCSyntaxError.desktop
       - install -Dm644 flatpak/io.github.wackedman.CPCSyntaxError.png /app/share/icons/hicolor/256x256/apps/io.github.wackedman.CPCSyntaxError.png
       - install -Dm644 -t /app/share/doc/cpcsyntaxerror README.md LICENSE THIRD_PARTY_NOTICES.md

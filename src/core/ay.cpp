@@ -12,6 +12,13 @@ const double AY_LOG_VOLUME[16] = {
 static double VOLUME[16];
 static const int MASKS[16] = { 0xff, 0x0f, 0xff, 0x0f, 0xff, 0x0f, 0x1f, 0xff, 0x1f, 0x1f, 0x1f, 0xff, 0xff, 0x0f, 0xff, 0xff };
 static bool volumeInit = [] { for (int i = 0; i < 16; i++) VOLUME[i] = AY_LOG_VOLUME[i] / 15.0; return true; }();
+// The Plus sound output (volume steps, stereo mix, AC coupling): from TRONIC GPA (v0.18.0).
+// Approximate the Plus DAC's fixed-volume steps as 3 dB apart.
+static const auto PLUS_VOLUME = [] {
+    std::array<double, 16> volume{};
+    for (int i = 1; i < 16; ++i) volume[i] = std::exp2((i - 15) / 2.0);
+    return volume;
+}();
 
 AY38912::AY38912(KeyboardMatrix* keyboard, int clockRate, int tStatesPerTick)
     : keyboard(keyboard), clockRate(clockRate), tStatesPerTick(tStatesPerTick) { reset(); }
@@ -26,6 +33,7 @@ void AY38912::reset() {
     ayTStateRemainder = 0; outputSamplePhase = 0;
     // outputSampleRate persists across reset.
     sampleQueue.clear(); sampleReadIndex = 0; lastOutputSample = { 0, 0 };
+    couplingInput = couplingOutput = {};
     tapeNoise = 0;
     beeperNoise = 0;
     reloadEnvelope();
@@ -34,6 +42,10 @@ void AY38912::reset() {
 void AY38912::setOutputSampleRate(double sampleRate) {
     outputSampleRate = std::max(0.0, std::isfinite(sampleRate) ? sampleRate : 0.0);
     outputSamplePhase = 0; sampleQueue.clear(); sampleReadIndex = 0;
+    // Approximate the AC coupling at the CPC Plus stereo jack (1 uF capacitors).
+    constexpr double rc = 1.0 / (2 * 3.141592653589793 * 10);
+    couplingDecay = outputSampleRate > 0 ? rc / (rc + 1.0 / outputSampleRate) : 0;
+    couplingInput = couplingOutput = {};
 }
 
 void AY38912::advanceTStates(int tStates) {
@@ -42,7 +54,16 @@ void AY38912::advanceTStates(int tStates) {
     if (!outputSampleRate) return;
     outputSamplePhase += tStates * outputSampleRate / clockRate;
     while (outputSamplePhase >= 1) {
-        outputSamplePhase -= 1; lastOutputSample = level(); sampleQueue.push_back(lastOutputSample);
+        outputSamplePhase -= 1;
+        lastOutputSample = level();
+        if (plusStereo) {
+            for (size_t side = 0; side < lastOutputSample.size(); ++side) {
+                couplingOutput[side] = couplingDecay * (couplingOutput[side] + lastOutputSample[side] - couplingInput[side]);
+                couplingInput[side] = lastOutputSample[side];
+                lastOutputSample[side] = couplingOutput[side];
+            }
+        }
+        sampleQueue.push_back(lastOutputSample);
         if (scopeOn) {
             for (int c = 0; c < 3; c++) scope[(size_t)c][(size_t)scopePos] = (float)channelLevel[(size_t)c];
             scopePos = (scopePos + 1) % SCOPE;
@@ -131,6 +152,7 @@ void AY38912::tick() {
 }
 std::array<double, 2> AY38912::level() {
     double chA = 0, chB = 0, chC = 0;
+    const double* levels = plusStereo ? PLUS_VOLUME.data() : VOLUME;
     for (int channel = 0; channel < 3; channel += 1) {
         channelLevel[(size_t)channel] = 0;
         int mixer = registers[7];
@@ -138,16 +160,19 @@ std::array<double, 2> AY38912::level() {
         bool noiseOk = (mixer & (8 << channel)) || noiseState;
         if (!toneOk || !noiseOk) continue;
         int volume = registers[8 + channel];
-        double lvl = VOLUME[volume & 0x10 ? envelopeVolume : volume & 0x0f];
+        double lvl = levels[volume & 0x10 ? envelopeVolume : volume & 0x0f];
         channelLevel[(size_t)channel] = lvl;               // (the scope's, muted or not)
         if (muted[(size_t)channel]) continue;
         if (channel == 0) chA = lvl;
         else if (channel == 1) chB = lvl;
         else chC = lvl;
     }
-    double mixNoise = tapeNoise + beeperNoise;
-    double left = chA + 0.75 * chB + mixNoise;
-    double right = 0.75 * chB + chC + mixNoise;
+    // Amstrad Plus service manual, PCB101 audio circuit: each side receives
+    // its outside PSG channel through 10K, with B fed through 22K.
+    const double mixNoise = tapeNoise + beeperNoise;
+    const double center = (plusStereo ? 0.5 : 0.75) * chB;
+    const double left = chA + center + mixNoise;
+    const double right = center + chC + mixNoise;
     return { left, right };
 }
 } // namespace cpcse

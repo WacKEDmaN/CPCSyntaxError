@@ -17,6 +17,7 @@ public:
     std::array<uint8_t, 16> registers{};
     double tapeNoise = 0;
     double beeperNoise = 0;
+    bool plusStereo = false;    // The CPC Plus analogue output circuit.
 
     int selected = 0;
     // The address the bus last gave was this chip's: DA7-DA4 0000 (GI's data sheet, "Address
@@ -61,6 +62,10 @@ public:
     void tickEnvelope();
     void tick();
     std::array<double, 2> level();
+
+private:
+    double couplingDecay = 0;
+    std::array<double, 2> couplingInput{}, couplingOutput{};
 };
 
 } // namespace cpcse

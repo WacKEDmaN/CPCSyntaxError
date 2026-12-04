@@ -214,7 +214,7 @@ BreakpointContext breakpointContext(GX4000* emulator, int hits, const std::unord
     v["TRUE"] = 1; v["FALSE"] = 0;
     for (auto& kv : extra) v[kv.first] = kv.second;
     GX4000* em = emulator;
-    ctx.read = [em](int address) { return (em && em->memory) ? em->memory->read(address & 0xffff) : 0xff; };
+    ctx.read = [em](int address) { return (em && em->memory) ? em->memory->readMapped(address & 0xffff) : 0xff; };
     return ctx;
 }
 

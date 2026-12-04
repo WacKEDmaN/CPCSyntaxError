@@ -1,0 +1,329 @@
+// CPCSyntaxError: the Ultraboost card. See ultraboost.h.
+#include "ultraboost.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <regex>
+
+#include "v9990_core.h"     // the card's own V9990 (ub::V9990), NOT the GFX9000
+
+#include "bus.h"            // the firmware's headers (src/ultraboost)
+#include "copro.h"
+#include "devices.h"
+#include "hal.h"
+#include "roms_builtin.h"
+#include "v9990_port.h"
+#include "cpcvid.h"
+
+// ---------------------------------------------------------------- the host's bus + HAL
+// What bus.c and hal_pico.c are on the card.
+namespace {
+const uint8_t* selectedImage = nullptr;     // the slot rom_addr serves, or none
+bool intLine = false;
+std::vector<rom_builtin_t> builtinTable;
+std::function<long long()> cardClock;
+std::vector<uint8_t> cardMemory(8u * 1024 * 1024, 0);   // the card's PSRAM
+std::vector<uint8_t> cardStore(1024u * 1024u, 0xFF);    // the card's flash store (1 MB)
+std::string cardStoreFile;                              // where it is kept between runs
+// The card's I2C and SPI ports, each with a device on it to test against:
+// I2C: a 24C02-style EEPROM (256 bytes) at address &50; the first byte written sets its
+// pointer, the rest are stored from there, reads come from there (both move it on).
+// SPI: a loopback (MISO joined to MOSI): every byte read is the byte sent.
+constexpr uint8_t kEepromAddr = 0x50;
+std::vector<uint8_t> eeprom(256, 0xFF);
+uint8_t eepromPtr = 0;
+// The frame store dvi.c lends cpcvid on the card (the frame buffer less the CPC's line buffers)
+std::vector<uint8_t> cpcStore(153600 - 2 * (8 + 2 + 1 + 720 + 2) * 4);
+}
+
+// An event's time as the card's clock would give it (CPCVID_TICK_HZ): the hardware's microseconds,
+// CPCSE_UB_PPM parts per million fast or slow, CPCSE_UB_JITTER ticks either way at random, and
+// CPCSE_UB_PHASE ticks into the microsecond (default 6: the middle)
+static uint32_t eventTicks(const std::function<long long()>& clock) {
+    static double scale = -1, phase = 6;
+    static int jitter = 0;
+    static uint32_t seed = 12345;
+    if (scale < 0) {
+        const char* p = std::getenv("CPCSE_UB_PPM");
+        scale = (CPCVID_TICK_HZ / 1e6) * (1.0 + (p ? std::atof(p) : 0.0) * 1e-6);
+        if (const char* j = std::getenv("CPCSE_UB_JITTER")) jitter = std::atoi(j);
+        if (const char* f = std::getenv("CPCSE_UB_PHASE")) phase = std::atof(f);
+        if (const char* o = std::getenv("CPCSE_UB_OFFSET")) phase += std::atof(o) * (CPCVID_TICK_HZ / 1e6);   // (the card out of step by o us)
+    }
+    const long long us = clock ? clock() : 0;
+    double t = (double)us * scale + phase;
+    if (jitter > 0) { seed = seed * 1664525u + 1013904223u; t += (int)(seed >> 16) % (2 * jitter + 1) - jitter; }
+    return (uint32_t)(long long)t;
+}
+
+extern "C" {
+uint8_t io_read_table[256];
+const rom_builtin_t* rom_builtin = nullptr;
+unsigned rom_builtin_count = 0;
+
+void bus_init(void) {}
+bool bus_next_event(bus_event_t*) { return false; }
+void bus_poll(void) {}
+void bus_select_rom(const uint8_t* image) { selectedImage = image; }
+
+void hal_control_init(void) { intLine = false; }
+void hal_set_int(bool asserted) { intLine = asserted; }
+bool hal_reset_low(void) { return false; }      // the host calls devices_reset() itself
+long long hal_now_cycles(void) { return cardClock ? cardClock() : 0; }
+void hal_v9990_lock(void) {}
+void hal_v9990_unlock(void) {}
+uint8_t* hal_card_memory(void) { return cardMemory.data(); }
+uint32_t hal_card_memory_size(void) { return (uint32_t)cardMemory.size(); }
+const uint8_t* hal_store_read(uint32_t offset) { return offset < cardStore.size() ? cardStore.data() + offset : nullptr; }
+bool hal_store_write(uint32_t offset, const uint8_t* data, uint32_t len) {
+    if (offset % 4096u || len % 4096u || offset + len > cardStore.size()) return false;
+    std::copy(data, data + len, cardStore.begin() + offset);
+    if (!cardStoreFile.empty()) { std::ofstream f(cardStoreFile, std::ios::binary); f.write((const char*)cardStore.data(), (std::streamsize)cardStore.size()); }
+    return true;
+}
+
+void hal_i2c_setup(uint32_t) {}
+int hal_i2c_xfer(uint8_t addr, const uint8_t* w, uint32_t nw, uint8_t* r, uint32_t nr) {
+    static const bool bare = std::getenv("CPCSE_UB_BARE") != nullptr;   // (a card with nothing fitted)
+    if (addr != kEepromAddr || bare) return 1;  // nobody there: not acknowledged
+    if (nw) {
+        eepromPtr = w[0];
+        for (uint32_t i = 1; i < nw; i++) eeprom[eepromPtr++] = w[i];
+    }
+    for (uint32_t i = 0; i < nr; i++) r[i] = eeprom[eepromPtr++];
+    return 0;
+}
+void hal_spi_setup(uint32_t, uint8_t) {}
+void hal_spi_cs(int, bool) {}
+void hal_dma_fill32(void* dst, uint32_t word, uint32_t words) {   // (the card: a DMA channel)
+    uint32_t* d = static_cast<uint32_t*>(dst);
+    for (uint32_t i = 0; i < words; i++) d[i] = word;
+}
+void hal_dma_copy32(void* dst, const void* src, uint32_t words) { std::memcpy(dst, src, (size_t)words * 4); }
+void hal_dma_wait(void) {}
+bool hal_dma_busy(void) { return false; }
+void hal_spi_xfer(const uint8_t* w, uint8_t fill, uint8_t* r, uint32_t n) {
+    static const bool bare = std::getenv("CPCSE_UB_BARE") != nullptr;   // nothing on MISO: it reads high
+    if (r) for (uint32_t i = 0; i < n; i++) r[i] = bare ? 0xFF : w ? w[i] : fill;   // the loopback
+}
+}
+
+namespace cpcse {
+
+static bool isCardPort(int port) { return (port & 0xffc0) == 0xff40; }   // &FF40-&FF7F
+
+// The card whose machine's clock the firmware's globals use: the card fitted (powered up) last;
+// each card keeps its own machine's clock (ownClock) to take them back. A machine that is deleted
+// must not leave its clock or its V9990 there: the next card would call them.
+static const UltraboostCard* clockOwner = nullptr;
+
+UltraboostCard::UltraboostCard() = default;
+
+UltraboostCard::~UltraboostCard() {
+    if (chip && v9990_chip() == chip) v9990_attach(nullptr);   // the firmware must not keep a deleted chip
+    delete chip;
+    if (clockOwner != this) return;
+    clockOwner = nullptr;
+    cardClock = nullptr;
+    selectedImage = nullptr;
+}
+
+void UltraboostCard::attach(std::function<long long()> clock) {
+    ownClock = std::move(clock);
+    cardClock = ownClock;
+    clockOwner = this;
+}
+
+void UltraboostCard::advance(long long cycles) {
+    if (!enabled || !chip) return;
+    chip->advanceTo(cycles);
+    intLine = chip->intAsserted();      // what stage_all gives hal_set_int (the card's only /INT)
+    // Core 0 looks for work all the time on the card. The timing model (copro.c) starts each
+    // command, and each Mandelbrot row, at the card's own time; until then this returns at once.
+    copro_task();
+}
+
+bool UltraboostCard::v9990Displaying() const { return enabled && chip && chip->displaying() && (chip->reg(8) & 0x80); }
+
+int UltraboostCard::setRomFolder(const std::string& folder) {
+    romFolder = folder;
+    images.clear();
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (folder.empty() || !fs::is_directory(folder, ec)) return 0;
+    static const std::regex name(R"(^([0-9]+)_(.+)\.rom$)", std::regex::icase);
+    for (const auto& entry : fs::directory_iterator(folder, ec)) {
+        if (!entry.is_regular_file()) continue;
+        const std::string file = entry.path().filename().string();
+        std::smatch m;
+        if (!std::regex_match(file, m, name)) continue;
+        const int number = std::stoi(m[1].str());
+        if (number > 255) continue;
+        std::ifstream in(entry.path(), std::ios::binary);
+        std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), {});
+        if (data.size() > 16384) data.resize(16384);
+        images.push_back({ number, m[2].str(), std::move(data) });
+    }
+    std::sort(images.begin(), images.end(), [](const Image& a, const Image& b) { return a.number < b.number; });
+    return (int)images.size();
+}
+
+void UltraboostCard::powerUp() {
+    cardClock = ownClock;               // this card's machine's clock, whatever machine was made since
+    clockOwner = this;
+    builtinTable.clear();
+    for (const Image& i : images)
+        builtinTable.push_back({ (uint8_t)i.number, i.name.c_str(), i.data.data(), (uint32_t)i.data.size() });
+    rom_builtin = builtinTable.empty() ? nullptr : builtinTable.data();
+    rom_builtin_count = (unsigned)builtinTable.size();
+    std::fill(std::begin(io_read_table), std::end(io_read_table), 0xff);   // bus_init
+    std::fill(cardMemory.begin(), cardMemory.end(), 0);
+    std::fill(cardStore.begin(), cardStore.end(), 0xFF);   // the flash: as the file left it
+    cardStoreFile = storeFile;
+    if (!storeFile.empty()) { std::ifstream f(storeFile, std::ios::binary); if (f) f.read((char*)cardStore.data(), (std::streamsize)cardStore.size()); }
+    selectedImage = nullptr;
+    std::fill(eeprom.begin(), eeprom.end(), 0xFF);   // a blank EEPROM at each power-on
+    eepromPtr = 0;
+    // The card's V9990, as its firmware makes one (v9990_port.cpp make_chip): its own chip.
+    if (!chip) { chip = new ub::V9990(); chip->setEnabled(true); }
+    v9990_attach(chip);
+    devices_init();
+    cpcvid_set_store(cpcStore.data(), (uint32_t)cpcStore.size());
+    cpcvid_recording = 1;               // (its own store: always recording)
+}
+
+void UltraboostCard::setEnabled(bool on) {
+    if (on) powerUp();                  // a power cycle: slots reload from the images
+    else { selectedImage = nullptr; v9990_attach(nullptr); }
+    enabled = on;
+}
+
+void UltraboostCard::reset() {
+    if (enabled) devices_reset();
+}
+
+bool UltraboostCard::handlesReadPort(int port) const {
+    return enabled && isCardPort(port & 0xffff);
+}
+
+int UltraboostCard::readPort(int port) {
+    devices_poll();                     // core 1 keeps staging between events
+    const uint8_t value = io_read_table[(uint8_t)port];
+    const bus_event_t ev{ true, (uint16_t)(port & 0x3fff), value, eventTicks(microsClock) };
+    devices_event(&ev);                 // the read record comes after the byte was served
+    copro_task();                       // core 0
+    devices_poll();
+    return value;
+}
+
+void UltraboostCard::memoryWrite(int address, int value) {
+    if (enabled) cpcvid_write((uint16_t)address, (uint8_t)value, false, eventTicks(microsClock));   // wr_strobe, /IORQ high
+}
+
+void UltraboostCard::intEdge() { if (enabled) cpcvid_int(eventTicks(microsClock)); }
+void UltraboostCard::ppiRead(int value) { if (enabled) cpcvid_ppi((uint8_t)value, eventTicks(microsClock)); }
+
+void UltraboostCard::writePort(int port, int value) {
+    if (!enabled) return;
+    port &= 0xffff;
+    cpcvid_write((uint16_t)port, (uint8_t)value, true, eventTicks(microsClock));   // wr_strobe sees every write
+    if ((port & 0xc000) != 0xc000) return;          // io_strobe: A15 = A14 = 1 only
+    const bus_event_t ev{ false, (uint16_t)(port & 0x3fff), (uint8_t)value, eventTicks(microsClock) };
+    devices_event(&ev);
+    copro_task();                       // core 0
+    devices_poll();
+}
+
+int UltraboostCard::readUpperRom(int address) const {
+    if (!enabled || !selectedImage) return -1;
+    return selectedImage[address & 0x3fff];
+}
+
+// Once a frame: a new HDMI picture, and core 1 keeps the CPC screen model up. Core 0's work
+// runs from advance() at the card's own times (copro.c, the timing model).
+void UltraboostCard::tick() {
+    frames++;                           // (a new HDMI picture: the GUI draws it again)
+    cpcvid_run(eventTicks(microsClock));   // (core 1: the beam kept up between events)
+    copro_task();
+    devices_poll();
+    // CPCSE_UB_COUNT=from,to: the commands run between those frames (a demo's rate), on stdout
+    // (from,to,step: every step frames from there to there)
+    static int from = -2, to = 0, step = 0, frame = 0;
+    static uint32_t at_from[256];
+    if (from == -2) {
+        from = -1;
+        if (const char* e = std::getenv("CPCSE_UB_COUNT")) std::sscanf(e, "%d,%d,%d", &from, &to, &step);
+    }
+    if (from < 0) return;
+    if (frame == from) std::memcpy(at_from, copro_op_count, sizeof at_from);
+    if (step > 0 && frame > from && frame <= to && (frame - from) % step == 0) {
+        std::printf("[ops] frames %d-%d:", frame - step, frame);
+        for (int op = 0; op < 256; op++)
+            if (copro_op_count[op] != at_from[op]) std::printf(" %02X=%u", op, copro_op_count[op] - at_from[op]);
+        std::printf("\n");
+        std::memcpy(at_from, copro_op_count, sizeof at_from);
+    }
+    if (step <= 0 && frame == to) {
+        std::printf("[ops] frames %d-%d:", from, to);
+        for (int op = 0; op < 256; op++)
+            if (copro_op_count[op] != at_from[op]) std::printf(" %02X=%u", op, copro_op_count[op] - at_from[op]);
+        std::printf("\n");
+        std::fflush(stdout);
+    }
+    frame++;
+}
+
+std::string UltraboostCard::videoStats() const {
+    const cpcvid_stats_t& s = cpcvid_stats;
+    char b[256];
+    std::snprintf(b, sizeof b, "frames=%u ints=%u int_moves=%u vsync_moves=%u late=%u lost=%u ev_full=%u ppm=%d locked=%s%s",
+                  s.frames, s.ints, s.int_moves, s.vsync_moves, s.late, s.lost, s.ev_full, s.ppm,
+                  (s.locked & 1) ? "line" : "-", (s.locked & 2) ? "+frame" : "");
+    return b;
+}
+bool UltraboostCard::hdmiShowsCpc() const { return enabled && cpcvid_screen != 0; }
+const uint8_t* UltraboostCard::cpcCopy() const { return cardMemory.data() + CPCVID_MEM; }
+
+// As dvi.c sends it: 720x576, 640x480 or 800x600 (|SCREEN's o): the CPC's 720 x 288 lines, each
+// twice (centred in a black border at 800x600, the middle 640 x 240 at 640x480), or the V9990's
+// 640x240 frame buffer, each line twice, centred with a black border
+void UltraboostCard::hdmiPicture(std::vector<uint32_t>& px, int& w, int& h, bool cpc) const {
+    static const int ow[3] = { 720, 640, 800 }, oh[3] = { 576, 480, 600 };
+    const int o = cpcvid_output < 3 ? cpcvid_output : 0;
+    w = ow[o]; h = oh[o];
+    px.assign((size_t)w * (size_t)h, 0);
+    if (cpc || cpcvid_screen) {
+        const int cw = std::min(w, (int)CPCVID_W), x0 = (CPCVID_W - cw) / 2, bx = (w - cw) / 2;
+        const int y0 = (CPCVID_H - h / 2) / 2;
+        std::vector<uint32_t> line((size_t)cw);
+        for (int y = 0; y < h / 2; y++) {
+            const int cy = y + y0;
+            if (cy < 0 || cy >= CPCVID_H) continue;     // (the border above and below)
+            cpcvid_render_line(cy, line.data(), x0, cw);
+            for (int k = 0; k < 2; k++) std::copy(line.begin(), line.end(), px.begin() + (size_t)(2 * y + k) * (size_t)w + (size_t)bx);
+        }
+        return;
+    }
+    std::vector<uint8_t> row(640);
+    const int ox = (w - 640) / 2, oy = (h - 480) / 2;
+    for (int r = 0; r < 240; r++) {
+        v9990_render_row(row.data(), 640, r, 240);
+        for (int x = 0; x < 640; x++) {
+            // the card's DVI dot, as v9990_core.cpp to332 makes it: blue in bits 5-7, green in
+            // bits 2-4, red in bits 0-1 (v9990_core.h: "blue 3 bits at the top")
+            const uint8_t c = row[(size_t)x];
+            const uint32_t red = (uint32_t)((c & 3) * 255 / 3), green = (uint32_t)((c >> 2 & 7) * 255 / 7), blue = (uint32_t)((c >> 5) * 255 / 7);
+            const uint32_t rgb = red << 16 | green << 8 | blue;   // 0x00RRGGBB
+            for (int k = 0; k < 2; k++) px[(size_t)(oy + 2 * r + k) * (size_t)w + (size_t)(ox + x)] = rgb;
+        }
+    }
+}
+
+bool UltraboostCard::intAsserted() const { return enabled && intLine; }
+bool UltraboostCard::cardRomSelected() const { return enabled && selectedImage != nullptr; }
+
+} // namespace cpcse

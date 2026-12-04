@@ -127,6 +127,12 @@ public:
     // GFX9000: the Yamaha V9990 cartridge at &FF60. Its picture goes to its own monitor --
     // the GFX9000 window.
     bool v9990Enabled = false;
+    // The Ultraboost card (core/ultraboost.h), a preview: its ROMs come from ultraboostRoms
+    // (NN_name.rom files; empty = roms/ultraboost). It has its OWN V9990 (its HDMI output, the
+    // "Ultraboost HDMI" window); the GFX9000 above is a separate device.
+    bool ultraboostEnabled = false;
+    std::string ultraboostRoms;
+    std::string ultraboostStore;   // the card's flash store file (set at start-up)
     // AN OPL4 SOUND CARD on the AMSDAP (YMF278B: OPL3 FM + wavetable, &FFC4-7/&FF7E-F),
     // MoonSound-style. Its General MIDI samples are Yamaha's YRW801 ROM (yrw801*.rom in
     // the ROM folder); without it the wavetable plays only what programs load into RAM.
@@ -210,19 +216,23 @@ public:
     // A CRO file (core/cpr_loader.h) holds groups of ROMs. A group of bankable ROMs is a
     // Plus cartridge; a group of low / high / Multiface II ROMs fits a classic CPC: its OS,
     // its upper ROM slots (RLOG) and the Multiface's ROM, until the next boot or eject.
-    // croGroup picks a group by its GNUM (-1: GNUM 0, else the first).
-    int croGroup = -1;
+    // croGroup picks a group by its GNUM (-1: first group in file order).
+    enum class CroMachineMode { Auto, Ask, Keep };
+    CroMachineMode croMachineMode = CroMachineMode::Auto;
+    bool croIgnoreHint = false;
+    // The GUI returns the chosen model index, or -1 to cancel before a reset.
+    std::function<int(int current, int suggested, const std::string& reason)> askCroModel;
+    std::function<bool()> askCroWideBoard;
+    int64_t croGroup = -1;
+    bool croWideRom = false;                // allow the virtual 256-page ROM board
     std::vector<std::string> croGroupLabels;   // the loaded CRO's groups ("GNUM: label")
     std::vector<uint32_t> croGroupNumbers;
     uint32_t croCurrentGroup = 0;              // the GNUM of the group running now
-    struct CroRomSet { Bytes lower; std::vector<std::pair<int, Bytes>> upper; Bytes mf2; };
-    CroRomSet croSet;
     bool loadCroGroup(uint32_t number);        // the same file, another group
     std::string croGroupPath;                  // the file croGroup was picked for ("" = any: --cro-group)
-    bool croAskGroup = false;                  // a CRO of several groups loaded with none picked: the GUI asks
     // A cartridge (CPR, CRO, raw) from bytes: the CRO editor runs what it holds. `path` names
     // it ("" for one not saved yet).
-    bool loadCartridgeData(const Bytes& data, const std::string& path);
+    bool loadCartridgeData(const Bytes& data, std::string path);
     // THE GX4000 128K RAM MOD: a GX4000 has 64K; with the mod it banks 128K like a 6128
     // (the 6128 Plus's banking), so 128K software runs. Changing it restarts the cartridge.
     bool gx4000Ram128 = false;
@@ -559,7 +569,7 @@ public:
     // palette marked on the picture where the beam was when it was made. Off: nothing noted.
     bool rasterOverlay = false;
     void setRasterOverlay(bool on);
-    void runFrame();                         // advance one frame + drain audio
+    int runFrame();                          // advance one monitor picture, drain audio, return elapsed CPC T-states
     // TYPING: text typed on the CPC's keyboard by runFrame, a key at a time (held 4 frames,
     // let go for 4); "\n" is Enter. A character no key types is skipped.
     void typeText(const std::string& text) { typed += text; }
@@ -629,6 +639,8 @@ public:
 
     // GFX9000 (V9990).
     void setV9990(bool on);
+    void setUltraboost(bool on);
+    void applyUltraboost();
     void setOpl4(bool on);
     void setPlayCity(bool on);
     void setSpeech(const std::string& kind);
@@ -639,6 +651,18 @@ public:
     // The V9990's own monitor: its last field, or null while it shows nothing (not
     // fitted, in stand-by, or never displayed).
     const V9990Picture* v9990Picture() const;
+    // The Ultraboost card's HDMI output (its own V9990, or the CPC's screen after |SCREEN,1):
+    // one picture a card frame, for its own window. Null while the card is not fitted.
+    mutable std::unique_ptr<V9990Picture> hdmiPicture;
+    mutable long long hdmiFrame = -1;
+    const V9990Picture* ultraboostHdmi() const;
+    // THE VIDEO MONITOR: the GFX9000's monitor and all its settings (where it goes: gfx9000Monitor;
+    // its look: gfxLook; its screen window, full screen, recording). It shows the GFX9000's
+    // picture, or, with no GFX9000 fitted, the Ultraboost card's HDMI output. The two devices
+    // stay separate; they share the monitor, as one monitor cable would.
+    bool videoMonitorIsUltraboost() const;       // the card's HDMI is what the video monitor shows
+    bool videoCardFitted() const;                // a GFX9000, or an Ultraboost
+    const V9990Picture* videoMonitorPicture() const;
 
     // Tape deck options.
     void applyTapeOptions();
@@ -739,8 +763,13 @@ private:
     void drainAudio();
     void applySettings();                    // re-apply region/joystick/DAC after a boot
     void applyExpansionRoms();               // re-fit slot ROMs after a boot
-    bool croBoot = false;                    // bootModel keeps croSet (loadCroRomSet)
-    bool loadCroRomSet(const CroRomSet& set, const std::string& path, const std::string& what);
+    std::vector<CroGroup> croGroups;
+    bool croWideMounted = false;            // interface used for the mounted file
+    std::shared_ptr<Cartridge> croSystemCart; // Plus firmware for groups that only add ROMs
+    int chooseCroModel(const CroGroup& group, const CroMapping& mapping);
+    void clearCro();
+    bool switchCroGroup(uint32_t number);
+    void applyCroMapping(CroMapping mapping);
     void applyM4();
     void applySerial();                      // re-fit the serial card after a boot
     void applyMultiface();                   // re-fit the Multiface II after a boot                          // re-enable M4 after a boot

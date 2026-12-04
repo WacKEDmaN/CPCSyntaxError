@@ -1,0 +1,25 @@
+10 ' Fonts and text on both screens
+20 MODE 1:PRINT "TEXT AND FONTS":PRINT
+30 PRINT "Font 0 is built into the card (UB8)."
+40 PRINT "|FONTGET,1 copies the CPC's own font"
+50 PRINT "into card font 1; |FONTSAVE,1 would"
+60 PRINT "keep it in the card's flash.":PRINT:PRINT "Press a key":CALL &BB18
+70 |FONTGET,1
+80 |GFX:|GCLS,0
+90 |TSTYLE,0,1:|GTEXT,4,4,&FF,"Font 0 (UB8): The quick brown fox"
+100 |TSTYLE,1,1:|GTEXT,4,16,&FC,"Font 1 (the CPC's): jumps over it"
+110 |TSTYLE,0,2:|GTEXT,4,32,&1C,"SIZE 2"
+120 |TSTYLE,1,3:|GTEXT,110,28,&E0,"SIZE 3"
+130 |TSTYLE,0,4,&03:|GTEXT,4,60,&FF," BOX "
+140 |TSTYLE,0,1:FOR I=0 TO 95:|GTEXT,4+(I MOD 32)*8,104+(I\32)*10,32+I*2,CHR$(32+I):NEXT
+150 |TSTYLE,1,2,&E3:|GTEXT,4,140,&03,"Two lines"+CHR$(13)+"in one go"
+160 GOSUB 900
+170 MODE 1:|CANVAS,13:|CCLS
+180 |TSTYLE,0,1:|CTEXT,0,0,1,"The CPC canvas: text in mode 1"
+190 |TSTYLE,1,1:|CTEXT,0,12,2,"Font 1 is the CPC's own font"
+200 |TSTYLE,0,2:|CTEXT,0,30,3,"SIZE 2"
+210 |TSTYLE,1,3,2:|CTEXT,0,56,1,"SIZE 3"
+220 |TSTYLE,0,1:FOR I=0 TO 95:|CTEXT,(I MOD 40)*8,100+(I\40)*10,1+(I MOD 3),CHR$(32+I):NEXT
+230 |CSHOW:CALL &BB18
+240 |TSTYLE,0,1:|GFX,0:MODE 1:CLEAR:RUN"DISC"
+900 CALL &BB18:RETURN

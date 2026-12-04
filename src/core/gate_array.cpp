@@ -265,8 +265,10 @@ void GateArray::endCHsync() {
 
 void GateArray::onCharacter() {
     // §27.6.1: the INT an HSYNC end asked for comes up one microsecond after it.
-    if (interruptRaiseIn > 0 && --interruptRaiseIn == 0)
+    if (interruptRaiseIn > 0 && --interruptRaiseIn == 0) {
+        if (onIntRaise) onIntRaise();
         asic->raiseGateArrayInterrupt(cpu, !plusHardware);
+    }
     // §14.3's max(2, R3l) characters of black, counted down by the GATE ARRAY itself.
     if (hsyncBlackRemaining > 0 && --hsyncBlackRemaining == 0) cblackHsync = false;
     // ACCC §16.2.3, "If CRTC Transition Character": H06++, and SIG_GA_HSYNC is HIGH

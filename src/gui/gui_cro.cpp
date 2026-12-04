@@ -13,8 +13,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
+#include <set>
 #include <string>
 
 #include "core/dskfs.h"
@@ -25,18 +24,26 @@ namespace {
 const char* kRomTypes[] = { "Low (the OS)", "High (upper ROM)", "Bankable (cartridge page)", "Multiface II" };
 const char* kShortTypes[] = { "low", "high", "page", "MF2" };
 // Logon-System's CRO manager offers these masks
-const uint32_t kMasks[] = { 0xffffffff, 0x3fff, 0x7fff, 0xffff, 0x1ffff, 0x3ffff, 0x7ffff };
+const uint32_t kMasks[] = { 0xffffffff, 0x3fff, 0x7fff, 0xffff, 0x1ffff, 0x3ffff, 0x7ffff, 0xfffff, 0x1fffff, 0x3fffff };
 const char* kMaskNames[] = { "&FFFFFFFF (none)", "&00003FFF (16K)", "&00007FFF (32K)", "&0000FFFF (64K)",
-                             "&0001FFFF (128K)", "&0003FFFF (256K)", "&0007FFFF (512K)" };
+                             "&0001FFFF (128K)", "&0003FFFF (256K)", "&0007FFFF (512K)", "&000FFFFF (1M)", "&001FFFFF (2M)", "&003FFFFF (4M)" };
 
 bool readAll(const std::string& path, Bytes& out) {
-    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
-    if (!f) return false;
-    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    return true;
+    bool ok = false;
+    out = EmuHost::readFile(path, ok);
+    return ok;
 }
 std::string stem(const std::string& path) { return std::filesystem::u8path(path).stem().u8string(); }
 std::string fileName(const std::string& path) { return std::filesystem::u8path(path).filename().u8string(); }
+
+// The CRO editor's GTGT, wide pages, upper ROMs and kept chunks: from TRONIC GPA (v0.18.0).
+uint32_t nextGroupNumber(const std::vector<CroGroup>& groups) {
+    std::set<uint32_t> numbers;
+    for (const CroGroup& g : groups) numbers.insert(g.number);
+    uint32_t n = numbers.empty() ? 0 : *numbers.rbegin() + 1;
+    while (numbers.count(n)) ++n;
+    return n;
+}
 
 // A list of `count` lines (up to 6 shown) in a child window with a frame: a long line scrolls
 // in it, not across the window. EndChild() follows, whatever this returns.
@@ -56,7 +63,7 @@ void GuiShell::croOpen(const std::string& path) {
     Bytes data;
     if (!readAll(path, data)) { cro.message = "Could not read " + path; return; }
     try {
-        cro.groups = parseCro(data);
+        cro.groups = parseCro(data, &cro.rootExtraChunks);
         cro.path = path;
         cro.group = cro.groups.empty() ? -1 : 0;
         cro.rom = -1;
@@ -66,7 +73,9 @@ void GuiShell::croOpen(const std::string& path) {
 }
 
 void GuiShell::croSave(const std::string& path) {
-    const Bytes data = serializeCro(cro.groups);
+    Bytes data;
+    try { data = serializeCro(cro.groups, cro.rootExtraChunks); }
+    catch (const std::exception& ex) { cro.message = ex.what(); return; }
     std::string why;
     if (!writeFileSafely(path, data.data(), data.size(), &why)) { cro.message = why; return; }
     cro.path = path;
@@ -76,41 +85,79 @@ void GuiShell::croSave(const std::string& path) {
 
 // A ROM file into the group: a cartridge group gets it as pages (16K each, on the next free
 // pages); a CPC group gets it as a high ROM on the lowest free upper ROM number.
-void GuiShell::croAddRomFile(const std::string& path) {
+void GuiShell::croAddRomFile(const std::string& path, bool cartridgePages) {
     if (cro.group < 0 || cro.group >= (int)cro.groups.size()) return;
     Bytes data;
     if (!readAll(path, data) || data.empty()) { cro.message = "Could not read " + path; return; }
     if (hasAmsdosHeader(data)) data.erase(data.begin(), data.begin() + 128);   // a ROM saved from a CPC
     CroGroup& g = cro.groups[(size_t)cro.group];
     const std::string name = stem(path).substr(0, 16);   // Logon-System's manager keeps 16 characters
-    if (g.hasBankable()) {
-        std::vector<bool> used(32, false);
-        for (const CroRom& r : g.roms) if (r.type == CRO_ROM_BANKABLE && r.physical < 32) used[r.physical] = true;
+    const bool cartridge = g.hasBankable();
+    if (cartridgePages) {
+        const unsigned capacity = host.croWideRom ? 256 : BANK_COUNT;
+        std::vector<bool> used(capacity, false);
+        unsigned previousSize = 0;
+        bool hasExpansion = false;
+        for (const CroRom& r : g.roms) {
+            if (r.type == CRO_ROM_MF2) continue;
+            if (r.type == CRO_ROM_HIGH && r.physical >= BANK_COUNT) hasExpansion = true;
+            if (r.physical < capacity) {
+                used[r.physical] = true;
+                previousSize = std::max(previousSize, r.physical + 1);
+            }
+        }
+        const size_t pageCount = (data.size() + BANK_SIZE - 1) / BANK_SIZE;
+        if (pageCount > static_cast<size_t>(std::count(used.begin(), used.end(), false))) {
+            cro.message = "This ROM does not fit in the group's free cartridge pages.";
+            return;
+        }
+        if (!g.needsWide() && hasExpansion && pageCount > static_cast<size_t>(std::count(used.begin(), used.begin() + BANK_COUNT, false))) {
+            cro.message = "This group uses expansion ROM slots. Add the wide cartridge to a separate group.";
+            return;
+        }
+        const bool chipMask = g.mask == croMaskForPages(previousSize);
+        unsigned newSize = previousSize;
         int added = 0;
         for (size_t at = 0; at < data.size(); at += 16384) {
-            int page = 0;
-            while (page < 32 && used[(size_t)page]) page++;
-            if (page == 32) { cro.message = "The cartridge's 32 pages are full."; break; }
-            used[(size_t)page] = true;
+            unsigned page = 0;
+            while (used[page]) ++page;
+            used[page] = true;
+            newSize = std::max(newSize, page + 1);
             CroRom r;
             r.id = (data.size() > 16384 ? name.substr(0, 13) + "+" + std::to_string(at / 16384) : name);
             r.type = CRO_ROM_BANKABLE;
             r.physical = (uint32_t)page;
-            r.logical = page == 3 ? 7 : 1;
+            r.logical = page >= BANK_COUNT ? page : page == 3 ? 7 : 1;
             r.data.assign(data.begin() + (long)at, data.begin() + (long)std::min(data.size(), at + 16384));
             g.roms.push_back(std::move(r));
             added++;
         }
-        if (added) cro.message = "Added " + name + " as " + std::to_string(added) + " cartridge page(s)";
+        if (chipMask) g.mask = croMaskForPages(newSize);
+        cro.message = "Added " + name + " as " + std::to_string(added) + " cartridge page(s)";
     } else {
-        std::vector<bool> used(256, false);
-        for (const CroRom& r : g.roms) if (r.type == CRO_ROM_HIGH && r.logical < 256) used[r.logical] = true;
+        if (data.size() > BANK_SIZE) { cro.message = "An upper ROM holds up to 16 KiB."; return; }
+        const int slots = cartridge ? 128 : 256;
+        std::vector<bool> used(slots, false);
+        std::set<uint32_t> physicalPages;
+        for (const CroRom& r : g.roms) {
+            physicalPages.insert(r.physical);
+            if (r.type == CRO_ROM_HIGH && (!cartridge || r.physical >= BANK_COUNT) && r.logical < (uint32_t)slots)
+                used[r.logical] = true;
+        }
         int number = 1;
-        while (number < 256 && used[(size_t)number]) number++;
+        while (number < slots && used[number]) ++number;
+        if (number == slots) {
+            if (used[0]) { cro.message = "All upper ROM numbers are in use."; return; }
+            number = 0;
+        }
         CroRom r;
         r.id = name;
         r.type = CRO_ROM_HIGH;
-        r.logical = (uint32_t)(number < 256 ? number : 255);
+        r.logical = (uint32_t)number;
+        if (cartridge) {
+            r.physical = BANK_COUNT;
+            while (physicalPages.count(r.physical)) ++r.physical;
+        }
         r.data = std::move(data);
         g.roms.push_back(std::move(r));
         cro.message = "Added " + name + " as upper ROM " + std::to_string(number);
@@ -130,8 +177,7 @@ void GuiShell::croImportCartridge(const std::string& path) {
         for (const CroRom& r : g.roms) top = std::max(top, r.physical);
         g.mask = croMaskForPages((int)top + 1);
         g.label = fileName(path);
-        uint32_t number = 0;
-        for (const CroGroup& o : cro.groups) number = std::max(number, o.number + 1);
+        const uint32_t number = nextGroupNumber(cro.groups);
         g.number = number;
         cro.groups.push_back(std::move(g));
         cro.group = (int)cro.groups.size() - 1;
@@ -144,33 +190,12 @@ void GuiShell::croImportCartridge(const std::string& path) {
 // Runs a group of what the editor holds, saved or not.
 void GuiShell::croRun(int index) {
     if (index < 0 || index >= (int)cro.groups.size()) return;
-    host.croGroup = (int)cro.groups[(size_t)index].number;
+    host.croGroup = cro.groups[(size_t)index].number;
     const std::string path = cro.dirty ? std::string() : cro.path;   // the file on disc only when it is what is here
     host.croGroupPath = path;
-    host.loadCartridgeData(serializeCro(cro.groups), path);
+    try { host.loadCartridgeData(serializeCro(cro.groups, cro.rootExtraChunks), path); }
+    catch (const std::exception& ex) { cro.message = ex.what(); return; }
     cro.message = host.status;
-}
-
-// "Choose a CRO group": a CRO of several groups was loaded with none picked for it.
-void GuiShell::croChooser() {
-    if (host.croAskGroup) { host.croAskGroup = false; ImGui::OpenPopup("CRO groups##chooser"); }
-    if (ImGui::BeginPopupModal("CRO groups##chooser", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("This CRO holds several groups. Which one?");
-        for (size_t i = 0; i < host.croGroupLabels.size() && i < host.croGroupNumbers.size(); i++) {
-            const bool now = host.croCurrentGroup == host.croGroupNumbers[i];
-            if (ImGui::Selectable((host.croGroupLabels[i] + (now ? "  (running)" : "") + "##choose" + std::to_string(i)).c_str(), now)) {
-                if (!now) host.loadCroGroup(host.croGroupNumbers[i]);
-                else { host.croGroup = (int)host.croGroupNumbers[i]; host.croGroupPath = host.cartPath; }
-                ImGui::CloseCurrentPopup();
-            }
-        }
-        if (ImGui::Button("Keep the one running")) {
-            host.croGroup = (int)host.croCurrentGroup;   // asked once a file
-            host.croGroupPath = host.cartPath;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
 }
 
 void GuiShell::windowCroEditor() {
@@ -232,7 +257,7 @@ void GuiShell::croEditorBody() {
         FlowRow row;
         if (row.smallButton("Add group")) {
             CroGroup g;
-            for (const CroGroup& o : cro.groups) g.number = std::max(g.number, o.number + 1);
+            g.number = nextGroupNumber(cro.groups);
             g.label = "Group " + std::to_string(g.number);
             cro.groups.push_back(g);
             cro.group = (int)cro.groups.size() - 1; cro.rom = -1; cro.dirty = true;
@@ -253,23 +278,31 @@ void GuiShell::croEditorBody() {
     if (cro.group >= 0 && cro.group < (int)cro.groups.size()) {
         CroGroup& g = cro.groups[(size_t)cro.group];
         ImGui::Separator();
-        int number = (int)g.number;
         fieldLabel("Number (GNUM)");
-        if (ImGui::InputInt("##gnum", &number)) { g.number = (uint32_t)std::max(0, number); cro.dirty = true; }
+        if (ImGui::InputScalar("##gnum", ImGuiDataType_U32, &g.number)) cro.dirty = true;
         char label[128];
         std::snprintf(label, sizeof label, "%s", g.label.c_str());
         fieldLabel("Label (GLBL)");
         if (ImGui::InputText("##glbl", label, sizeof label)) { g.label = label; cro.dirty = true; }
         int maskIndex = -1;
-        for (int k = 0; k < 7; k++) if (kMasks[k] == g.mask) maskIndex = k;
+        for (size_t k = 0; k < std::size(kMasks); k++) if (kMasks[k] == g.mask) maskIndex = (int)k;
         char other[32];
         std::snprintf(other, sizeof other, "&%08X", g.mask);
         fieldLabel("Mask (GMSK)");
         if (ImGui::BeginCombo("##gmsk", maskIndex >= 0 ? kMaskNames[maskIndex] : other)) {
-            for (int k = 0; k < 7; k++) if (ImGui::Selectable(kMaskNames[k], k == maskIndex)) { g.mask = kMasks[k]; cro.dirty = true; }
+            for (size_t k = 0; k < std::size(kMasks); k++) if (ImGui::Selectable(kMaskNames[k], (int)k == maskIndex)) { g.mask = kMasks[k]; cro.dirty = true; }
+            if (ImGui::InputScalar("Custom", ImGuiDataType_U32, &g.mask, nullptr, nullptr, "%08X", ImGuiInputTextFlags_CharsHexadecimal)) cro.dirty = true;
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The cartridge address is ANDed with it: a 64K cartridge with &FFFF repeats\nthrough the 512K, as its ROM chip does; with &FFFFFFFF the pages past it read 0");
+        fieldLabel("Target machines (GTGT, experimental)");
+        if (ImGui::BeginCombo("##gtgt", g.machineHint ? "Selected models" : "Unspecified")) {
+            static const char* models[] = { "CPC 464", "CPC 664", "CPC 6128", nullptr, "CPC 6128 Plus", "CPC 464 Plus", "GX4000" };
+            for (unsigned i = 0; i < 7; ++i) {
+                if (models[i] && ImGui::CheckboxFlags(models[i], &g.machineHint, 1u << i)) cro.dirty = true;
+            }
+            ImGui::EndCombo();
+        }
 
         // ---- the group's ROMs
         ImGui::TextUnformatted("ROMs");
@@ -287,9 +320,10 @@ void GuiShell::croEditorBody() {
         ImGui::EndChild();
         {
             FlowRow row;
-            if (row.smallButton("Add a ROM file..."))
-                browser.open("Add a ROM", host.romDir, { ".rom", ".bin" }, [this](const std::string& p) { croAddRomFile(p); });
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("To a cartridge group: as pages (16K each, the next free).\nTo a CPC group: as an upper ROM (the lowest free number).");
+            if (row.smallButton("Add cartridge pages..."))
+                browser.open("Add cartridge pages", host.romDir, { ".rom", ".bin" }, [this](const std::string& p) { croAddRomFile(p, true); });
+            if (!g.needsWide() && row.smallButton("Add an upper ROM..."))
+                browser.open("Add an upper ROM", host.romDir, { ".rom", ".bin" }, [this](const std::string& p) { croAddRomFile(p, false); });
             const bool sel = cro.rom >= 0 && cro.rom < (int)g.roms.size();
             ImGui::BeginDisabled(!sel);
             if (row.smallButton("Remove##rom") && sel) { g.roms.erase(g.roms.begin() + cro.rom); cro.rom = std::min(cro.rom, (int)g.roms.size() - 1); cro.dirty = true; }
@@ -303,15 +337,18 @@ void GuiShell::croEditorBody() {
             char id[64];
             std::snprintf(id, sizeof id, "%s", r.id.c_str());
             fieldLabel("Name (RID)");
-            if (ImGui::InputText("##rid", id, 17)) { r.id = id; cro.dirty = true; }
-            int type = (int)std::min<uint32_t>(r.type, 3);
+            if (ImGui::InputText("##rid", id, sizeof id)) { r.id = id; cro.dirty = true; }
             fieldLabel("Type (RTYP)");
-            if (ImGui::Combo("##rtyp", &type, kRomTypes, 4)) { r.type = (uint32_t)type; cro.dirty = true; }
-            int logical = (int)r.logical, physical = (int)r.physical;
+            if (ImGui::BeginCombo("##rtyp", r.type <= CRO_ROM_MF2 ? kRomTypes[r.type] : "Unknown type")) {
+                for (uint32_t i = 0; i <= CRO_ROM_MF2; ++i)
+                    if (ImGui::Selectable(kRomTypes[i], i == r.type)) { r.type = i; cro.dirty = true; }
+                ImGui::EndCombo();
+            }
+            int logical = (int)std::min(r.logical, 255u);
             fieldLabel("Logical (RLOG): a high ROM's upper ROM number");
             if (ImGui::InputInt("##rlog", &logical)) { r.logical = (uint32_t)std::clamp(logical, 0, 255); cro.dirty = true; }
-            fieldLabel("Physical (RPHY): a bankable ROM's cartridge page");
-            if (ImGui::InputInt("##rphy", &physical)) { r.physical = (uint32_t)std::max(0, physical); cro.dirty = true; }
+            fieldLabel("Physical (RPHY)");
+            if (ImGui::InputScalar("##rphy", ImGuiDataType_U32, &r.physical)) cro.dirty = true;
             ImGui::TextDisabled("%zu bytes", r.data.size());
             FlowRow row;
             if (row.smallButton("Replace the bytes..."))
@@ -337,7 +374,7 @@ void GuiShell::croEditorBody() {
 
     // ---- what is wrong with it
     if (!cro.groups.empty()) {
-        const std::vector<std::string> problems = croProblems(cro.groups);
+        const std::vector<std::string> problems = croProblems(cro.groups, host.croWideRom);
         ImGui::Separator();
         if (problems.empty()) ImGui::TextDisabled("No problems found.");
         for (const std::string& p : problems) ImGui::TextColored(kWarn, "%s", p.c_str());

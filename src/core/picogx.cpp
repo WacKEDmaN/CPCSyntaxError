@@ -1,5 +1,6 @@
 // CPCSyntaxError: PicoGX: see picogx.h.
 #include "picogx.h"
+#include "cpr_loader.h"   // (isXpr, xprPages: XPR on firmware 1.2.2)
 
 #include <algorithm>
 #include <cctype>
@@ -71,7 +72,59 @@ void PicoGX::command(int number) {
     }
 }
 
-int PicoGX::onRead(int page, int offset, int value) {
+int PicoGX::contactCommand(int address, uint8_t& contact) {
+    if (contact == 2) {
+        contact = 0;
+        return address;
+    }
+    if (address == CONTACT1) contact = 1;
+    else if (contact == 1 && address == CONTACT2) contact = 2;
+    else contact = 0;
+    return -1;
+}
+
+// The PicoGX session in snapshots: from TRONIC GPA (v0.18.0).
+// Snapshot of a CRO's PicoGX save session. The SD path and the ROMs stay with the
+// mounted medium. Indices into the save buffer are 16-bit little-endian.
+Bytes PicoGX::saveSession() const {
+    Bytes data;
+    auto word = [&](int n) {
+        data.push_back(static_cast<uint8_t>(n));
+        data.push_back(static_cast<uint8_t>(n >> 8));
+    };
+    data.push_back(static_cast<uint8_t>(mode));
+    word(writePos);
+    word(writeMark);
+    data.push_back(static_cast<uint8_t>(recentNext % 3));
+    for (const auto& entry : recent) {
+        word(entry.first + 1);
+        data.push_back(entry.second);
+    }
+    data.insert(data.end(), save.begin(), save.end());
+    return data;
+}
+
+static int saveWord(const Bytes& data, size_t i) { return data[i] | data[i + 1] << 8; }
+
+bool PicoGX::validSession(const Bytes& data, size_t offset) {
+    if (offset > data.size() || data.size() - offset != SAVE_SIZE + 15) return false;
+    if (data[offset] > SAVE_WRITE || data[offset + 5] > 2) return false;
+    if (saveWord(data, offset + 1) > SAVE_SIZE || saveWord(data, offset + 3) > SAVE_SIZE) return false;
+    for (size_t i = 6; i < 15; i += 3) if (saveWord(data, offset + i) > SAVE_SIZE) return false;
+    return true;
+}
+
+void PicoGX::restoreSession(const Bytes& data) {
+    mode = static_cast<Mode>(data[0]);
+    writePos = saveWord(data, 1);
+    writeMark = saveWord(data, 3);
+    recentNext = data[5];
+    for (int i = 0; i < 3; i++)
+        recent[i] = {saveWord(data, 6 + 3 * i) - 1, data[8 + 3 * i]};
+    save.assign(data.begin() + 15, data.end());
+}
+
+int PicoGX::onRead(int page, int offset, int value, CroSwitchState* cro, bool croMounted) {
     const int address = (page & 0x1f) << 14 | (offset & 0x3fff);
     const bool bank0 = page == 0;
     int answer = value;
@@ -100,25 +153,23 @@ int PicoGX::onRead(int page, int offset, int value) {
 
     // The contact sequence: &0133C, &025C4, then the command, with no other cartridge read
     // between them.
-    if (sequence == 2) {
-        sequence = 0;
+    uint8_t& contact = cro && croMounted ? cro->contact : sequence;
+    const int number = contactCommand(address, contact);
+    if (number >= 0) {
         const bool stop = bank0 && (offset & 0x3fff) == CMD_STOP;
         if (stop && mode == SAVE_WRITE) {   // the stop's own three reads are not data
             for (const auto& w : recent) if (w.first >= writeMark && w.first >= 0) save[(size_t)w.first] = w.second;
             writePos = writeMark;
         }
-        const int number = offset & 0x3fff;
         if (bank0 && menuActive && number <= 4) argCommand = number;   // the argument read comes next
+        else if (cro && mode == NORMAL && (number == 0x10 || number == 0x11)) cro->command(number);
         else if (bank0) command(number);
-    } else if (address == CONTACT2 && sequence == 1) {
-        sequence = 2;
     } else if (address == CONTACT1) {
-        sequence = 1;
         writeMark = mode == SAVE_WRITE ? writePos - (bank0 ? 1 : 0) : 0;
-    } else sequence = 0;
+    }
 
     // A large cartridge: bank 0's last four addresses choose the 512 KB block.
-    if (bank0 && (offset & 0x3ffc) == 0x3ffc && large()) {
+    if (!croMounted && bank0 && (offset & 0x3ffc) == 0x3ffc && large()) {
         static const int BLOCK_FOR_LOW_BITS[4] = { -1, 2, 1, 0 };
         const int want = BLOCK_FOR_LOW_BITS[offset & 3];
         if (want >= 0 && want * BLOCK_PAGES < (int)pages.size() && want != block) {
@@ -137,7 +188,7 @@ std::string lowerCase(std::string s) { for (char& c : s) c = (char)std::tolower(
 
 bool cartridgeFile(const std::filesystem::path& p) {
     const std::string e = lowerCase(p.extension().u8string());
-    return e == ".cpr" || e == ".bin" || e == ".dsk" || e == ".cro";
+    return e == ".cpr" || e == ".bin" || e == ".dsk" || e == ".cro" || e == ".xpr";   // (XPR: firmware 1.2.2)
 }
 
 bool holdsCartridge(const std::filesystem::path& dir, int depth = 0) {
@@ -331,6 +382,8 @@ void PicoGX::menuCommand(int command, int argument) {
 }
 
 std::vector<Bytes> picoGxPages(const Bytes& file) {
+    // XPR (firmware 1.2.2: "XPR cartridges up to 1.5 MB, NBBK 32 only"): its banks in order
+    if (isXpr(file)) return xprPages(file, (size_t)PicoGX::MAX_PAGES);
     std::vector<Bytes> pages;
     const bool cpr = file.size() >= 12 && std::string(file.begin(), file.begin() + 4) == "RIFF"
                      && std::string(file.begin() + 8, file.begin() + 12) == "AMS!";

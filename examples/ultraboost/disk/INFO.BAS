@@ -1,0 +1,9 @@
+10 ' Card information
+20 MODE 1:PRINT "ULTRABOOST CARD":PRINT
+30 |UB:PRINT
+40 |ROMS:PRINT
+50 |COPRO:PRINT
+60 OUT &FF7E,123:PRINT "Test port echo:";INP(&FF7E);"(wrote 123)"
+70 PRINT "Card ID: &";HEX$(INP(&FF7F),2)
+80 PRINT "ROM slots:";INP(&FF57);" free:";INP(&FF56)
+90 PRINT:PRINT "Press a key for the menu":CALL &BB18:CLEAR:RUN"DISC"

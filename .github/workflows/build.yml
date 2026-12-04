@@ -56,7 +56,7 @@ jobs:
           mkdir -p "pkg/$name"
           strip build/cpcse.exe build/cpcse-ctl.exe
           cp build/cpcse.exe build/cpcse-ctl.exe build/SDL2.dll "pkg/$name/"
-          cp -r roms sounds docs "pkg/$name/"
+          cp -r roms sounds docs examples "pkg/$name/"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "pkg/$name/"
           (cd pkg && zip -r -q "../$name.zip" "$name")
           echo "PKG=$name.zip" >> "$GITHUB_ENV"
@@ -86,7 +86,7 @@ jobs:
           mkdir -p "pkg/$name"
           strip build/cpcse build/cpcse-ctl
           cp build/cpcse build/cpcse-ctl "pkg/$name/"
-          cp -r roms sounds docs "pkg/$name/"
+          cp -r roms sounds docs examples "pkg/$name/"
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "pkg/$name/"
           cp assets/icon-256.png "pkg/$name/cpcse.png"
           printf '%s\n' \
@@ -198,7 +198,7 @@ jobs:
           strip -x build/cpcse-ctl
           cp build/cpcse-ctl pkg/
           cp README.md LICENSE THIRD_PARTY_NOTICES.md pkg/
-          cp -r docs pkg/
+          cp -r docs examples pkg/
           printf '%s\n' \
             "CPCSyntaxError for macOS (Apple silicon and Intel, macOS 10.15 or later)." \
             "" \

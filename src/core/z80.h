@@ -23,6 +23,7 @@ struct AccessEvent {
 struct Z80Memory {
     virtual ~Z80Memory() = default;
     virtual int read(int address) = 0;
+    virtual int readMapped(int address) { return read(address); }  // debugger peek, without a device bus cycle
     virtual void write(int address, int value) = 0;
     virtual int contend(int address, int instructionOffset, bool write) { return 0; }
     virtual void accessTiming(int address, int instructionOffset, bool write) {}

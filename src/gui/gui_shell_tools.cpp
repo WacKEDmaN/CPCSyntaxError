@@ -103,7 +103,7 @@ std::vector<GuiShell::PaletteCommand> GuiShell::paletteCommands() {
     add("Tape: stop", "", [this] { host.tapeStop(); });
     add("Tape: rewind to the start", "", [this] { host.tapeRewind(); });
     add("Tape: turbo loading on or off", "", [this] { host.tapeTurbo = host.tapeTurbo > 1 ? 1 : EmuHost::TAPE_TURBO_UNLIMITED; });
-    add("Cartridge: load...", "", [this] { browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); }); });
+    add("Cartridge: load...", "", [this] { browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".xpr", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); }); });
     add("Snapshot: load...", "", [this] { browser.open("Load snapshot", host.romDir, { ".sna" }, [this](const std::string& p) { host.loadSnapshot(p); }); });
     add("Snapshot: save...", "", [this] { saver.open("Save snapshot", host.romDir, "snapshot.sna", [this](const std::string& p) { host.saveSnapshot(p); }); });
     for (int s = 1; s <= EmuHost::SLOT_COUNT; s++) {

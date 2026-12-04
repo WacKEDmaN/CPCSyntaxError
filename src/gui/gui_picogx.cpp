@@ -33,7 +33,7 @@ std::string lowerExt(const fs::path& p) {
 
 bool cartridgeFile(const fs::path& p) {
     const std::string e = lowerExt(p);
-    return e == ".cpr" || e == ".bin" || e == ".dsk" || e == ".cro";
+    return e == ".cpr" || e == ".bin" || e == ".dsk" || e == ".cro" || e == ".xpr";   // (XPR: firmware 1.2.2)
 }
 
 // "The PicoGX will display only folders with one or more CPR or BIN file inside at any

@@ -39,6 +39,7 @@ struct CslSettings {
     int defaultModel = 2;                 // cpc_model when the script names none (2 = 6128)
     int forceCrtc = -1;                   // >= 0 overrides every crtc_select (5 = CRTC 1-B)
     bool followCslLoad = true;            // csl_load runs the named script
+    bool croWideRom = false;              // virtual 256-page cartridge board
     // crtc_select 3 with no cpc_model builds a 6128 Plus, the only machine with that
     // CRTC. true builds a classic 6128 with the CRTC 3 profile instead (for comparison).
     bool classicCrtc3 = false;

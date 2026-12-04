@@ -20,6 +20,7 @@
 #include "core/crtc.h"
 #include "core/z80.h"
 #include "core/v9990.h"
+#include "core/ultraboost.h"
 #include "core/opl4.h"
 #include "core/playcity.h"
 #include "core/speech.h"
@@ -244,7 +245,6 @@ bool EmuHost::bootModel(int index, int ram, int crtc) {
     }
     flushDisks();
     timelineEpoch += 1;                   // a new machine: the timeline starts again
-    if (!croBoot) { croSet = CroRomSet{}; croGroupLabels.clear(); croGroupNumbers.clear(); }
     ModelProfile& m = models[index];
     if (index != currentModel) { osRomPath.clear(); basicRomPath.clear(); amsdosRomPath.clear(); }  // different model → different firmware
 
@@ -317,6 +317,7 @@ bool EmuHost::bootModel(int index, int ram, int crtc) {
         opt.ramKiB = ramKiB;
         opt.internalRamKiB = m.computer ? m.defaultRam : (gx4000Ram128 ? 128 : 64);   // the machine's own
         opt.classicExpansion = plusExpansionClassic;
+        clearCro();
         emu->loadCartridge(cart, opt);
         emu->hasFdc = m.amsdos;
         emu->memory->ramdisBlocksInternalWrites = true;   // the Plus: no classic 464 RAM path
@@ -337,7 +338,6 @@ bool EmuHost::bootModel(int index, int ram, int crtc) {
     std::string basicPath = !basicRomPath.empty() ? basicRomPath : findRom(m.basicKey);
     if (osPath.empty() || basicPath.empty()) { status = "ROMs for " + m.label + " not found in " + romDir; return false; }
     Bytes lowerRom = readFile(osPath, ok1);
-    if (!croSet.lower.empty()) lowerRom = croSet.lower;   // a CRO's ROM_LOW is the OS
     Bytes basicRom = readFile(basicPath, ok2);
     Bytes amsdosRom;
     std::string amsPath;
@@ -358,6 +358,7 @@ bool EmuHost::bootModel(int index, int ram, int crtc) {
     o.ram128 = ramKiB >= 128;
     o.crtcType = crtcType;
     o.model = m.label;
+    clearCro();
     emu->loadClassicFirmware(o);
     applyGateArrayPart();                 // loadClassicFirmware fitted the 40010
     emu->hasFdc = m.amsdos;
@@ -403,6 +404,7 @@ void EmuHost::applySettings() {
     applyLightgun();
     applyTapeOptions();
     if (emu->v9990) emu->v9990->setEnabled(v9990Enabled);
+    applyUltraboost();
     applyOpl4();
     applyPlayCity();
     applySpeech();
@@ -422,7 +424,11 @@ std::string EmuHost::multifaceRom() const {
 void EmuHost::applyMultiface() {
     if (!emu || !emu->multiface) return;
     // A CRO's ROM_MF2 is a Multiface fitted with that ROM.
-    if (!croSet.mf2.empty() && !emu->plusHardware) { emu->multiface->setEnabled(emu->multiface->setRom(croSet.mf2)); return; }
+    const auto& group = emu->memory->croRoms;
+    if (group && !group->mf2.empty() && !emu->plusHardware) {
+        emu->multiface->setEnabled(emu->multiface->setRom(group->mf2));
+        return;
+    }
     if (!multifaceEnabled || emu->plusHardware) { emu->multiface->setEnabled(false); return; }
     bool ok = false;
     const Bytes rom = readFile(multifaceRom(), ok);
@@ -571,8 +577,11 @@ void EmuHost::applySymbiface() {
         // the ROM table's host side (sf3.h, functions 62 and 63)
         emu->sf3->fittedRoms = [this]() {
             std::vector<int> out;
-            if (emu && emu->memory)
-                for (size_t i = 0; i < emu->memory->upperRoms.size(); i++) if (!emu->memory->upperRoms[i].empty()) out.push_back((int)i);
+            if (emu && emu->memory) {
+                const GXMemory& mem = *emu->memory;
+                for (size_t i = 0; i < mem.upperRoms.size(); ++i)
+                    if (!mem.upperRoms[i].empty() || (mem.croRoms && !mem.croRoms->upper[i].empty())) out.push_back((int)i);
+            }
             return out;
         };
         emu->sf3->startBank = [this]() { return sf3BankInUse(); };
@@ -921,7 +930,6 @@ void EmuHost::mouseScroll(float delta) {
 void EmuHost::applyExpansionRoms() {
     if (!emu || !emu->memory) return;
     for (const auto& r : expansionRoms) emu->memory->setUpperRom(r.slot, r.data);
-    if (!emu->plusHardware) for (const auto& r : croSet.upper) emu->memory->setUpperRom(r.first, r.second);   // a CRO's ROM_HIGH
 }
 
 bool EmuHost::fitExpansionRom(int slot, const std::string& path) {
@@ -1103,11 +1111,37 @@ bool EmuHost::installRom(const std::string& source, const std::string& destName,
 }
 bool EmuHost::opl4HasRom() const { return emu && emu->opl4 && !emu->opl4->rom.empty(); }
 
+// The Ultraboost: not on a GX4000 (no expansion port). Turning it on is a power-up of the
+// card (its slots reload from the ROM files); the CPC sees its ROMs from the next reset.
+void EmuHost::applyUltraboost() {
+    if (!emu || !emu->ultraboost) return;
+    const bool on = ultraboostEnabled && !(emu->plusHardware && !emu->plusComputer);
+    emu->ultraboost->storeFile = ultraboostStore;
+    // The card's own ROMs (NN_name.rom): roms/ultraboost beside the machine's ROMs, unless set.
+    const std::string folder = ultraboostRoms.empty() ? (std::filesystem::u8path(romDir) / "ultraboost").u8string() : ultraboostRoms;
+    if (on) emu->ultraboost->setRomFolder(folder);
+    emu->ultraboost->setEnabled(on);
+}
+void EmuHost::setUltraboost(bool on) {
+    ultraboostEnabled = on;              // (its V9990 is its own: the GFX9000 stays as it is)
+    applyUltraboost();
+}
 void EmuHost::setV9990(bool on) {
     v9990Enabled = on;
     if (emu && emu->v9990) emu->v9990->setEnabled(on);
 }
+bool EmuHost::videoMonitorIsUltraboost() const {
+    return !v9990Enabled && ultraboostEnabled && emu && emu->ultraboost && emu->ultraboost->enabled;
+}
+bool EmuHost::videoCardFitted() const { return v9990Enabled || videoMonitorIsUltraboost(); }
+const V9990Picture* EmuHost::videoMonitorPicture() const { return videoMonitorIsUltraboost() ? ultraboostHdmi() : v9990Picture(); }
+
 bool EmuHost::gfx9000OnMainScreen() const {
+    // the Ultraboost's HDMI on the one monitor ("switch"): while it shows the card's own V9990
+    // (|SCREEN,0) with its display on, as the GFX9000 takes it
+    if (videoMonitorIsUltraboost())
+        return (gfx9000Monitor == "switch" || gfx9000Monitor == "video9000")   // (a Video9000 is a GFX9000 genlock: "switch" here)
+               && !emu->ultraboost->hdmiShowsCpc() && emu->ultraboost->v9990Displaying();
     if (!v9990Enabled || gfx9000Monitor != "switch" || !emu || !emu->v9990 || !emu->v9990->displaying()) return false;
     const V9990& v = *emu->v9990;
     if (!(v.registers[8] & 0x80)) return false;                       // DISP off: nothing to show
@@ -1157,6 +1191,28 @@ bool EmuHost::video9000Picture(std::vector<uint32_t>& out, int& width, int& heig
     return true;
 }
 
+// The Ultraboost's HDMI output: what the card sends (its V9990, or the CPC's screen after
+// |SCREEN,1). Its own monitor (the "Ultraboost HDMI" window), never the GFX9000's.
+const V9990Picture* EmuHost::ultraboostHdmi() const {
+    if (!emu || !emu->ultraboost || !ultraboostEnabled || !emu->ultraboost->enabled) return nullptr;
+    const UltraboostCard& card = *emu->ultraboost;
+    if (!hdmiPicture) hdmiPicture = std::make_unique<V9990Picture>();
+    V9990Picture& p = *hdmiPicture;
+    if (hdmiFrame != card.frames || p.width == 0) {
+        std::vector<uint32_t> px; int w = 0, h = 0;
+        card.hdmiPicture(px, w, h, false);
+        p.width = w; p.height = h;
+        p.pixels.resize(px.size());
+        for (size_t i = 0; i < px.size(); i++)              // 0x00RRGGBB -> the textures' 0xAABBGGRR
+            p.pixels[i] = 0xff000000u | (px[i] & 0xff00u) | (px[i] >> 16 & 0xffu) | (px[i] & 0xffu) << 16;
+        p.ys.assign(px.size(), 0);
+        p.spanUs = 26.0; p.lines = h / 2;                   // a 31 kHz picture: the monitor makes it 4:3
+        p.fields = p.fields + 1;                            // a new texture
+        hdmiFrame = card.frames;
+    }
+    return &p;
+}
+
 const V9990Picture* EmuHost::v9990Picture() const {
     if (!emu || !emu->v9990 || !v9990Enabled || !emu->v9990->displaying()) return nullptr;
     const V9990Picture& p = emu->v9990->picture();
@@ -1188,7 +1244,7 @@ void EmuHost::setAnalogue(int channel, int value) {
 bool EmuHost::loadByExtension(const std::string& path) {
     std::string ext;
     { auto e = std::filesystem::path(path).extension().string(); for (char c : e) ext += (char)std::tolower((unsigned char)c); }
-    if (ext == ".cpr" || ext == ".cro") return loadCartridgeFile(path);
+    if (ext == ".cpr" || ext == ".cro" || ext == ".xpr") return loadCartridgeFile(path);
     if (ext == ".dsk" || ext == ".edsk" || ext == ".hfe" || ext == ".ipf") return loadDiskFile(path, 0);
     if (ext == ".cdt" || ext == ".tzx" || ext == ".tap" || ext == ".wav") return loadTapeFile(path);
     if (ext == ".sna") return loadSnapshot(path);
@@ -1236,61 +1292,165 @@ bool EmuHost::loadCartridgeFile(const std::string& path) {
     return loadCartridgeData(data, path);
 }
 
-bool EmuHost::loadCartridgeData(const Bytes& data, const std::string& path) {
-    const std::string shownName = path.empty() ? std::string("the CRO editor's file") : std::filesystem::u8path(path).filename().u8string();
-    // The readers throw for a file they cannot take: a bad file is a message, not the end
-    // of the program.
-    Cartridge cart;
-    std::string croWhat;                  // the CRO group, for the status line
-    if (isCro(data)) {
-        std::vector<CroGroup> groups;
-        try { groups = parseCro(data); }
-        catch (const std::exception& ex) { status = std::string("Not a valid .CRO file: ") + ex.what(); return false; }
-        int pick = croDefaultGroup(groups);
-        std::string missing;
-        // a group picked for this file (or for any, from the command line)
-        const bool chosen = croGroup >= 0 && (croGroupPath.empty() || croGroupPath == path);
-        croAskGroup = !chosen && groups.size() > 1;
-        if (chosen) {
-            int want = -1;
-            for (int i = 0; i < (int)groups.size(); i++) if (groups[i].number == (uint32_t)croGroup) want = i;
-            if (want >= 0) pick = want;
-            else missing = "; it has no group " + std::to_string(croGroup);
-        }
-        std::vector<std::string> labels;
-        std::vector<uint32_t> numbers;
-        for (const CroGroup& g : groups) {
-            labels.push_back(std::to_string(g.number) + (g.label.empty() ? "" : ": " + g.label));
-            numbers.push_back(g.number);
-        }
-        const CroGroup& g = groups[(size_t)pick];
-        croCurrentGroup = g.number;
-        croWhat = " (CRO group " + labels[(size_t)pick] + missing + ")";
-        if (!g.hasBankable()) {
-            CroRomSet set;
-            for (const CroRom& r : g.roms) {
-                if (r.type == CRO_ROM_LOW) set.lower = r.data;
-                else if (r.type == CRO_ROM_HIGH && r.logical <= 255) set.upper.push_back({ (int)r.logical, r.data });
-                else if (r.type == CRO_ROM_MF2) set.mf2 = r.data;
-            }
-            if (set.lower.empty() && set.upper.empty() && set.mf2.empty()) { status = "The CRO group " + labels[(size_t)pick] + " holds no ROM this emulator knows."; return false; }
-            if (!loadCroRomSet(set, path, croWhat)) return false;
-            croGroupLabels = labels;
-            croGroupNumbers = numbers;
-            return true;
-        }
-        try { cart = croCartridge(g); }
-        catch (const std::exception& ex) { status = std::string("Not a valid .CRO cartridge: ") + ex.what(); return false; }
-        croSet = CroRomSet{};
-        croGroupLabels = labels;
-        croGroupNumbers = numbers;
-    } else {
-        croGroupLabels.clear(); croGroupNumbers.clear(); croSet = CroRomSet{};
-        try { cart = parseCartridge(data); }
-        catch (const std::exception& ex) { status = std::string("Not a valid .CPR cartridge: ") + ex.what(); return false; }
+// The CRO loading options, the machine choice and the group switch: from TRONIC GPA (v0.18.0).
+// GTGT uses SNA machine numbers. Preference only applies within the indicated set.
+int EmuHost::chooseCroModel(const CroGroup& group, const CroMapping& mapping) {
+    const bool cart = !mapping.cartridge.banks.empty();
+    struct Candidate { const char* id; unsigned bit; };
+    static constexpr Candidate preference[] = {
+        { "cpc6128plus", 4 }, { "cpc6128", 2 }, { "cpc464plus", 5 },
+        { "cpc664", 1 }, { "cpc464", 0 }, { "gx4000", 6 }
+    };
+    auto available = [&](const char* id) {
+        for (size_t i = 0; i < models.size(); ++i)
+            if (models[i].id == id && (models[i].available || (cart && models[i].plus))) return int(i);
+        return -1;
+    };
+    const int current = currentModel >= 0 ? currentModel : available(cart ? "cpc6128plus" : "cpc6128");
+    if (current < 0) { status = "No machine available for the CRO."; return -1; }
+    if (croMachineMode == CroMachineMode::Keep) return current;
+
+    const bool mf2 = mapping.roms && !mapping.roms->mf2.empty();
+    const bool classicOs = !cart && mapping.roms && !mapping.roms->lower.empty();
+    const uint32_t hint = croIgnoreHint ? 0 : (group.machineHint & 0x77u);
+    int target = -1;
+    std::string reason;
+    for (const Candidate& candidate : preference) {
+        if (!(hint & (1u << candidate.bit))) continue;
+        const int index = available(candidate.id);
+        if (index < 0 || (mf2 && models[index].plus)) continue;
+        if (index == current) return current;
+        if (target < 0) target = index;
     }
-    if (cart.banks.empty()) { status = "Not a valid .CPR cartridge."; return false; }
-    return installCartridge(cart, path, shownName, croWhat);
+    const bool hasSuggestedModel = target >= 0;
+    if (hasSuggestedModel) {
+        reason = "The CRO group identifies this model in GTGT.";
+    } else if (models[current].plus && (mf2 || classicOs)) {
+        target = available("cpc6128");
+        reason = mf2 ? "The group includes a Multiface II ROM for a classic CPC."
+                     : "The group supplies a CPC operating system ROM.";
+    } else if (!models[current].plus && cart && group.mask <= 0x7ffff &&
+               group.roms.size() <= BANK_COUNT && std::all_of(group.roms.begin(), group.roms.end(),
+                   [](const CroRom& rom) { return rom.physical < BANK_COUNT; })) {
+        target = available("cpc6128plus");
+        reason = "The group has the page layout of a Plus cartridge.";
+    }
+    if (target < 0 || target == current) return current;
+    if (hasSuggestedModel && croMachineMode == CroMachineMode::Auto) return target;
+    if (askCroModel) {
+        const int chosen = askCroModel(current, target, reason);
+        if (chosen < 0) status = "CRO load cancelled.";
+        return chosen;
+    }
+    // A windowless caller keeps its selected machine for a heuristic suggestion.
+    if (croMachineMode == CroMachineMode::Ask) {
+        status = "CRO machine confirmation requires the desktop. Use --cro-machine keep or --cro-machine auto.";
+        return -1;
+    }
+    if (mf2 || classicOs) return target;
+    return current;
+}
+
+bool EmuHost::loadCartridgeData(const Bytes& data, std::string path) {
+    const std::string shownName = path.empty() ? std::string("the CRO editor's file") : std::filesystem::u8path(path).filename().u8string();
+    if (!isCro(data)) {
+        if (lower(std::filesystem::u8path(path).extension().u8string()) == ".cro") {
+            status = "Not a valid .CRO file (expected RIFF form CRO).";
+            return false;
+        }
+        try { return installCartridge(parseCartridge(data), path, shownName, ""); }
+        catch (const std::exception& ex) { status = std::string("Not a valid cartridge: ") + ex.what(); return false; }
+    }
+
+    std::vector<CroGroup> groups;
+    CroMapping mapping;
+    size_t pick = 0;
+    bool wide = croWideRom;
+    const bool chosen = croGroup >= 0 && (croGroupPath.empty() || croGroupPath == path);
+    try {
+        groups = parseCro(data);
+        if (chosen) {
+            const auto found = std::find_if(groups.begin(), groups.end(), [&](const CroGroup& g) { return croGroup == g.number; });
+            if (found == groups.end()) throw std::runtime_error("No group " + std::to_string(croGroup) + " in this file.");
+            pick = static_cast<size_t>(found - groups.begin());
+        }
+        const auto issues = croProblems(groups, wide);
+        if (!issues.empty()) {
+            if (wide || !askCroWideBoard || !croProblems(groups, true).empty())
+                throw std::runtime_error(issues.front());
+            if (!askCroWideBoard()) { status = "CRO load cancelled."; return false; }
+            wide = true;
+        }
+        mapping = mapCroGroup(groups[pick], wide);
+    } catch (const std::exception& ex) { status = std::string("Cannot load CRO: ") + ex.what(); return false; }
+
+    const CroGroup& group = groups[pick];
+    const bool cartridge = !mapping.cartridge.banks.empty();
+    const int previousModel = currentModel;
+    const int target = chooseCroModel(group, mapping);
+    if (target < 0) return false;
+    if (models[target].plus && mapping.roms && !mapping.roms->mf2.empty()) {
+        status = "This group requires a Multiface II on a classic CPC.";
+        return false;
+    }
+    // A native firmware boot gives expansion-only groups their underlying OS,
+    // including the Plus system cartridge when changing back to such a group.
+    // A Plus cartridge can also start on a machine without system firmware.
+    if (models[target].plus && !models[target].available && cartridge) {
+        currentModel = target;
+        if (!installCartridge(mapping.cartridge, path, shownName, "")) return false;
+    } else {
+        const bool same = currentModel == target;
+        if (!bootModel(target, same ? ramKiB : -1, same ? crtcType : -1)) return false;
+        croSystemCart = emu->cartridge;
+    }
+
+    applyCroMapping(std::move(mapping));
+    croCurrentGroup = group.number;
+    for (const CroGroup& g : groups) {
+        croGroupLabels.push_back(std::to_string(g.number) + (g.label.empty() ? "" : ": " + g.label));
+        croGroupNumbers.push_back(g.number);
+    }
+    croWideMounted = wide;
+    croGroups = std::move(groups);
+    emu->memory->mountCroSwitch(croCurrentGroup, data, [this](uint32_t n) { return switchCroGroup(n); });
+    cartPath = path;
+    cartName = shownName;
+    lastProgram = path.empty() ? "cro" : std::filesystem::u8path(path).stem().u8string();
+    if (!path.empty()) { noteRecent(path); loadCheatsBeside(path); }
+    snapshotName.clear();
+    paused = false;
+    status = "Loaded " + cartName + " (CRO group " + croGroupLabels[pick] + ") into " + models[target].label;
+    if (previousModel >= 0 && previousModel != target)
+        status += " (switched from " + models[previousModel].label + " and reset)";
+    return true;
+}
+
+void EmuHost::clearCro() {
+    emu->memory->unmountCroSwitch();
+    emu->memory->croRoms.reset();
+    croSystemCart.reset();
+    croGroups.clear();
+    croGroupNumbers.clear();
+    croGroupLabels.clear();
+}
+
+void EmuHost::applyCroMapping(CroMapping mapping) {
+    const auto& previous = emu->memory->croRoms;
+    const bool updateMf2 = (previous && !previous->mf2.empty()) || (mapping.roms && !mapping.roms->mf2.empty());
+    emu->applyCroMapping(std::move(mapping), croSystemCart);
+    if (updateMf2) applyMultiface();
+}
+
+bool EmuHost::switchCroGroup(uint32_t number) {
+    const auto found = std::find_if(croGroups.begin(), croGroups.end(), [number](const CroGroup& g) { return g.number == number; });
+    if (found == croGroups.end()) return false;
+    auto mapping = mapCroGroup(*found, croWideMounted); // all groups were checked before the CRO was mounted
+    if (emu->plusHardware && mapping.roms && !mapping.roms->mf2.empty()) return false;
+    if (emu->plusHardware && mapping.cartridge.banks.empty() && !croSystemCart) return false;
+    applyCroMapping(std::move(mapping));
+    croCurrentGroup = number;
+    return true;
 }
 
 // A parsed cartridge into the slot, on the machine selected (see loadCartridgeData).
@@ -1304,11 +1464,7 @@ bool EmuHost::installCartridge(const Cartridge& cart, const std::string& path, c
     // ASIC does not (Alcon runs, Sonic does not), as on a real classic CPC. The user asked
     // for this: the loader used to switch any non-Plus selection to a GX4000.
     if (currentModel >= 0 && currentModel < (int)models.size() && !models[(size_t)currentModel].plus) {
-        const auto labels = croGroupLabels;
-        const auto numbers = croGroupNumbers;
         if (!bootModel(currentModel, ramKiB, crtcType)) return false;
-        croGroupLabels = labels;
-        croGroupNumbers = numbers;
         emu->loadCartridgeOnClassic(cart);
         cartPath = path;
         cartName = shownName;
@@ -1339,6 +1495,7 @@ bool EmuHost::installCartridge(const Cartridge& cart, const std::string& path, c
     opt.internalRamKiB = m.computer ? m.defaultRam : (gx4000Ram128 ? 128 : 64);
     opt.classicExpansion = plusExpansionClassic;
     if (!m.computer) ramKiB = opt.ramKiB;
+    clearCro();
     emu->loadCartridge(cart, opt);
     cartPath = path;
     emu->hasFdc = m.computer && m.amsdos;
@@ -1397,23 +1554,21 @@ bool EmuHost::launchPicoGx(const std::string& relative) {
     if (!ok || data.empty()) { status = "PicoGX: could not read " + name; return false; }
     std::vector<Bytes> pages;
     if (ext == ".cro") {
-        Cartridge c;
-        try { c = parseCartridge(data); } catch (const std::exception& ex) { status = std::string("PicoGX: ") + name + ": " + ex.what(); return false; }
-        pages = c.banks;
+        if (!loadCartridgeData(data, file.u8string())) return false;
+        pages = emu->memory->cartridge;
     } else {
         try { pages = picoGxPages(data); } catch (const std::exception& ex) { status = std::string("PicoGX: ") + name + ": " + ex.what(); return false; }
+        Cartridge cart;
+        cart.format = "PicoGX";
+        cart.banks.assign(PicoGX::BLOCK_PAGES, Bytes{});
+        std::copy_n(pages.begin(), std::min(pages.size(), cart.banks.size()), cart.banks.begin());
+        for (const Bytes& b : cart.banks) if (!b.empty()) cart.bankCount++;
+        picoGxLaunching = true;
+        const bool installed = installCartridge(cart, file.u8string(), "PicoGX: " + name, "");
+        picoGxLaunching = false;
+        if (!installed) return false;
     }
     if (!picoGx) picoGx = std::make_unique<PicoGX>();
-    Cartridge cart;
-    cart.format = "PicoGX";
-    cart.banks = picoGx->blockPages(0);
-    if (pages.size() < cart.banks.size()) for (size_t i = 0; i < cart.banks.size(); i++) cart.banks[i] = i < pages.size() ? pages[i] : Bytes{};
-    else for (size_t i = 0; i < cart.banks.size(); i++) cart.banks[i] = pages[i];
-    for (const Bytes& b : cart.banks) if (!b.empty()) cart.bankCount++;
-    picoGxLaunching = true;
-    const bool installed = installCartridge(cart, file.u8string(), "PicoGX: " + name, "");
-    picoGxLaunching = false;
-    if (!installed) return false;
     const std::string save = (std::filesystem::u8path(picoGxSd) / "saves" / (file.stem().u8string() + ".SAV")).u8string();
     picoGx->launch(pages, save);
     picoGx->mapBlock = [this](const std::vector<Bytes>& banks) { if (emu && emu->memory) emu->memory->loadCartridge(banks); };
@@ -1480,34 +1635,16 @@ void EmuHost::setPicoGxEnabled(bool on) {
     status = inSlot ? "PicoGX removed; the machine booted without a cartridge" : "PicoGX removed";
 }
 
-// A CRO group of CPC ROMs: a classic CPC (the one selected, else a 6128) boots with them.
-bool EmuHost::loadCroRomSet(const CroRomSet& set, const std::string& path, const std::string& what) {
-    int index = currentModel >= 0 && !models[(size_t)currentModel].plus ? currentModel : -1;
-    if (index < 0)
-        for (int i = 0; i < (int)models.size(); i++) if (models[i].id == "cpc6128" && models[i].available) { index = i; break; }
-    if (index < 0) { status = "A CRO of CPC ROMs needs a classic CPC model (its ROMs in " + romDir + ")."; return false; }
-    croSet = set;
-    croBoot = true;
-    const bool ok = bootModel(index, currentModel == index ? ramKiB : -1, currentModel == index ? crtcType : -1);
-    croBoot = false;
-    if (!ok) { croSet = CroRomSet{}; return false; }
-    cartPath = path;
-    cartName = path.empty() ? std::string("the CRO editor's file") : std::filesystem::u8path(path).filename().u8string();
-    lastProgram = path.empty() ? std::string("cro") : std::filesystem::u8path(path).stem().u8string();
-    if (!path.empty()) noteRecent(path);
-    std::string fitted;
-    if (!set.lower.empty()) fitted += " OS";
-    for (const auto& r : set.upper) fitted += " ROM " + std::to_string(r.first);
-    if (!set.mf2.empty()) fitted += " Multiface II";
-    status = "Booted " + models[(size_t)index].label + " with " + cartName + what + ":" + fitted;
-    return true;
-}
-
 bool EmuHost::loadCroGroup(uint32_t number) {
-    if (cartPath.empty()) return false;
-    croGroup = (int)number;               // kept: a restart of the cartridge keeps the group
-    croGroupPath = cartPath;              // ...for this file only
-    return loadCartridgeFile(cartPath);
+    if (!emu->memory->selectCroGroup(number)) {
+        status = "CRO group " + std::to_string(number) + " is unavailable on the active machine.";
+        return false;
+    }
+    timelineEdited();
+    croGroup = number;
+    croGroupPath = cartPath;
+    status = "Selected CRO group " + std::to_string(number);
+    return true;
 }
 
 // A disc's writes, back into the file it came from -- in its own format (standard or
@@ -1822,8 +1959,9 @@ bool EmuHost::applySnaFile(const std::string& path, std::string& why) {
     try { snap = parseSna(data); }
     catch (const std::exception& ex) { why = std::string("Not a valid .SNA snapshot: ") + ex.what(); return false; }
     if (snap.ram.empty()) { why = "Not a valid .SNA snapshot."; return false; }
+    try { applySna(emu, snap); }
+    catch (const std::exception& ex) { why = ex.what(); return false; }
     timelineEpoch += 1;
-    applySna(emu, snap);
     applyAudioRate();
     paused = false;
     return true;
@@ -2157,6 +2295,7 @@ std::string EmuHost::timelineFingerprint() const {
         + "|" + speechKind + "|" + symbifaceModule + "|" + mouseInterface + "|" + (albireo[0].enabled ? "A" + albireo[0].usb : "") + (albireo[1].enabled ? "B" + albireo[1].usb : "")
         + "|" + diskName[0] + "|" + diskName[1] + "|" + tapeName + "|" + cartName;
     for (const auto& r : expansionRoms) f += "|" + std::to_string(r.slot) + ":" + r.name;
+    if (emu && emu->memory->mapCroGroup) f += "|cro:" + std::to_string(emu->memory->croFingerprint);
     return f;
 }
 void EmuHost::timelineClear() {
@@ -2645,8 +2784,8 @@ bool EmuHost::injectBasic(const Bytes& program, std::string& why) {
     return true;
 }
 
-void EmuHost::runFrame() {
-    if (!booted() || paused) { audioOut.clear(); return; }
+int EmuHost::runFrame() {
+    if (!booted() || paused) { audioOut.clear(); return 0; }
     // The PicoGX menu asked for a file (its launch command): done here, between frames, as
     // it boots the machine again. It is never done inside the memory read that asked for it.
     // A launch that fails leaves &3FFF at 0, so the menu restarts (status: why).
@@ -2726,6 +2865,7 @@ void EmuHost::runFrame() {
         render();
         recorder.addFrame(recordPicture(), audioOut.data(), audioOut.size());
     }
+    return elapsedTStates;
 }
 
 // ============================================================== recording
@@ -2740,7 +2880,7 @@ bool EmuHost::startRecording(const std::string& path, std::string& why) {
     // two pictures side by side: "both", or as shown when both are on the screen: the
     // GFX9000's beside the CPC's, or in its own GFX9000 screen window
     const bool wide = f != MediaRecorder::Format::Wav &&
-                      (recordSource == "both" || (recordSource == "shown" && v9990Enabled && (gfx9000Monitor == "beside" || gfx9000Monitor == "window")));
+                      (recordSource == "both" || (recordSource == "shown" && videoCardFitted() && (gfx9000Monitor == "beside" || gfx9000Monitor == "window")));
     recordWidth = video->width * (wide ? 2 : 1);
     recordHeight = video->height;
     if (recordSource == "screen" && f != MediaRecorder::Format::Wav) {
@@ -2793,7 +2933,7 @@ const uint32_t* EmuHost::recordPicture() {
         if (v9990Enabled && gfx9000Monitor == "video9000") {
             int mw = 0, mh = 0;
             if (video9000Picture(mixed, mw, mh)) fit(mixed.data(), mw, mh, x0);
-        } else if (const V9990Picture* pic = v9990Picture()) {
+        } else if (const V9990Picture* pic = videoMonitorPicture()) {
             fit(pic->pixels.data(), pic->width, pic->height, x0);
         }
     };
@@ -3128,6 +3268,8 @@ bool EmuHost::saveMachineProfile(const std::string& path, bool withMedia, std::s
     f << "sf3_rom_bank=" << sf3RomBank << "\n";
     f << "lightgun=" << lightgunType << "\n";
     f << "v9990=" << (v9990Enabled ? 1 : 0) << "\n";
+    f << "ultraboost=" << (ultraboostEnabled ? 1 : 0) << "\n";
+    f << "ultraboost_roms=" << ultraboostRoms << "\n";
     f << "v9990monitor=" << gfx9000Monitor << "\n";
     f << "opl4=" << (opl4Enabled ? 1 : 0) << "\n";
     f << "opl4ram=" << opl4RamKiB << "\n";
@@ -3257,6 +3399,8 @@ bool EmuHost::loadMachineProfile(const std::string& path, std::string& why, bool
     sf3RomBank = num("sf3_rom_bank", -1);
     lightgunType = str("lightgun", "none");
     v9990Enabled = flag("v9990", false);
+    ultraboostEnabled = flag("ultraboost", false);
+    ultraboostRoms = str("ultraboost_roms", "");
     gfx9000Monitor = str("v9990monitor", "switch");
     opl4Enabled = flag("opl4", false);
     opl4RamKiB = num("opl4ram", 2048);
