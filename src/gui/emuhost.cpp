@@ -50,6 +50,7 @@
 #include <ctime>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -59,6 +60,33 @@
 namespace cpcse {
 // A machine profile's file extension (loadByExtension, the profile functions at the end).
 static const char* const MACHINE_PROFILE_EXT_NAME = ".cpcmachine";
+
+std::string homeDir() {
+    if (const char* h = std::getenv("CPCSE_HOME"); h && *h) {
+        std::string p = h;
+        return p.back() == '/' || p.back() == '\\' ? p : p + "/";
+    }
+    char* b = SDL_GetBasePath();
+    std::string p = b ? b : "";
+    if (b) SDL_free(b);
+    return p;
+}
+
+// True when both paths name the same directory. A missing directory still matches its
+// own spelling, so the shipped "roms" folder is recognised before it exists.
+static bool sameDirectory(const std::filesystem::path& a, const std::filesystem::path& b) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::equivalent(a, b, ec)) return true;
+    auto key = [](const fs::path& p) {
+        std::error_code e;
+        fs::path c = fs::weakly_canonical(p, e);
+        if (!e) return c;
+        c = fs::absolute(p, e);
+        return (e ? p : c).lexically_normal();
+    };
+    return key(a) == key(b);
+}
 
 static const int SCREEN_W = 768;
 static const int SCREEN_H = 544;
@@ -113,7 +141,7 @@ EmuHost::EmuHost() {
         const int rgb = (int)((p & 0xff) << 16 | (p >> 8 & 0xff) << 8 | (p >> 16 & 0xff));
         return video->lightgunRgbBright(rgb) ? 1 : 0;
     };
-    scanModels();
+    setRomDir(romDir);   // "roms" beside the program, not the working directory
 }
 
 EmuHost::~EmuHost() {
@@ -174,10 +202,20 @@ std::string EmuHost::findRom(const std::string& keyword) const {
 }
 
 void EmuHost::setRomDir(const std::string& dir) {
-    romDirAsGiven = dir;
+    namespace fs = std::filesystem;
     std::error_code ec;
-    const std::filesystem::path abs = std::filesystem::absolute(std::filesystem::u8path(dir), ec);
+    const fs::path given = fs::u8path(dir);
+    // A relative folder is the one beside the program, not the working directory.
+    // Finder starts the .app with the working directory "/", so "roms" would miss
+    // Contents/Resources/roms. An absolute folder is used as given: --roms is made
+    // absolute first, so a path typed in a shell stays relative to that shell.
+    const fs::path resolved = given.is_absolute() ? given : fs::u8path(homeDir()) / given;
+    const fs::path abs = fs::absolute(resolved, ec);
     romDir = ec ? dir : abs.u8string();
+    // The shipped folder is remembered as "roms": the setting still finds it after
+    // the program (or the .app) is moved.
+    const fs::path bundled = fs::u8path(homeDir()) / "roms";
+    romDirAsGiven = sameDirectory(resolved, bundled) ? std::string("roms") : dir;
     scanModels();
 }
 
