@@ -40,8 +40,11 @@ static std::string plain(const std::string& s) {
     return out;
 }
 static void syntaxSwitches(int syntax, std::vector<std::string>& args) {
+    // & is the Amstrad hex prefix (&4000, &BB5A): -amper in the RASM, Maxam and WinAPE modes,
+    // as in rasm_bridge.c. AND is then written "and".
     switch (syntax) {
-        case RASM_SYNTAX_MAXAM: args.push_back("-m"); break;
+        case RASM_SYNTAX_RASM: args.push_back("-amper"); break;
+        case RASM_SYNTAX_MAXAM: args.push_back("-m"); args.push_back("-amper"); break;
         case RASM_SYNTAX_AS80: args.push_back("-ass"); break;
         case RASM_SYNTAX_UZ80: args.push_back("-uz"); break;
         case RASM_SYNTAX_DAMS: args.push_back("-dams"); break;

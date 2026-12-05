@@ -1,5 +1,6 @@
 // CPCSyntaxError — an OPL4 sound card on the AMSDAP. See opl4.h.
 #include "opl4.h"
+#include "debug_report.h"
 #include "ymfm_opl.h"
 #include <climits>
 #include <cstdio>
@@ -82,7 +83,16 @@ int Opl4Card::readPort(int port, long long cpcCycles) {
 void Opl4Card::writePort(int port, int value, long long cpcCycles) {
     advanceTo(cpcCycles);
     if (cpcCycles >= traceFrom() && traced < traceLeft()) { traced++; std::fprintf(stderr, "OPL4 OUT %04x <- %02x  @%lld\n", port & 0xffff, value & 0xff, cpcCycles); }
-    chip->chip.write((uint32_t)chipOffset(port & 0xff), (uint8_t)value);
+    const int off = chipOffset(port & 0xff);
+    switch (off) {   // the debugger's copy
+        case 0: fmAddress[0] = value & 0xff; break;
+        case 1: fmShadow[0][(size_t)fmAddress[0]] = (uint8_t)value; break;
+        case 2: fmAddress[1] = value & 0xff; break;
+        case 3: fmShadow[1][(size_t)fmAddress[1]] = (uint8_t)value; break;
+        case 4: pcmAddress = value & 0xff; break;
+        default: pcmShadow[(size_t)pcmAddress] = (uint8_t)value; break;
+    }
+    chip->chip.write((uint32_t)off, (uint8_t)value);
 }
 
 uint8_t Opl4Card::memoryRead(uint32_t address) const {
@@ -140,6 +150,50 @@ void Opl4Card::advanceTo(long long cpcCycles) {
     if (samples.size() > (size_t)SAMPLE_RATE * 4)
         samples.erase(samples.begin(), samples.end() - (long)SAMPLE_RATE * 2);
     schedule();
+}
+
+// The debugger's view: the ports, the registers as written, the wavetable's memory pointer, the
+// ROM and the sample RAM.
+void Opl4Card::debugReport(DebugReport& r) {
+    r.group("Card");
+    r.flag("fitted", enabled);
+    r.flag("/INT", irq);
+    r.flag("busy", isBusy());
+    for (int t = 0; t < 2; t++) {
+        char n[16];
+        std::snprintf(n, sizeof n, "timer %d", t + 1);
+        if (timerEnd[t] < 0) r.text(n, "stopped");
+        else r.row(n, "%.0f chip clocks to go", timerEnd[t] - nowClocks);
+    }
+    r.row("YRW801 ROM", "%s", rom.empty() ? "none" : "2 MB");
+    r.row("sample RAM", "%d KiB", (int)(ram.size() / 1024));
+    r.group("Ports");
+    r.row("&FFC4 out", "FM address, bank 0: now &%02X", fmAddress[0]);
+    r.text("&FFC5 out", "FM data, bank 0");
+    r.text("&FFC4 / &FFC5 in", "status");
+    r.row("&FFC6 out", "FM address, bank 1: now &%02X", fmAddress[1]);
+    r.text("&FFC7 out", "FM data, bank 1");
+    r.row("&FF7E out", "wavetable address: now &%02X", pcmAddress);
+    r.text("&FF7F", "wavetable data (in: the memory's next byte through R6)");
+    r.group("Wavetable");
+    const uint32_t memAddr = (uint32_t)(pcmShadow[3] & 0x3f) << 16 | pcmShadow[4] << 8 | pcmShadow[5];
+    r.row("memory address (R3-R5)", "&%06X (%s)", memAddr, memAddr < 0x200000 ? "ROM" : "RAM");
+    r.row("R2 (memory access, type)", "&%02X", pcmShadow[2]);
+    for (int ch = 0; ch < 24; ch++) {
+        const int number = pcmShadow[(size_t)(0x08 + ch)] | (pcmShadow[(size_t)(0x20 + ch)] & 1) << 8;
+        const int key = pcmShadow[(size_t)(0x68 + ch)];
+        if (!number && !key) continue;
+        char n[16];
+        std::snprintf(n, sizeof n, "channel %d", ch);
+        r.row(n, "wave %d, F-number %d, octave %d, level &%02X%s", number,
+              (pcmShadow[(size_t)(0x38 + ch)] << 7 | pcmShadow[(size_t)(0x20 + ch)] >> 1) & 0x3ff,
+              (pcmShadow[(size_t)(0x38 + ch)] >> 4 ^ 8) - 8, pcmShadow[(size_t)(0x50 + ch)] >> 1, key & 0x80 ? ", key on" : "");
+    }
+    r.rom("FM registers, bank 0 (as written)", fmShadow[0].data(), fmShadow[0].size(), 0, fmAddress[0]);
+    r.rom("FM registers, bank 1 (as written)", fmShadow[1].data(), fmShadow[1].size(), 0, fmAddress[1]);
+    r.rom("wavetable registers (as written)", pcmShadow.data(), pcmShadow.size(), 0, pcmAddress);
+    if (!rom.empty()) r.rom("YRW801 ROM", rom.data(), rom.size(), 0, memAddr < rom.size() ? (int)memAddr : -1);
+    if (!ram.empty()) r.ram("sample RAM", ram.data(), ram.size(), 0x200000, memAddr >= 0x200000 && memAddr - 0x200000 < ram.size() ? (int)(memAddr - 0x200000) : -1);
 }
 
 } // namespace cpcse

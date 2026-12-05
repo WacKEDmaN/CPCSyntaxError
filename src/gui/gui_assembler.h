@@ -61,6 +61,7 @@ public:
     void setSyntax(int s) { syntax = s; }        // RASM_SYNTAX_*
     int syntaxMode() const { return syntax; }
     const std::string& resultSummary() const { return summary; }
+    float& zoom() { return editorZoom; }        // the editor's text size (Ctrl+wheel)
     bool assembledOk() const { return lastOk; }
     int errorCount() const { return (int)messages.size(); }
     bool errorOnLine(int line) const { return errorLines.count(line) != 0; }
@@ -131,6 +132,7 @@ private:
     // right-click menu. At most UNDO_STEPS steps and UNDO_BYTES of text a tab.
     // THE NOP COLUMN (assembler only; asm_nops.h): each line's cost, kept by the line's text.
     bool showNops = true;                        // <key>nops in cpcse.ini
+    float editorZoom = 1.0f;                     // the editor's text size (Ctrl+wheel); <key>zoom in cpcse.ini
     std::unordered_map<std::string, LineNops> nopCache;
     const LineNops& nopsOfLine(int line);        // line from 0, after indexLines()
     struct UndoStep { std::string text; int cursor = 0; };

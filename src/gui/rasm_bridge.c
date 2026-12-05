@@ -38,8 +38,12 @@ int rasm_bridge_assemble(const char* source, int length, int syntax,
     param.maxerr = 0;
     param.rough = 0.5f;
     param.module_separator = '_';
+    /* & is the Amstrad hex prefix (&4000, &BB5A), as in Maxam, WinAPE and the CPC's manuals:
+       -amper in the RASM, Maxam and WinAPE modes. AND is then written "and" (rasm's keyword).
+       Without it rasm reads & as AND and "org &4000" fails ("Missing operand"). */
     switch (syntax) {
-        case RASM_SYNTAX_MAXAM: param.rough = 0.0f; break;   /* -m: Maxam's left-to-right expressions */
+        case RASM_SYNTAX_RASM:  param.noampersand = 1; break;                   /* -amper */
+        case RASM_SYNTAX_MAXAM: param.rough = 0.0f; param.noampersand = 1; break;   /* -m -amper: Maxam's left-to-right expressions */
         case RASM_SYNTAX_AS80:  param.as80 = 1; break;       /* -ass */
         case RASM_SYNTAX_UZ80:  param.as80 = 2; break;       /* -uz */
         case RASM_SYNTAX_DAMS:  param.dams = 1; break;       /* -dams */

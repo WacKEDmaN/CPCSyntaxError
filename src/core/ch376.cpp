@@ -1,5 +1,6 @@
 // CPCSyntaxError: the Albireo board's CH376. See ch376.h.
 #include "ch376.h"
+#include "debug_report.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -1150,6 +1151,48 @@ void Ch376::mouseWheel(int notches) {
     if (usb != Usb::Mouse) return;
     mouseWheelCount += notches;
     if (waitingIn && mouseReport()) waitingIn = false;   // a NAKed IN token gets its answer now
+}
+
+// The debugger's view: the chip's mode, the command and its bytes, the open file and its
+// pointers, the USB side, and its buffers.
+void Ch376::debugReport(DebugReport& r) {
+    r.group("Chip");
+    r.flag("fitted", enabled);
+    r.row("mode", "&%02X", mode);
+    r.row("interrupt", "%s, status &%02X", intPending ? "waiting" : "none", intStatus);
+    r.flag("busy", busy());
+    r.text("SD card folder", sd.folder.empty() ? "(none)" : sd.folder);
+    r.text("USB", usb == Usb::Stick ? "a memory stick: " + stick.folder : usb == Usb::Mouse ? "a mouse" : "nothing");
+    r.group("Ports");
+    r.row("data", "&%04X", base);
+    r.row("command (out), status (in)", "&%04X", base + 1);
+    r.group("Command");
+    r.row("command", cmd < 0 ? "none" : "&%02X", cmd);
+    r.row("bytes in / needed", "%d / %d", (int)in.size(), need);
+    r.row("bytes out / read", "%d / %d", (int)out.size(), (int)outPos);
+    r.group("File");
+    r.text("open", opened == Open::File ? openPath : opened == Open::Dir ? openPath + " (a directory)" : "none");
+    r.text("current directory", cwd);
+    r.text("file name (SET_FILE_NAME)", fileName);
+    r.row("pointer", "%u of %u", pointer, sizeVar);
+    r.row("directory entry length", "%u", dirLength);
+    r.flag("changed, not saved", contentDirty);
+    r.row("transfer", "%s, %u to go, LBA %u, write at %u",
+          xfer == Xfer::ByteRead ? "byte read" : xfer == Xfer::ByteWrite ? "byte write" : xfer == Xfer::DiskRead ? "disc read" :
+          xfer == Xfer::DiskWrite ? "disc write" : "none", remaining, xferLba, writeAt);
+    r.row("directory listing", "row %d of %d", (int)enumIndex, (int)enumRows.size());
+    r.group("USB device");
+    r.row("addresses (host / device)", "%d / %d", hostAddress, deviceAddress);
+    r.flag("configured", configured);
+    r.row("protocol", "%s", protocol == 0 ? "boot" : "report");
+    r.row("mouse", "dx %d, dy %d, wheel %d, buttons &%02X", mouseDx, mouseDy, mouseWheelCount, mouseButtons);
+    if (!in.empty()) r.ram("command bytes in", in.data(), in.size());
+    if (!out.empty()) r.rom("bytes out", out.data(), out.size(), 0, (int)outPos);
+    r.ram("sector buffer", sector, sizeof sector, 0, block * 64);
+    r.ram("USB data (RD_USB_DATA0)", usbData, sizeof usbData);
+    r.ram("host data (WR_HOST_DATA)", hostData, sizeof hostData);
+    r.ram("directory entry (FAT_DIR_INFO)", dirInfo, sizeof dirInfo);
+    if (!content.empty()) r.ram("open file", content.data(), content.size(), 0, (int)pointer);
 }
 
 } // namespace cpcse

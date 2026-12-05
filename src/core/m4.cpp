@@ -1,5 +1,6 @@
 // CPCSyntaxError — the M4 Board. See m4.h.
 #include "m4.h"
+#include "debug_report.h"
 #include "emulator.h"
 #include "z80.h"
 #include "cpr_loader.h"
@@ -848,6 +849,60 @@ void M4Board::finishResponse(int command, const std::vector<int>& p) {
     at(RESP_BASE) = (uint8_t)(respOff - 1);
     at(RESP_BASE + 1) = (uint8_t)command;
     at(RESP_BASE + 2) = (uint8_t)(command >> 8);
+}
+
+// The debugger's view (debug_report.h): the board, its ports, the command being sent, the
+// response, the open files and disc image, and its ROM (the response area in it at &E800).
+void M4Board::debugReport(DebugReport& r) {
+    r.group("Board");
+    r.flag("fitted", enabled);
+    r.row("ROM slot", "%d (&DF%02X)%s", romSlot, romSlot, romOff ? ", off (|M4ROMOFF)" : "");
+    r.flag("reset line asked", resetLine);
+    r.flag("cartridge boot asked (|CTR)", ctrBoot);
+    r.row("Z80 held", "%d usec", heldFor);
+    r.flag("network busy", networkActive());
+    r.row("flashed cartridge", "%d pages", (int)cartFlash.size());
+    r.group("Ports");
+    r.text("&FE00 out", "a command byte (the size, the command low and high, its data)");
+    r.text("&FE00 in", "the response's next byte");
+    r.text("&FC00 out", "the kick: the ESP runs the bytes sent since the last one");
+    r.group("Command being sent");
+    r.row("bytes", "%d", (int)cmd.size());
+    if (cmd.size() >= 3) r.row("command", "&%04X", cmd[1] | cmd[2] << 8);
+    std::string bytes;
+    for (size_t i = 0; i < cmd.size() && i < 48; i++) { char b[4]; std::snprintf(b, sizeof b, "%02X ", cmd[i] & 0xff); bytes += b; }
+    r.text("data", bytes.empty() ? "(none)" : bytes);
+    r.group("Response (ROM &E800)");
+    const int at0 = RESP_BASE - 0xc000;
+    if ((int)rom.size() > at0 + 2) {
+        r.row("length byte (&E800)", "%d", rom[(size_t)at0]);
+        r.row("command answered", "&%04X", rom[(size_t)at0 + 1] | rom[(size_t)at0 + 2] << 8);
+    }
+    r.row("write pointer", "&%04X (%d bytes)", RESP_BASE + respOff, respOff - 3);
+    r.row("directory listing", "row %d of %d", (int)dirIndex, (int)dirRows.size());
+    r.row("HTTP buffer", "%d bytes", (int)httpBuffer.size());
+    r.group("Open files");
+    int open = 0;
+    for (size_t i = 1; i < fds.size(); i++) {
+        const Fd& f = fds[i];
+        if (!f.used) continue;
+        open++;
+        char n[16];
+        std::snprintf(n, sizeof n, "fd %d", (int)i);
+        r.row(n, "%s  pos %d of %d%s%s%s", f.path.c_str(), (int)f.pos, (int)f.data.size(), f.canRead ? " read" : "",
+              f.canWrite ? " write" : "", f.dirty ? " (changed)" : "");
+    }
+    if (!open) r.text("files", "none open");
+    r.group("Disc image");
+    if (dsk) { r.text("mounted", dsk->real); r.flag("changed, not written back", dsk->dirty); }
+    else r.text("mounted", "none");
+    r.rom("ROM (16K at &C000; response at &E800)", rom.data(), rom.size(), 0xc000, (int)(RESP_BASE - 0xc000 + respOff));
+    if (!hackRom.empty()) r.rom("NMI hack-menu ROM", hackRom.data(), hackRom.size(), 0xc000);
+    if (!httpBuffer.empty()) r.rom("HTTP buffer (C_HTTPGETMEM)", httpBuffer.data(), httpBuffer.size());
+    for (size_t i = 1; i < fds.size(); i++)
+        if (fds[i].used && !fds[i].data.empty()) r.rom("fd " + std::to_string(i) + ": " + fds[i].path, fds[i].data.data(), fds[i].data.size(), 0, (int)fds[i].pos);
+    for (size_t i = 0; i < cartFlash.size(); i++)
+        if (!cartFlash[i].empty()) r.rom("flashed cartridge page " + std::to_string(i), cartFlash[i].data(), cartFlash[i].size());
 }
 
 } // namespace cpcse

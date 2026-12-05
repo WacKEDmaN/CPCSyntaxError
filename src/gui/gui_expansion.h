@@ -4,8 +4,11 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
+
+#include "core/debug_report.h"
 
 namespace cpcse {
 
@@ -23,6 +26,14 @@ public:
     std::array<std::string, 32> boardPorts;     // per BusDevice: "&FBEE-&FBEF, &FAEF (in)"
     uint32_t fittedBoards = 0;                  // a bit per BusDevice
     void scanDecoders();
+    // THE DEVICES TAB (user 2026-12-05: "full debugging for everything, all expansions"): each
+    // fitted device's registers, ports, pointers and memories (core/debug_report.h), as it is
+    // now. Public for gui-shell-check.
+    struct Device { std::string name; std::function<void(DebugReport&)> fill; };
+    std::vector<Device> fittedDevices();
+    std::string deviceShown;                    // by name (the list changes as boards come and go)
+    int memoryShown = 0;
+    void devicesTab();
 private:
     EmuHost& host;
     std::array<float, 50> glow{};               // each pin's lamp, 0..1, fading
@@ -36,6 +47,11 @@ private:
     double lastScan = -10;
     uint32_t scannedFor = 0xffffffff;
     bool breakNoted = false;
+    // the Devices tab's hex view
+    int hexSelected = -1, hexEditing = -1;
+    bool hexScrollTo = false;
+    char hexEdit[4] = {}, hexGoto[16] = {};
+    void hexView(const DebugReport::Memory& m);
 };
 
 } // namespace cpcse

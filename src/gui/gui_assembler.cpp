@@ -43,14 +43,14 @@ static const char* SAMPLE_SOURCE =
     "; F9 assembles into the machine's memory, Ctrl+F9 also jumps to it.\n"
     "; Labels named BRK... become breakpoints (as rasm -eb).\n"
     "\n"
-    "        org #4000\n"
+    "        org &4000\n"
     "        run start\n"
     "\n"
     "start:  ld hl,message\n"
     ".next:  ld a,(hl)\n"
     "        or a\n"
     "        jr z,.done\n"
-    "        call #bb5a          ; TXT OUTPUT\n"
+    "        call &bb5a          ; TXT OUTPUT\n"
     "        inc hl\n"
     "        jr .next\n"
     ".done:  jr .done\n"
@@ -648,6 +648,7 @@ void AssemblerWindow::loadSettings(const std::map<std::string, std::string>& ini
     if (it != ini.end()) highlight = std::atoi(it->second.c_str()) != 0;
     if ((it = find(key("result_height"))) != ini.end()) resultHeight = std::clamp((float)std::atof(it->second.c_str()), 0.0f, 4000.0f);
     if ((it = find(key("nops"))) != ini.end()) showNops = std::atoi(it->second.c_str()) != 0;
+    if ((it = find(key("zoom"))) != ini.end()) editorZoom = std::clamp((float)std::atof(it->second.c_str()), 0.5f, 4.0f);
     for (size_t k = 0; k < colours.size(); k++) {
         it = find(key("colour_") + asmTokenKey((AsmToken)k));
         if (it == ini.end()) it = find(std::string("asm_colour_") + asmTokenKey((AsmToken)k));
@@ -696,6 +697,7 @@ void AssemblerWindow::saveSettings(std::ostream& out) const {
     out << key("highlight") << "=" << (highlight ? 1 : 0) << "\n";
     if (resultHeight > 0) out << key("result_height") << "=" << (int)resultHeight << "\n";
     if (lang == Language::Asm) out << key("nops") << "=" << (showNops ? 1 : 0) << "\n";
+    out << key("zoom") << "=" << editorZoom << "\n";
     if (lang == Language::C) {
         out << "asm_sdcc=" << ctools.sdccFolder << "\n";
         out << "asm_cpctelera=" << ctools.cpcteleraFolder << "\n";
@@ -1449,8 +1451,9 @@ void AssemblerWindow::draw(bool* open) {
         after().field(130, "##syntax");
         ImGui::Combo("##syntax", &syntax, SYNTAX_NAMES, IM_ARRAYSIZE(SYNTAX_NAMES));
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("rasm's compatibility switches. WinAPE: & is hex and Maxam's expressions (-m, no\n"
-                              "ampersand). The WinAPE directives rasm knows itself (BRK, LIST, NOLIST, LET, CHARSET,\n"
+            ImGui::SetTooltip("rasm's compatibility switches. RASM, Maxam and WinAPE: & is hex, as on the CPC (&4000;\n"
+                              "rasm -amper), and AND is written \"and\". # and $ are hex too. Maxam and WinAPE: Maxam's\n"
+                              "expressions (-m). The WinAPE directives rasm knows itself (BRK, LIST, NOLIST, LET, CHARSET,\n"
                               "RELOCATE_START...) work in every mode.");
         if (after().button(rasmProgram.empty() ? "RASM: built-in" : "RASM: separate")) {
             ImGui::OpenPopup("RASM program");
@@ -1465,7 +1468,7 @@ void AssemblerWindow::draw(bool* open) {
         after().checkbox("NOPs", &showNops);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Each line's cost in NOPs (microseconds), beside its number: every instruction on it added up\n"
-                              "(several on a line: separated by ':'). min/max: a condition or a repeat decides.\n"
+                              "(several on a line: separated by ':'). 4/3: taken / not taken (a repeat / the last turn).\n"
                               "Each cost was measured on the emulated CPC. Hold the mouse over a cost for each instruction's.");
     }
     if (after().button("Colours...")) ImGui::OpenPopup("Code colours");
@@ -1533,6 +1536,23 @@ void AssemblerWindow::draw(bool* open) {
 
     // ---- editor with a line-number gutter
     const ImGuiStyle& style = ImGui::GetStyle();
+    // THE EDITOR'S TEXT SIZE (user 2026-12-05): Ctrl + mouse wheel over the editor, Ctrl+0 back to
+    // the normal size. Only the editor (text, line numbers, NOPs) changes; saved per window.
+    {
+        const ImGuiID zoomOwner = ImGui::GetID("##asmzoom");
+        const bool overEditor = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                                ImGui::GetMousePos().y > ImGui::GetCursorScreenPos().y;
+        ImGuiIO& zio = ImGui::GetIO();
+        if (overEditor && zio.KeyCtrl) {
+            // the wheel is the zoom's while Ctrl is held: the text does not scroll too
+            ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, zoomOwner);
+            if (zio.MouseWheel != 0.0f) editorZoom = std::clamp(editorZoom * (zio.MouseWheel > 0 ? 1.1f : 1.0f / 1.1f), 0.5f, 4.0f);
+        } else if (ImGui::GetKeyOwner(ImGuiKey_MouseWheelY) == zoomOwner) {
+            ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, ImGuiKeyOwner_NoOwner);
+        }
+        if (focused && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_0)) editorZoom = 1.0f;
+    }
+    ImGui::PushFont(nullptr, style.FontSizeBase * editorZoom);   // (popped after the gutter)
     const float lineH = ImGui::GetTextLineHeight();
     // The editor, then a bar to drag, then the result part (resultHeight high).
     const float splitH = std::max(6.0f, ImGui::GetTextLineHeight() * 0.4f);
@@ -1555,11 +1575,17 @@ void AssemblerWindow::draw(bool* open) {
     const ImGuiID editorId = ImGui::GetID("##asmsrc");
     char childName[512];
     std::snprintf(childName, sizeof(childName), "%s/%s_%08X", ImGui::GetCurrentWindow()->Name, "##asmsrc", editorId);
-    if (gotoLine > 0 || focusEditor) ImGui::SetKeyboardFocusHere();
+    const bool focusing = gotoLine > 0 || focusEditor;
+    if (focusing) ImGui::SetKeyboardFocusHere();
     focusEditor = false;
     // undo and redo: this window's own history (Dear ImGui's is off: NoUndoRedo)
     if (!undoReady) { undoText = source; undoReady = true; }
     editorActiveNow = ImGui::GetActiveID() == editorId;
+    // A text queued for the box (editPending) is only for a box that HAS the keyboard: it keeps
+    // its own copy. A box without it reads `source` again when it gets the keyboard, so a
+    // queued text left over from when it lost the keyboard (a click on Assemble, say) is old,
+    // and given to the box later it would put that old text back over the newer one.
+    if (!editorActiveNow && !focusing) editPending = false;
     if (editorActiveNow) {
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) undoEdit();
         else if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Y) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) redoEdit();
@@ -1692,7 +1718,7 @@ void AssemblerWindow::draw(bool* open) {
                 if (costs.instructions > 0) {
                     std::string tip = "Line " + std::to_string(line + 1) + " in NOPs (1 NOP = 1 usec):";
                     for (const std::string& p : costs.parts) tip += "\n  " + p;
-                    if (costs.min != costs.max) tip += "\nmin/max: as the conditions and repeats go";
+                    if (costs.min != costs.max) tip += "\nlarger/smaller: a condition taken / not taken, a repeat / the last turn";
                     ImGui::SetTooltip("%s", tip.c_str());
                 }
             }
@@ -1708,6 +1734,7 @@ void AssemblerWindow::draw(bool* open) {
             }
         }
     }
+    ImGui::PopFont();                             // (the editor's text size, pushed above)
 
     // ---- the bar between the editor and the result: drag it up or down
     {
@@ -1728,7 +1755,8 @@ void AssemblerWindow::draw(bool* open) {
     {
         FlowRow result;
         std::string shown = summary;
-        if (building) { std::lock_guard<std::mutex> g(cRun->lock); if (!cRun->progress.empty()) shown = "Building: " + cRun->progress; }
+        // (building is also true for an assembly, which has no cRun: Z80 mode has only asmRun)
+        if (building && cRun) { std::lock_guard<std::mutex> g(cRun->lock); if (!cRun->progress.empty()) shown = "Building: " + cRun->progress; }
         result.textColored(lastOk ? kGood : (messages.empty() ? ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled) : kBad),
                            shown.c_str());
         if (lastOk && lastRun >= 0) { char r[16]; std::snprintf(r, sizeof r, "RUN &%04X", lastRun & 0xffff); result.textDisabled(r); }

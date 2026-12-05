@@ -69,6 +69,7 @@ public:
     bool cardRomSelected() const;                   // ROMDIS is driven for upper ROM reads
 
     struct Image { int number; std::string name; std::vector<uint8_t> data; };
+    void debugReport(struct DebugReport& r);   // the debugger's view (debug_report.h)
     std::vector<Image> images;                      // from romFolder
 private:
     void powerUp();

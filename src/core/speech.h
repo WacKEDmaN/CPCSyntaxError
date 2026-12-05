@@ -96,6 +96,7 @@ public:
     // The Epson parser's and DECtalk's in-line commands, as segments.
     static std::vector<SpeechSegment> parseEpson(const std::string& text, int voice, int wpm, bool spanish);
     static std::vector<SpeechSegment> parseDecTalk(const std::string& text, int voice, int wpm, bool spanish);
+    void debugReport(struct DebugReport& r);   // the debugger's view (debug_report.h)
 
 private:
     Sp0256 chip;

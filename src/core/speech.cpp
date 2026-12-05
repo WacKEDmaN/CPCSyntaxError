@@ -1,5 +1,6 @@
 // CPCSyntaxError — the SSA-1 and dk'tronics speech synthesisers. See the header.
 #include "speech.h"
+#include "debug_report.h"
 
 namespace cpcse {
 
@@ -160,6 +161,55 @@ void SpeechSynth::advanceMicrosecond() {
     }
     if (readIndex > 4096) { queue.erase(queue.begin(), queue.begin() + (long)readIndex); readIndex = 0; }
     if (queue.size() - readIndex > (size_t)(outputRate / 4)) readIndex = queue.size() - (size_t)(outputRate / 4);
+}
+
+// The debugger's view: the board, its ports, the LambdaSpeak's mode and settings, the queue,
+// the EEPROM and its pointers.
+void SpeechSynth::debugReport(DebugReport& r) {
+    static const char* modes[] = { "SSA-1", "Epson", "DECtalk", "dk'tronics", "Amdrum", "SSA-1 (SP0256)", "dk'tronics (SP0256)",
+                                   "EEPROM upload", "EEPROM play", "serial" };
+    r.group("Board");
+    r.text("kind", kind == Kind::Ssa1 ? "Amstrad SSA-1" : kind == Kind::DkTronics ? "dk'tronics" : kind == Kind::LambdaSpeak3 ? "LambdaSpeak 3" : "none");
+    r.flag("SP0256-AL2 ROM", hasRom);
+    r.row("steps queued", "%d (the front one %lld usec in)", (int)steps.size(), stepUs);
+    r.flag("Z80 held", holdsCpu());
+    r.row("allophones waiting", "%d", (int)allophones.size());
+    r.row("byte for the next read", "%d", pendingResult);
+    if (!speechError.empty()) r.text("host speech", speechError);
+    r.group("Ports");
+    if (kind == Kind::Ssa1) { r.text("&FBEE out", "an allophone"); r.text("&FBEE in", "status (b7 LRQ, b6 SBY)"); r.text("&FAEE", "the same"); }
+    if (kind == Kind::DkTronics) { r.text("&FBFE out", "an allophone"); r.text("&FBFE in", "status (b7 SBY)"); }
+    if (kind == Kind::LambdaSpeak3) {
+        r.text("&FBEE", "the SSA-1 port: commands and text");
+        r.text("&FBFE", "the dk'tronics port");
+        if (ls3Mode == LS3_AMDRUM) r.text("&FFxx out", "the Amdrum's DAC");
+    }
+    if (kind == Kind::LambdaSpeak3) {
+        r.group("LambdaSpeak 3");
+        r.text("mode", ls3Mode >= 0 && ls3Mode < 10 ? modes[ls3Mode] : "?");
+        r.row("voice / rate / volume", "%d / %d / %d", ls3Voice, ls3Rate, ls3Volume);
+        r.row("language", "%d", ls3Language);
+        r.flag("blocking", ls3Blocking);
+        r.flag("spoken confirmations", ls3Confirm);
+        r.row("command bytes to come", "%d", ls3Pending);
+        r.row("serial baud", "%d", serialBaud ? serialBaud : 9600);
+        r.flag("serial (UART) mode", serialMode);
+        r.row("text waiting for its CR", "%d characters", (int)textBuffer.size());
+        r.text("text", textBuffer);
+        r.row("UART in / out", "%d / %d bytes", (int)rxBuffer.size(), (int)txBuffer.size());
+        r.group("EEPROM");
+        r.text("file", eepromPath.empty() ? "(none)" : eepromPath);
+        r.row("stage", "%d", eeStage);
+        r.row("address / end", "&%05X / &%05X", (unsigned)eeAddress, (unsigned)eeEnd);
+        r.row("play", "channel %d, &%05X-&%05X, %d channels", playChannel, playStart, playEnd, playChannels);
+        for (int i = 0; i < 4; i++) {
+            const PcmChannel& c = pcmChannels[(size_t)i];
+            char n[24];
+            std::snprintf(n, sizeof n, "PCM channel %d", i);
+            r.row(n, "&%05X to &%05X, speed %d, value %d", (unsigned)c.address, (unsigned)c.end, c.speed, c.value);
+        }
+        r.ram("EEPROM (128K)", eeprom.data(), eeprom.size(), 0, (int)eeAddress);
+    }
 }
 
 } // namespace cpcse

@@ -1,5 +1,6 @@
 // CPCSyntaxError: the Ultraboost card. See ultraboost.h.
 #include "ultraboost.h"
+#include "debug_report.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -325,5 +326,64 @@ void UltraboostCard::hdmiPicture(std::vector<uint32_t>& px, int& w, int& h, bool
 
 bool UltraboostCard::intAsserted() const { return enabled && intLine; }
 bool UltraboostCard::cardRomSelected() const { return enabled && selectedImage != nullptr; }
+
+// The debugger's view: the firmware's own state (its counts, the coprocessor, the CPC screen
+// model), the value each of the card's ports reads now (the read table the firmware keeps for
+// the bus: no side effects), its V9990's registers, its memory and its ROMs.
+void UltraboostCard::debugReport(DebugReport& r) {
+    r.group("Card");
+    r.flag("fitted", enabled);
+    r.text("ROM folder", romFolder.empty() ? "(built in)" : romFolder);
+    r.row("frames", "%lld", frames);
+    r.flag("/INT", intLine);
+    r.flag("card ROM selected (ROMDIS)", cardRomSelected());
+    r.text("HDMI shows", hdmiShowsCpc() ? "the CPC screen (|SCREEN,1)" : "the V9990");
+    r.row("bus events", "%u (ROM selects %u, card reads %u, writes %u, resets %u)", (unsigned)devices_stats.events,
+          (unsigned)devices_stats.rom_selects, (unsigned)devices_stats.card_reads, (unsigned)devices_stats.card_writes,
+          (unsigned)devices_stats.resets);
+    r.group("Ports (what a read gives now)");
+    static const char* names[] = { "CMD", "DATA_IN", "DATA_OUT", "STATUS", "Z-buffer address 0", "Z-buffer address 1",
+                                   "Z-buffer address 2", "texture address 0", "texture address 1", "texture address 2" };
+    for (int p = 0x40; p < 0x80; p++) {
+        if (p >= 0x58 && p < 0x60) continue;
+        if (p >= 0x70 && p != 0x7e) continue;
+        char n[48];
+        const char* what = p < 0x4a ? names[p - 0x40] : p < 0x50 ? "coprocessor" : p < 0x58 ? "ROM manager" : p < 0x70 ? "V9990 P#" : "test";
+        if (p >= 0x60 && p < 0x70) std::snprintf(n, sizeof n, "&FF%02X V9990 P#%d", p, p - 0x60);
+        else std::snprintf(n, sizeof n, "&FF%02X %s", p, what);
+        r.text(n, debugByte(io_read_table[p]));
+    }
+    copro_debug_t d{};
+    copro_debug(&d);
+    r.group("Coprocessor");
+    r.row("status", "&%02X%s%s%s%s%s", d.status, d.status & 1 ? " BUSY" : "", d.status & 2 ? " READY" : "", d.status & 0x40 ? " DATA" : "",
+          d.status & 0x80 ? " QFULL" : "", d.status & 0x0c ? " (error)" : "");
+    r.row("bytes queued / results waiting", "%u / %u", (unsigned)d.queued, (unsigned)d.results);
+    r.row("format (SET_FORMAT)", "%d", d.format);
+    r.flag("executing", d.executing);
+    r.row("work done", "%u commands, %u dots, %u texels, %u spans", (unsigned)copro_work.cmds, (unsigned)copro_work.dots,
+          (unsigned)copro_work.texels, (unsigned)copro_work.spans);
+    r.group("CPC screen model");
+    const cpcvid_stats_t& s = cpcvid_stats;
+    r.row("locked", "line %s, frame %s", s.locked & 1 ? "yes" : "no", s.locked & 2 ? "yes" : "no");
+    r.row("frames / INTs", "%u / %u", (unsigned)s.frames, (unsigned)s.ints);
+    r.row("clock against the card", "%d ppm", (int)s.ppm);
+    r.row("events late / lost", "%u / %u", (unsigned)s.late, (unsigned)s.lost);
+    if (chip) {
+        r.group("V9990 registers (R#)");
+        for (int i = 0; i < 64; i++) {
+            char n[16];
+            std::snprintf(n, sizeof n, "R#%d", i);
+            r.text(n, debugByte(chip->registers[(size_t)i]));
+        }
+        r.row("register select (P#4)", "%d", chip->regSelect);
+        r.row("VRAM write / read address", "&%05X / &%05X", chip->vramWriteAddress(), chip->vramReadAddress());
+        r.ram("V9990 VRAM", chip->vram.data(), chip->vram.size(), 0, chip->vramWriteAddress());
+        r.ram("V9990 palette (64 x R,G,B,-)", chip->palette.data(), chip->palette.size());
+    }
+    r.ram("card memory (PSRAM, 8 MB)", cardMemory.data(), cardMemory.size());
+    r.ram("flash store (1 MB)", cardStore.data(), cardStore.size());
+    for (Image& im : images) r.rom("ROM " + std::to_string(im.number) + ": " + im.name, im.data.data(), im.data.size(), 0xc000);
+}
 
 } // namespace cpcse

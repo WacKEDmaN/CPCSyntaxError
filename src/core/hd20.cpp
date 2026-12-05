@@ -1,5 +1,6 @@
 // CPCSyntaxError — the Dobbertin HD20 hard disc (see hd20.h).
 #include "hd20.h"
+#include "debug_report.h"
 #include <algorithm>
 #include <filesystem>
 
@@ -155,6 +156,30 @@ void Hd20::writePort(int port, int value) {
         case 0xfbe3: case 0xfbe4: reset(); return;
         default: return;
     }
+}
+
+// The debugger's view: the SCSI phase, the command block, the buffer.
+void Hd20::debugReport(DebugReport& r) {
+    r.group("Drive");
+    r.text("image", path.empty() ? "none" : path);
+    r.flag("read only", readOnly);
+    r.row("size", "%u sectors", sectorsOnDisc);
+    if (!error.empty()) r.text("error", error);
+    r.group("Ports");
+    r.text("&FBE0", "data");
+    r.text("&FBE1 in", "status: the bus phase");
+    r.text("&FBE2", "in: the drive is there / out: select (a new command)");
+    r.text("&FBE3, &FBE4 out", "reset");
+    r.group("Controller");
+    r.text("phase", phase == Command ? "command" : phase == DataOut ? "data out" : phase == DataIn ? "data in" : phase == Status ? "status" : "bus free");
+    r.row("opcode", "&%02X", opcode);
+    r.row("LBA", "%u", lba);
+    r.row("sectors", "%d", count);
+    r.row("status byte", "&%02X", statusByte);
+    r.row("sense", "&%02X", sense);
+    r.row("buffer pointer", "%d of %d", (int)at, (int)buffer.size());
+    if (!cdb.empty()) r.ram("command block", cdb.data(), cdb.size());
+    if (!buffer.empty()) r.ram("data buffer", buffer.data(), buffer.size(), 0, (int)at);
 }
 
 } // namespace cpcse

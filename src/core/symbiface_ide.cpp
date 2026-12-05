@@ -1,5 +1,6 @@
 // CPCSyntaxError — the SYMBiFACE II / III IDE interface. See symbiface_ide.h.
 #include "symbiface_ide.h"
+#include "debug_report.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -304,6 +305,43 @@ void SymbifaceIde::writePort(int port, int value) {
         case 0xe: device = (uint8_t)value; return;
         case 0xf: if (!(control & 0x04)) command(value); return;
     }
+}
+
+// The debugger's view: the ATA task file, the transfer, the sector buffer.
+void SymbifaceIde::debugReport(DebugReport& r) {
+    r.group("Interface");
+    r.flag("fitted", enabled);
+    r.text("folder (the disc)", folder.empty() ? "none" : folder);
+    r.flag("X-MASS ports (&FD08-&FD0F)", xmass);
+    r.text("last write-back", lastSync.empty() ? "(none)" : lastSync);
+    r.group("Ports");
+    r.text("&FD08", "data");
+    r.text("&FD09", "in: error / out: features");
+    r.text("&FD0A", "sector count");
+    r.text("&FD0B-&FD0D", "sector, cylinder low, cylinder high (LBA 0-23)");
+    r.text("&FD0E", "device / head (LBA 24-27)");
+    r.text("&FD0F", "in: status / out: command");
+    if (!xmass) {
+        r.text("&FD06", "in: alternate status / out: device control");
+        r.text("&FD07", "in: drive address");
+    }
+    r.group("Task file");
+    r.row("error", "&%02X", error);
+    r.row("features", "&%02X", features);
+    r.row("sector count", "%d", count);
+    r.row("sector", "&%02X", sector);
+    r.row("cylinder", "&%02X%02X", cylHigh, cylLow);
+    r.row("device / head", "&%02X (%s, head %d)", device, device & 0x40 ? "LBA" : "CHS", device & 15);
+    r.row("status", "&%02X%s%s%s%s", status, status & 0x80 ? " BSY" : "", status & 0x40 ? " DRDY" : "", status & 0x08 ? " DRQ" : "",
+          status & 0x01 ? " ERR" : "");
+    r.row("device control", "&%02X", control);
+    r.group("Transfer");
+    r.text("phase", phase == Reading ? "reading" : phase == Writing ? "writing" : "idle");
+    r.row("buffer pointer", "%d of 512", bufferPos);
+    r.row("sectors to come", "%d", remaining);
+    r.row("sector in the buffer (LBA)", "%u", lba);
+    r.row("disc size", "%u sectors", disc ? sectors() : 0u);
+    r.ram("sector buffer", buffer, sizeof buffer, 0, bufferPos);
 }
 
 } // namespace cpcse

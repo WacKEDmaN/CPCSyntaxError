@@ -41,6 +41,7 @@ public:
     int readPort(int port);
     void writePort(int port, int value);
     void reset();
+    void debugReport(struct DebugReport& r);   // the debugger's view (debug_report.h)
 
 private:
     std::shared_ptr<std::fstream> file;

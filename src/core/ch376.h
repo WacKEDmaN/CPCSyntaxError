@@ -71,6 +71,7 @@ public:
     void mouseMove(int dx, int dy);
     void mouseButton(int index, bool pressed);
     void mouseWheel(int notches);
+    void debugReport(struct DebugReport& r);   // the debugger's view (debug_report.h)
 
     // State a check can read (the chip's own registers, not derived values).
     int mode = 0;

@@ -100,6 +100,7 @@ public:
     std::optional<MountedDsk> dsk;
     bool mountDsk(const std::string& realPath);
     void unmountDsk();
+    void debugReport(struct DebugReport& r);   // the debugger's view (debug_report.h)
 
 private:
     std::vector<M4Entry> dirRows;

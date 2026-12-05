@@ -223,7 +223,7 @@ LineNops lineNops(const std::string& lineIn) {
         NopCost c;
         if (lookUp(st, c)) {
             out.min += c.min; out.max += c.max;
-            out.parts.push_back(st + "    " + (c.min == c.max ? std::to_string(c.min) : std::to_string(c.min) + "/" + std::to_string(c.max)));
+            out.parts.push_back(st + "    " + (c.min == c.max ? std::to_string(c.min) : std::to_string(c.max) + "/" + std::to_string(c.min)));
         } else {
             out.unknown = true;
             out.parts.push_back(st + "    ? (operands not known)");
@@ -235,7 +235,8 @@ LineNops lineNops(const std::string& lineIn) {
 std::string nopText(const LineNops& l) {
     if (l.instructions == 0) return "";
     if (l.unknown) return "?";
-    return l.min == l.max ? std::to_string(l.min) : std::to_string(l.min) + "/" + std::to_string(l.max);
+    // the larger first: taken / not taken, a repeat / the last turn (DJNZ 4/3, as the CPC charts give it)
+    return l.min == l.max ? std::to_string(l.min) : std::to_string(l.max) + "/" + std::to_string(l.min);
 }
 
 } // namespace cpcse

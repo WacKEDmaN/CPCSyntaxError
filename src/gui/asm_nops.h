@@ -5,7 +5,7 @@
 // (GX4000::machineCycles: the CPC's time, each instruction rounded to whole microseconds as
 // the Gate Array makes it). A conditional instruction is run with its condition false and
 // true, a repeating one (LDIR, DJNZ ...) for its last turn and for another turn: its cost is
-// then "min/max". The disassembler names each one; the name, with numbers, labels and
+// then shown "max/min" (taken / not taken: DJNZ 4/3). The disassembler names each one; the name, with numbers, labels and
 // expressions made one placeholder, is the key. The table is made on first use.
 //
 // A LINE. Its comment is cut (';'), a label is passed over (a word in the first column that

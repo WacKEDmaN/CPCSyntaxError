@@ -52,6 +52,10 @@ public:
     void setBusyEnd(uint32_t clocks) { busyUntil = nowClocks + clocks; }
     bool isBusy() const { return nowClocks < busyUntil; }
     void setIrq(bool asserted) { irq = asserted; }
+    void debugReport(struct DebugReport& r);   // the debugger's view (debug_report.h)
+    // what was written to the chip, for the debugger (ymfm keeps its registers to itself)
+    std::array<uint8_t, 256> fmShadow[2]{}, pcmShadow{};
+    int fmAddress[2] = { 0, 0 }, pcmAddress = 0;
 
 private:
     std::unique_ptr<Opl4Chip> chip;

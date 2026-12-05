@@ -389,9 +389,58 @@ void GuiShell::memoryHexContent() {
     {
         GX4000* e = host.emu;
         GXMemory* m = e->memory;
-        static const char* views[] = { "CPU view (64K as the Z80 sees it)", "Physical RAM", "ASIC RAM (Plus)" };
+        // THE PHYSICAL MEMORY (user 2026-12-05): every RAM bank, mapped or not, and every ROM.
+        static const char* views[] = { "CPU view (64K as the Z80 sees it)", "Physical RAM (every bank)", "ASIC RAM (Plus)",
+                                       "Lower ROM", "Upper ROM", "Cartridge page" };
         ImGui::SetNextItemWidth(std::min(230.0f, ImGui::GetContentRegionAvail().x));
         if (ImGui::Combo("##view", &memView, views, IM_ARRAYSIZE(views))) { memSelected = -1; memEditing = -1; memTop = 0; memScrollTo = true; }
+        // which ROM: the loaded ones only
+        if (memView == 4 || memView == 5) {
+            const std::vector<Bytes>& list = memView == 4 ? m->upperRoms : m->cartridge;
+            char now[32];
+            std::snprintf(now, sizeof now, memView == 4 ? "ROM %d" : "page %d", memView == 4 ? memRomSlot : memCartPage);
+            after().field(110, "##romslot");
+            if (ImGui::BeginCombo("##romslot", now)) {
+                for (int i = 0; i < (int)list.size(); i++) {
+                    if (list[(size_t)i].empty()) continue;
+                    char name[48];
+                    std::snprintf(name, sizeof name, memView == 4 ? "ROM %d  (&%02X)" : "page %d  (&%02X)", i, i);
+                    if (ImGui::Selectable(name, (memView == 4 ? memRomSlot : memCartPage) == i)) {
+                        (memView == 4 ? memRomSlot : memCartPage) = i;
+                        memSelected = -1; memEditing = -1; memTop = 0; memScrollTo = true;
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        }
+        // the RAM's banks: each 16K, with the &7Fxx value that maps it at &4000 (C4-C7 and their
+        // pages; a 4 MB board's segment in the port's high byte, &7F down to &78) and where the
+        // Z80 sees it now
+        auto bankName = [&](int offset) {
+            char b[96];
+            const int bank16 = offset / 0x4000;
+            std::string where;
+            for (int slot = 0; slot < 8; slot += 2)
+                if (m->readMap[slot] == (uint32_t)(bank16 * 0x4000)) { char w[24]; std::snprintf(w, sizeof w, ", at &%04X now", slot * 0x2000); where += w; }
+            if (offset < 0x10000) {
+                std::snprintf(b, sizeof b, "base 64K, block %d (&%04X with C0)%s", bank16, bank16 * 0x4000, where.c_str());
+            } else {
+                const int page = (offset - 0x10000) / 0x10000, quarter = (offset / 0x4000) & 3;
+                const int seg = m->segmentedExpansion() ? page / 8 : 0, p = m->segmentedExpansion() ? page % 8 : page;
+                std::snprintf(b, sizeof b, "bank &%02X%02X (page %d%s, block %d)%s", 0x7f - seg, 0xc4 | (p & 7) << 3 | quarter, p,
+                              m->segmentedExpansion() ? (", segment " + std::to_string(seg)).c_str() : "", quarter, where.c_str());
+            }
+            return std::string(b);
+        };
+        if (memView == 1) {
+            after().field(330, "##bank");
+            if (ImGui::BeginCombo("##bank", bankName(std::max(0, memTop) & ~0x3fff).c_str(), ImGuiComboFlags_HeightLarge)) {
+                for (int o = 0; o + 0x4000 <= (int)m->ram.size(); o += 0x4000)
+                    if (ImGui::Selectable(bankName(o).c_str(), (memTop & ~0x3fff) == o)) { memTop = o; memSelected = o; memScrollTo = true; }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Every 16K of RAM, mapped or not: the &7Fxx value (C4-C7) that puts it at &4000");
+        }
         after().field(120, "##goto");
         if (ImGui::InputTextWithHint("##goto", "address / label", memGoto, sizeof(memGoto), ImGuiInputTextFlags_EnterReturnsTrue)) {
             int a = debugger.parseAddress(memGoto);
@@ -403,36 +452,64 @@ void GuiShell::memoryHexContent() {
             if (pc != memSelected) { memSelected = pc; memTop = pc & ~15; memScrollTo = true; }
         }
 
-        const int size = memView == 0 ? 0x10000 : memView == 1 ? (int)m->ram.size() : (int)m->asicRam.size();
+        const Bytes* rom = nullptr;      // the ROM shown (views 3-5)
+        if (memView == 3) rom = &m->lowerRom;
+        else if (memView == 4 && memRomSlot >= 0 && memRomSlot < (int)m->upperRoms.size()) rom = &m->upperRoms[(size_t)memRomSlot];
+        else if (memView == 5 && memCartPage >= 0 && memCartPage < (int)m->cartridge.size()) rom = &m->cartridge[(size_t)memCartPage];
+        const int size = memView == 0 ? 0x10000 : memView == 1 ? (int)m->ram.size() : memView == 2 ? (int)m->asicRam.size()
+                                                                                                    : rom ? (int)rom->size() : 0;
+        const bool readOnly = memView >= 3;          // a ROM: read only
         auto readAt = [&](int a) -> int {
             if (a < 0 || a >= size) return 0;
             if (memView == 0) return m->readMapped(a);
             if (memView == 1) return m->ram[(size_t)a];
-            return m->asicRam[(size_t)a];
+            if (memView == 2) return m->asicRam[(size_t)a];
+            return (*rom)[(size_t)a];
         };
         auto writeAt = [&](int a, int v) {
-            if (a < 0 || a >= size) return;
+            if (a < 0 || a >= size || readOnly) return;
             host.timelineEdited();
             if (memView == 0) m->write(a, v);
             else if (memView == 1) m->ram[(size_t)a] = (uint8_t)v;
             else m->asicRam[(size_t)a] = (uint8_t)v;
         };
+        int digits = 4;                              // the address's hex digits
+        while (digits < 8 && (size - 1) >> (digits * 4)) digits++;
 
-        if (memSelected >= 0 && memSelected < size) {
+        if (size == 0) ImGui::TextDisabled("Nothing loaded there.");
+        else if (memSelected >= 0 && memSelected < size) {
             int v = readAt(memSelected), w = v | (readAt(memSelected + 1) << 8);
             auto lbl = memView == 0 ? debugger.labelAt.find(memSelected) : debugger.labelAt.end();
-            ImGui::Text("&%05X = &%02X  %3d  '%c'   word &%04X %s", memSelected, v, v, (v >= 32 && v < 127) ? v : '.', w,
+            ImGui::Text("&%0*X = &%02X  %3d  '%c'   word &%04X %s", digits, memSelected, v, v, (v >= 32 && v < 127) ? v : '.', w,
                         lbl != debugger.labelAt.end() ? lbl->second.c_str() : "");
+            if (memView == 1) { ImGui::SameLine(); ImGui::TextDisabled("  %s, +&%04X", bankName(memSelected & ~0x3fff).c_str(), memSelected & 0x3fff); }
         } else {
-            ImGui::TextDisabled("Click a byte to select it, double-click to edit it.");
+            ImGui::TextDisabled(readOnly ? "Click a byte to select it (a ROM: read only)."
+                                         : "Click a byte to select it; double-click to edit it in hex, or click its character and type text.");
         }
+        // ASCII editing: a character clicked in the text column, then typed (Esc stops)
+        if (memAsciiEditing && !readOnly && memSelected >= 0 && memSelected < size) {
+            ImGuiIO& io = ImGui::GetIO();
+            for (int i = 0; i < io.InputQueueCharacters.Size; i++) {
+                const ImWchar c = io.InputQueueCharacters[i];
+                if (c < 32 || c > 126 || memSelected >= size) continue;
+                writeAt(memSelected, (int)c);
+                memSelected += 1;
+                memTop = memSelected;
+            }
+            io.InputQueueCharacters.resize(0);
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_Enter)) memAsciiEditing = false;
+            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) && memSelected > 0) memSelected -= 1;
+            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) && memSelected + 1 < size) memSelected += 1;
+            if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && memSelected > 0) memSelected -= 1;
+        } else if (readOnly) memAsciiEditing = false;
 
         ImGui::BeginChild("##mem", ImVec2(0, 0), ImGuiChildFlags_Borders);
         const float rowH = ImGui::GetTextLineHeightWithSpacing();
         const float cellW = ImGui::CalcTextSize("00").x;
         // 16 bytes a row when the pane has room, else 8, else 4: the rows fit, not clip.
         auto rowWidth = [&](int n) {
-            return ImGui::CalcTextSize(size > 0x10000 ? "00000" : "0000").x + n * (cellW + 6.0f) + (n == 16 ? 6.0f : 0.0f) +
+            return ImGui::CalcTextSize("0").x * (float)digits + n * (cellW + 6.0f) + (n == 16 ? 6.0f : 0.0f) +
                    12.0f + ImGui::CalcTextSize("0").x * (float)n;
         };
         const float room = ImGui::GetContentRegionAvail().x;
@@ -444,7 +521,7 @@ void GuiShell::memoryHexContent() {
         while (clip.Step()) {
             for (int row = clip.DisplayStart; row < clip.DisplayEnd; row++) {
                 int base = row * perRow;
-                ImGui::TextDisabled(size > 0x10000 ? "%05X" : "%04X", base);
+                ImGui::TextDisabled("%0*X", digits, base);
                 for (int i = 0; i < perRow; i++) {
                     int a = base + i;
                     ImGui::SameLine(0, i == 8 ? 12.0f : 6.0f);
@@ -482,11 +559,23 @@ void GuiShell::memoryHexContent() {
                     }
                     ImGui::PopID();
                 }
-                char text[17];
-                for (int i = 0; i < perRow; i++) { int v = readAt(base + i); text[i] = (v >= 32 && v < 127) ? (char)v : '.'; }
-                text[perRow] = 0;
-                ImGui::SameLine(0, 12.0f);
-                ImGui::TextDisabled("%s", text);
+                // the text column: each character a cell; a click starts typing there
+                const float charW = ImGui::CalcTextSize("0").x;
+                for (int i = 0; i < perRow && base + i < size; i++) {
+                    const int a = base + i, v = readAt(a);
+                    char t[2] = { (v >= 32 && v < 127) ? (char)v : '.', 0 };
+                    ImGui::SameLine(0, i == 0 ? 12.0f : 0.0f);
+                    ImGui::PushID(0x1000000 + a);
+                    const bool here = memSelected == a;
+                    if (!here) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                    if (ImGui::Selectable(t, here, 0, ImVec2(charW, 0))) { memSelected = a; memEditing = -1; memAsciiEditing = !readOnly; }
+                    if (!here) ImGui::PopStyleColor();
+                    if (here && memAsciiEditing) {
+                        const ImVec2 p0 = ImGui::GetItemRectMin(), p1 = ImGui::GetItemRectMax();
+                        ImGui::GetWindowDrawList()->AddLine(ImVec2(p0.x, p1.y), p1, ImGui::GetColorU32(kWarn), 2.0f);
+                    }
+                    ImGui::PopID();
+                }
             }
         }
         ImGui::EndChild();

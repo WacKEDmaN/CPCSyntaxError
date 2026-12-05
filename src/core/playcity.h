@@ -44,6 +44,7 @@ public:
     // an interrupt is a vector, -1 when none is waiting.
     bool takeNmi() { bool n = nmiPending; nmiPending = false; return n; }
     int takeInterruptVector();
+    void debugReport(struct DebugReport& r);   // the debugger's view (debug_report.h)
 
 private:
     struct Channel {

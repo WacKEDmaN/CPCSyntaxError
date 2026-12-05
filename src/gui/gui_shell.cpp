@@ -25,7 +25,8 @@
 // DejaVu Sans Mono (Bitstream Vera licence: third_party/dejavu/LICENSE.txt)
 #include "font_dejavu_mono.inc"
 // The logo, run-length coded (tools/make_logo.py, tools/embed_image.py)
-#include "logo.inc"
+#include "logo_png.h"    // the logo (tools/make_logo_png.py)
+#include "png_decode.h"
 #include "core/emulator.h"
 #include "core/memory.h"
 #include "core/video.h"
@@ -120,6 +121,21 @@ void GuiShell::loadSettings(const std::map<std::string, std::string>& ini) {
     }
     if (auto tn = ini.find("timing_nops"); tn != ini.end()) timingNops = std::atoi(tn->second.c_str()) != 0;
     if (auto gw = ini.find("gfx_window_scale"); gw != ini.end()) gfxWindowScale = std::clamp(std::atoi(gw->second.c_str()), 0, 4);
+    // the Graphics Finder's view (user 2026-12-05: "remember the CRTC screen size on next launch")
+    auto gfxInt = [&](const char* k, int& v, int lo, int hi) { if (auto it = ini.find(k); it != ini.end()) v = std::clamp(std::atoi(it->second.c_str()), lo, hi); };
+    auto gfxBool = [&](const char* k, bool& v) { if (auto it = ini.find(k); it != ini.end()) v = std::atoi(it->second.c_str()) != 0; };
+    gfxInt("gfx_source", gfx.source, 0, 2); gfx.lastSource = gfx.source;
+    gfxInt("gfx_format", gfx.format, 0, 4); gfxInt("gfx_palette", gfx.palette, 0, 2);
+    gfxInt("gfx_address", gfx.address, 0, 0x3fffff); gfxInt("gfx_width", gfx.widthBytes, 1, 96);
+    gfxInt("gfx_height", gfx.height, 1, 256); gfxInt("gfx_zoom", gfx.zoom, 1, 8);
+    gfxBool("gfx_screen_layout", gfx.screenLayout); gfxBool("gfx_cpc_shape", gfx.cpcShape);
+    gfxBool("gfx_grid", gfx.grid); gfxBool("gfx_pixel_grid", gfx.pixelGrid);
+    // the user's keys (gui_shell_tools.cpp): key.<id>=<chord>, keycmd.<palette command>=<chord>
+    keyChords.clear(); commandChords.clear();
+    for (const auto& [k, v] : ini) {
+        if (k.rfind("key.", 0) == 0) keyChords[k.substr(4)] = std::atoi(v.c_str());
+        else if (k.rfind("keycmd.", 0) == 0 && std::atoi(v.c_str()) != 0) commandChords[k.substr(7)] = std::atoi(v.c_str());
+    }
     auto fp = ini.find("fullscreenpicture");
     if (fp != ini.end()) fullscreenPictureOnly = std::atoi(fp->second.c_str()) != 0;
     auto us = ini.find("ui_scale");
@@ -167,6 +183,18 @@ void GuiShell::saveSettings(std::ostream& out) const {
     out << "fullscreenpicture=" << (fullscreenPictureOnly ? 1 : 0) << "\n";
     out << "timing_nops=" << (timingNops ? 1 : 0) << "\n";
     out << "gfx_window_scale=" << gfxWindowScale << "\n";
+    out << "gfx_source=" << gfx.source << "\ngfx_format=" << gfx.format << "\ngfx_palette=" << gfx.palette
+        << "\ngfx_address=" << gfx.address << "\ngfx_width=" << gfx.widthBytes << "\ngfx_height=" << gfx.height
+        << "\ngfx_zoom=" << gfx.zoom << "\ngfx_screen_layout=" << (gfx.screenLayout ? 1 : 0) << "\ngfx_cpc_shape=" << (gfx.cpcShape ? 1 : 0)
+        << "\ngfx_grid=" << (gfx.grid ? 1 : 0) << "\ngfx_pixel_grid=" << (gfx.pixelGrid ? 1 : 0) << "\n";
+    // (the list's actions are not used here, only the defaults)
+    const std::vector<ShortcutKey> keyList = builtinKeys.empty() ? const_cast<GuiShell*>(this)->shortcutKeys() : builtinKeys;
+    for (const auto& [id, chord] : keyChords) {
+        bool isDefault = false;
+        for (const ShortcutKey& k : keyList) if (id == k.id && chord == k.defaultChord) isDefault = true;
+        if (!isDefault) out << "key." << id << "=" << chord << "\n";
+    }
+    for (const auto& [name, chord] : commandChords) if (chord) out << "keycmd." << name << "=" << chord << "\n";
     out << "ui_scale=" << uiScale << "\n";
     out << "os_windows=" << (osWindows ? 1 : 0) << "\n";
     for (size_t n = 0; n < watches.size() && n < 256; n++) out << "watch." << n << "=" << watches[n].type << "," << watches[n].expr << "\n";
@@ -227,38 +255,35 @@ bool GuiShell::beginTool(const char* title, ImGuiWindowFlags flags) {
     return visible;
 }
 
+// The keys (gui_shell_tools.cpp has the list, the user's changes and the editor). A key that
+// types text (a letter, with no Ctrl or Alt) is not taken from a text box; the function keys
+// are, so F5 runs or pauses from the assembler's text too (user 2026-12-05).
 void GuiShell::handleShortcuts() {
     ImGuiIO& io = ImGui::GetIO();
-    // the command palette: from anywhere, a text box too
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P)) { paletteOpen = true; return; }
-    if (io.WantTextInput || !host.booted()) return;
-    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C)) { copyScreenToClipboard(); return; }
-    if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_R, false)) host.reset();
-    if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_P, false)) { if (host.paused) debugger.run(); else debugger.pause(); }
+    if (builtinKeys.empty()) builtinKeys = shortcutKeys();
+    if (!keyCapture.empty()) return;                       // a new key is being set (windowShortcuts)
+    auto typesText = [](int chord) {
+        const int key = chord & ~ImGuiMod_Mask_;
+        if (chord & (ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiMod_Super)) return false;
+        return !(key >= ImGuiKey_F1 && key <= ImGuiKey_F24) && key != ImGuiKey_Escape && key != ImGuiKey_Pause;
+    };
+    auto usable = [&](int chord) { return chord != 0 && (!io.WantTextInput || !typesText(chord)); };
+    for (const ShortcutKey& k : builtinKeys) {
+        const int chord = chordOf(k);
+        if (!usable(chord) || (k.debuggerOnly && !debuggerKeysNow())) continue;
+        if (std::string(k.id) != "palette" && !host.booted()) continue;
+        if (ImGui::IsKeyChordPressed(chord, k.repeat ? ImGuiInputFlags_Repeat : ImGuiInputFlags_None, ImGuiKeyOwner_Any)) { k.run(); return; }
+    }
     // the quick save slots: Ctrl+1..9 loads, Ctrl+Shift+1..9 saves
-    if (io.KeyCtrl && !io.KeyAlt)
+    if (!io.WantTextInput && host.booted() && io.KeyCtrl && !io.KeyAlt)
         for (int s = 1; s <= EmuHost::SLOT_COUNT; s++)
             if (ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_1 + s - 1), false)) { if (io.KeyShift) host.saveSlot(s); else host.loadSlot(s); }
-    // Ctrl+Left: a second back (held: on going back); the machine runs on from there
-    if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, true) && host.timelineEnabled) {
-        host.timelineRewind(1.0);
-        host.status = host.timelineMessage;
+    // a palette command given a key
+    for (const auto& [name, chord] : commandChords) {
+        if (!usable(chord) || !ImGui::IsKeyChordPressed(chord, ImGuiInputFlags_None, ImGuiKeyOwner_Any)) continue;
+        for (const PaletteCommand& c : paletteCommands())
+            if (c.name == name) { host.status = "Command: " + c.name; c.run(); return; }
     }
-    // The debugger's keys belong to the debugger while one of its windows has the focus,
-    // or while the machine is stopped; otherwise they are the CPC's function keys.
-    if (!toolFocused && !host.paused) return;
-    if (ImGui::IsKeyPressed(ImGuiKey_F5, false) && !io.KeyShift) { if (host.paused) debugger.run(); else debugger.pause(); }
-    if (ImGui::IsKeyPressed(ImGuiKey_F7) && io.KeyShift && host.timelineEnabled) {
-        if (!host.paused) debugger.pause();
-        host.timelineStepBack();
-        host.breakReason = host.timelineMessage;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_F5, false) && io.KeyShift && host.timelineEnabled) {
-        if (!host.paused) debugger.pause();
-        host.timelineRunBack();
-        host.breakReason = host.timelineMessage;
-        return;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_F7)) debugger.stepInto();
-    if (ImGui::IsKeyPressed(ImGuiKey_F8)) { if (io.KeyShift) debugger.stepOut(); else debugger.stepOver(); }
 }
 
 void GuiShell::draw(const ShellFrameInfo& info) {
@@ -1049,7 +1074,8 @@ void GuiShell::machineProfileFolderQuestion() {
     if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
     ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(title, nullptr)) return;
-    WrapText wrapText;
+    {
+    WrapText wrapText;                         // (ends with this block, before the popup does)
     const std::string path = host.profileToConfirm;
     ImGui::TextUnformatted(std::filesystem::u8path(path).filename().u8string().c_str());
     textWrappedDisabled("This profile names other folders for the machine's cards. A program on the CPC can write to "
@@ -1074,6 +1100,7 @@ void GuiShell::machineProfileFolderQuestion() {
     if (row.button("Keep my folders")) finish(true, false);
     else if (row.button("Use the profile's folders")) finish(true, true);
     else if (row.button("Cancel")) finish(false, false);
+    }
     ImGui::EndPopup();
 }
 
@@ -1304,14 +1331,17 @@ void GuiShell::menuHelp() {
 // The logo across the top of the Machine window: its natural size times the interface size,
 // never wider than the window. (Without a renderer to upload it to, the name in text.)
 void GuiShell::drawLogo() {
-    if (!logoTexture && uploadTexture) {
-        std::vector<uint32_t> px((size_t)kLogoWidth * kLogoHeight);
-        size_t at = 0;
-        for (size_t i = 0; i + 4 < sizeof kLogoRuns && at < px.size(); i += 5)
-            for (int n = 0; n < kLogoRuns[i] && at < px.size(); n++)
-                px[at++] = (uint32_t)kLogoRuns[i + 1] | (uint32_t)kLogoRuns[i + 2] << 8 |
-                           (uint32_t)kLogoRuns[i + 3] << 16 | (uint32_t)kLogoRuns[i + 4] << 24;
-        logoTexture = uploadTexture(9, px.data(), kLogoWidth, kLogoHeight);
+    // the logo with the SHAKER seal (user 2026-12-05): logo_png.h, from assets/logo.png
+    if (!logoTexture && uploadTexture && !logoFailed) {
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgba;
+        std::string why;
+        if (decodePng(std::vector<uint8_t>(LOGO_PNG, LOGO_PNG + LOGO_PNG_SIZE), w, h, rgba, why) && w == LOGO_WIDTH && h == LOGO_HEIGHT) {
+            std::vector<uint32_t> px((size_t)w * h);
+            for (size_t i = 0; i < px.size(); i++)
+                px[i] = (uint32_t)rgba[i * 4] | (uint32_t)rgba[i * 4 + 1] << 8 | (uint32_t)rgba[i * 4 + 2] << 16 | (uint32_t)rgba[i * 4 + 3] << 24;
+            logoTexture = uploadTexture(9, px.data(), w, h);
+        } else logoFailed = true;
     }
     if (!logoTexture) {
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 2.4f);
@@ -1319,8 +1349,8 @@ void GuiShell::drawLogo() {
         ImGui::PopFont();
         return;
     }
-    const float w = std::min(ImGui::GetContentRegionAvail().x, kLogoWidth * 0.5f * uiScale);
-    ImGui::Image((ImTextureID)(intptr_t)logoTexture, ImVec2(w, w * kLogoHeight / kLogoWidth));
+    const float w = std::min(ImGui::GetContentRegionAvail().x, LOGO_WIDTH * 0.5f * uiScale);
+    ImGui::Image((ImTextureID)(intptr_t)logoTexture, ImVec2(w, w * LOGO_HEIGHT / LOGO_WIDTH));
 }
 
 // ============================================================== quick save slots

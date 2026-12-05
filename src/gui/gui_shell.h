@@ -109,6 +109,9 @@ public:
     bool screenHovered = false;               // the mouse is over the emulated picture (Symbiface mouse)
     // Keys go to the CPC unless a debugger or assembler window has the focus.
     bool keyboardToCpc() const { return !toolFocused; }
+    // A key pressed on the PC (main.cpp, before it goes to the CPC): true when it is one of the
+    // shortcuts that works now (gui_shell_tools.cpp), or a new key being set: not the CPC's.
+    bool shortcutTakesKey(int imguiKeyChord) const;
     // Where the Screen window's picture was drawn last (main-viewport coordinates, the
     // picture and a GFX9000 beside it), and whether in the main window: the recorder's
     // "screen" source reads it back after the frame is drawn.
@@ -172,6 +175,25 @@ private:
     int paletteSelected = 0;
     void windowShortcuts();
     bool showShortcuts = false;
+    // CUSTOM SHORTCUTS (user 2026-12-05: "a customizable shortcut system for most commands, at
+    // least for reset"). The built-in keys below, each with its default, and any command of the
+    // palette: a key each. Saved as key.<id>=<chord> and keycmd.<palette name>=<chord>.
+    struct ShortcutKey {
+        const char* id; const char* label;
+        int defaultChord;                       // ImGuiKeyChord; 0 = none
+        bool debuggerOnly;                      // only while a tool window has the keys or the machine is stopped
+        bool repeat;                            // held: again and again (rewind)
+        std::function<void()> run;
+    };
+    std::vector<ShortcutKey> shortcutKeys();    // the built-in list (made once)
+    std::vector<ShortcutKey> builtinKeys;
+    std::map<std::string, int> keyChords;       // id -> chord, where it is not the default
+    std::map<std::string, int> commandChords;   // palette command name -> chord
+    int chordOf(const ShortcutKey& k) const;
+    std::string keyCapture;                     // "" or what is being given a key: "key.<id>" / "keycmd.<name>"
+    char shortcutFilter[64] = {};
+    void shortcutEditor();                      // the part of the shortcuts window that changes them
+    bool debuggerKeysNow() const { return toolFocused || host.paused; }
     char themeFilter[64] = {};
     std::vector<std::pair<std::string, std::string>> themeFiles;   // { name, path } in themeDir
     void scanThemeFiles();
@@ -201,7 +223,9 @@ private:
     bool disasmFollow = true;
     int disasmLastPc = -1;
     char disasmGoto[64] = {0};
-    int memView = 0;                 // 0 CPU view, 1 physical RAM, 2 ASIC page
+    int memView = 0;                 // 0 CPU view, 1 physical RAM, 2 ASIC page, 3 lower ROM, 4 upper ROM, 5 cartridge page
+    int memRomSlot = 0, memCartPage = 0;   // the upper ROM / cartridge page shown (views 4, 5)
+    bool memAsciiEditing = false;    // typing into the text column at memSelected
     int memTop = 0, memSelected = -1, memEditing = -1;
     bool memFollow = false, memScrollTo = false;
     char memGoto[64] = {0};
@@ -341,7 +365,8 @@ private:
     };
     void drawThroughLook(ImDrawList* dl, const ScreenLook& look, LookState& st, const LookPicture& pic,
                          float ox, float oy, float drawW, float drawH);
-    unsigned logoTexture = 0;        // the logo (tools/make_logo.py, style A), uploaded once
+    unsigned logoTexture = 0;        // the logo (logo_png.h, tools/make_logo_png.py), uploaded once
+    bool logoFailed = false;         // its PNG did not decode: the name in text instead
     void drawLogo();
     long long gfxTextureFields = -1;
     unsigned hdmiTexture = 0;            // the Ultraboost's HDMI picture (texture slot 22)

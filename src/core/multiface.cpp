@@ -1,5 +1,6 @@
 // CPCSyntaxError — the Multiface II. See multiface.h.
 #include "multiface.h"
+#include "debug_report.h"
 #include "memory.h"
 #include "z80.h"
 
@@ -93,6 +94,23 @@ bool Multiface2::ioWrite(int port, int value) {
         default: break;
     }
     return false;
+}
+
+// The debugger's view: the paging state, its ports, its ROM and RAM.
+void Multiface2::debugReport(DebugReport& r) {
+    r.group("Interface");
+    r.flag("fitted", enabled);
+    r.flag("paged in (&0000-&3FFF)", pagedIn);
+    r.flag("visible (not hidden by OUT &FEE8)", visible);
+    r.flag("STOP pressed", stopPressed);
+    r.row("calls of &0065 since STOP", "%d", calls0065);
+    r.row("ROM", "%s", rom.empty() ? "none" : "8K");
+    r.group("Ports");
+    r.text("&FEE8 out", "page the interface in");
+    r.text("&FEEA out", "page it out");
+    r.text("&7Fxx, &BCxx, &BDxx out", "copied to its RAM (the Gate Array's and CRTC's state, read back)");
+    if (!rom.empty()) r.rom("ROM (&0000)", rom.data(), rom.size(), 0x0000);
+    r.ram("RAM (&2000)", ram.data(), ram.size(), 0x2000);
 }
 
 } // namespace cpcse

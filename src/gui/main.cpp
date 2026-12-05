@@ -73,7 +73,20 @@
 
 using namespace cpcse;
 
+// Dear ImGui's SDL backend's own key map (imgui_impl_sdl2.cpp; not in its header).
+ImGuiKey ImGui_ImplSDL2_KeyEventToImGuiKey(SDL_Keycode keycode, SDL_Scancode scancode);
+
 namespace {
+
+// An SDL key press as a Dear ImGui key chord (the key and its Ctrl / Shift / Alt / GUI),
+// to match it against the shortcuts.
+int sdlKeyChord(const SDL_KeyboardEvent& k) {
+    const int key = ImGui_ImplSDL2_KeyEventToImGuiKey(k.keysym.sym, k.keysym.scancode);
+    if (key == ImGuiKey_None) return 0;
+    const Uint16 m = k.keysym.mod;
+    return key | ((m & KMOD_CTRL) ? ImGuiMod_Ctrl : 0) | ((m & KMOD_SHIFT) ? ImGuiMod_Shift : 0) |
+           ((m & KMOD_ALT) ? ImGuiMod_Alt : 0) | ((m & KMOD_GUI) ? ImGuiMod_Super : 0);
+}
 
 // Where the program keeps what it writes (cpcse.ini, the window layout, the IDE's disc):
 // beside the program, or the folder CPCSE_HOME names (the Flatpak sets it, because the
@@ -1335,6 +1348,7 @@ int main(int argc, char** argv) {
                 if (ev.key.keysym.scancode == SDL_SCANCODE_F11) shell.f11();
                 else if (ev.key.keysym.scancode == SDL_SCANCODE_F12) releaseMouse();
                 else if (ev.key.keysym.scancode == SDL_SCANCODE_F10 && host.multifaceEnabled) host.multifaceStop();   // its STOP button
+                else if (shell.shortcutTakesKey(sdlKeyChord(ev.key))) {}   // a shortcut (gui_shell_tools.cpp): not the CPC's
                 else if (shell.keyboardToCpc()) {
                     // The PC layout: a key that types a character waits for that character (the
                     // text event that follows it) and presses the CPC key that types it; any

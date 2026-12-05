@@ -48,6 +48,7 @@ public:
     void rescan();                   // the folder changed from outside
     uint32_t sectors();              // the disc's size in 512-byte sectors
     std::string lastSync;            // what the last write-back changed
+    void debugReport(struct DebugReport& r);   // the debugger's view (debug_report.h)
 
     // the task file, as the drive holds it
     uint8_t error = 1, features = 0, count = 1, sector = 1, cylLow = 0, cylHigh = 0, device = 0, status = 0x50, control = 0;

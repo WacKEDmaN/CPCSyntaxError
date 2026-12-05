@@ -1,5 +1,6 @@
 // CPCSyntaxError — PlayCity: two YMZ294 and a Z80 CTC. See the header.
 #include "playcity.h"
+#include "debug_report.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -130,6 +131,32 @@ int PlayCity::takeInterruptVector() {
     for (int n = 0; n < 4; n += 1)
         if (ch[n].interruptPending) { ch[n].interruptPending = false; return vectorBase | (n << 1); }
     return -1;
+}
+
+// The debugger's view: the Z80 CTC's four channels, its vector, and the two YMZ294 (AY).
+void PlayCity::debugReport(DebugReport& r) {
+    r.group("Card");
+    r.flag("fitted", enabled);
+    r.row("CTC vector base", "&%02X", vectorBase);
+    r.flag("NMI waiting", nmiPending);
+    r.flag("cursor pin (CRTC)", cursorLast);
+    r.group("Ports");
+    r.text("&F880-&F883", "the Z80 CTC's channels 0-3");
+    r.text("&F984 / &F884", "right YMZ294: register select / data");
+    r.text("&F988 / &F888", "left YMZ294: register select / data");
+    r.group("Z80 CTC");
+    for (int i = 0; i < 4; i++) {
+        const Channel& c = ch[(size_t)i];
+        char n[16];
+        std::snprintf(n, sizeof n, "channel %d", i);
+        r.row(n, "control &%02X (%s, %s%s), constant %d, count %d%s%s", c.control, c.control & 0x40 ? "counter" : "timer",
+              c.control & 0x20 ? "/256" : "/16", c.control & 0x80 ? ", interrupt" : "", c.timeConstant, c.counter,
+              c.running ? ", running" : ", stopped", c.interruptPending ? ", INT waiting" : "");
+    }
+    r.group("Right YMZ294");
+    r.registers("R", right.registers.data(), 16);
+    r.group("Left YMZ294");
+    r.registers("R", left.registers.data(), 16);
 }
 
 } // namespace cpcse

@@ -9,6 +9,11 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.21.0: debugging for every expansion.** The Expansion port window's **Devices** tab shows
+> each fitted device's registers, ports, pointers and memories. The Memory window shows every ROM and
+> every RAM bank. You can give any command your own key. `&` is hex in the assembler. The logo has the
+> **SHAKER seal of approval**.
+
 > **New in 0.20.0: a preview of the Ultraboost card.** The Ultraboost is a CPC expansion card on an
 > RP2350B that is not built yet. CPCSyntaxError runs the card's own firmware code, so you can
 > write programs for it now: upper ROMs and a ROM manager, a maths and 3D coprocessor, and its own
@@ -261,7 +266,9 @@ Select the expansions in the **Expansions** menu or in the Settings window.
     its jumps and calls. The export is assembled again: what does not give back the same
     bytes is written as `db`. The 6128's OS and BASIC ROMs come back byte for byte.
   - The **timing** line shows the difference between the NOP count and 19968 NOPs (one frame).
-  - **Memory**: a hex editor and a **memory map**. The map shows one pixel for each byte of a
+  - **Memory**: a hex editor of the Z80's 64K, all the RAM by 16K bank (with the `&7Fxx` value
+    that maps each bank, and where it is mapped now), the ASIC RAM, the lower ROM, any upper ROM
+    and any cartridge page. Edit in hex or type text. And a **memory map**. The map shows one pixel for each byte of a
     64K bank. The colour shows what the Z80 did there: opcode fetch, operand, read or write.
     The **Search** tab finds bytes (`??` is any byte), text (in any case) or a word, in the
     Z80's 64K or in all the RAM.
@@ -276,6 +283,11 @@ Select the expansions in the **Expansions** menu or in the Settings window.
     of the last I/O cycle, and the others). Below them: the boards on the bus with the ports
     they decode and their accesses each second, the ports that two boards both answer, a log
     of the I/O cycles, and a stop on an access to a chosen board. It samples only while open.
+    The **Devices** tab shows each fitted expansion as it is now: its registers, its ports and
+    what they do, its pointers and counters, and its memories in a hex view (RAM, ROM, buffers,
+    VRAM, sector buffers, open files). A RAM byte changed there changes the device. For the M4,
+    GFX9000, Ultraboost, OPL4, PlayCity, RS232C, the speech boards, the SYMBiFACE II and III, the
+    IDE, the Albireo, the HD20, the mice, the Multiface II, the printer port and the PicoGX.
   - **Profiler**: press Record, let the program run, then press Stop. It shows the time of
     each routine (entered by a CALL, an RST or an interrupt), its own and with what it calls,
     the busiest instructions, and a map of the 64K. The disassembly shows the time of each
@@ -335,10 +347,13 @@ Select the expansions in the **Expansions** menu or in the Settings window.
     a **Labels** tab with the names the file defines. Ctrl+/ puts a comment on or off for the
     selected lines; Tab and Shift+Tab move the lines in or out.
   - A column shows the cost of each line in NOPs, also for lines with several instructions
-    (`ld a,1 : out (c),a`). The costs were measured on the emulated CPC.
+    (`ld a,1 : out (c),a`). The costs were measured on the emulated CPC. A condition shows
+    taken / not taken (DJNZ 4/3).
+  - Ctrl + mouse wheel makes the text larger or smaller; Ctrl+0 gives the normal size.
   - Drag a `.asm`, `.c` or `.bas` file onto the window to open it.
-  - The **WinAPE** syntax choice gives RASM's own options: `&` is hex and expressions work as
-    in Maxam. RASM knows `brk`, `list`, `nolist`, `let`, `charset` and the `relocate`
+  - `&` is a hex prefix, as on the CPC (`org &4000`), in the RASM, Maxam and WinAPE syntax
+    choices; `#` and `$` are hex too, and AND is `and`. The **WinAPE** choice also makes
+    expressions work as in Maxam. RASM knows `brk`, `list`, `nolist`, `let`, `charset` and the `relocate`
     directives itself. A `brk` label sets a debugger breakpoint.
 - **C programs** in the same window. Open a `.c` file: F9 builds it with
   [SDCC](https://sdcc.sourceforge.net) and, if you name a copy of
@@ -393,7 +408,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   `.cpctheme` files.
 - **The command palette** (Ctrl+Shift+P): type part of a command's name and press Enter.
 - **Copy the screen** to the clipboard (Ctrl+Shift+C, or the File menu).
-- **Help → Keyboard shortcuts** lists every key of the program.
+- **Help → Keyboard shortcuts** lists every key of the program. You can change the keys there and
+  give a key to any command of the command palette. A key that is a shortcut does not go to the CPC.
 - Use **Window → Interface size** to make the interface larger (90% to 200%).
 - The file picker shows all the drives (C:, D: and more on Windows). You can type a folder
   name into it. The Save dialog works the same way. Files with all types of names open,
@@ -467,7 +483,7 @@ These files are next to the program. **Window → Reset layout** sets the defaul
 | Ctrl+R | Reset |
 | Ctrl+P | Pause or run |
 | F10 | The STOP button of the Multiface II |
-| F5 | Run or pause (in a debugger window, or when paused) |
+| F5 | Run or pause (everywhere; change it in Help → Keyboard shortcuts if a program needs the CPC's f5) |
 | F7, F8, Shift+F8 | Step into, step over, step out |
 | Shift+F7, Shift+F5 | One instruction back, run back to the last breakpoint hit |
 | Ctrl+Left | A second back (the timeline) |

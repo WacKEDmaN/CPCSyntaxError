@@ -44,6 +44,7 @@ public:
     bool ioWrite(int port, int value);
     // An opcode fetch below &0080 (Z80::onLowM1).
     void opcodeFetch(int address);
+    void debugReport(struct DebugReport& r);   // the debugger's view (debug_report.h)
 
 private:
     GXMemory* memory = nullptr;
