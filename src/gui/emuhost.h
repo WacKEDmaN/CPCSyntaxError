@@ -27,6 +27,13 @@
 
 namespace cpcse {
 
+// Where the program keeps what it writes (cpcse.ini, the window layout, the IDE's disc):
+// beside the program, or the folder CPCSE_HOME names (the Flatpak sets it, because the
+// program's own folder is read-only there). Ends with a separator, or is "".
+// SDL_GetBasePath is Contents/Resources inside a macOS .app, and the folder of the
+// executable on Windows, Linux and a macOS build that is not a bundle.
+std::string homeDir();
+
 class GX4000;
 class CPCTapeDrive;
 struct Disk;
@@ -55,8 +62,8 @@ public:
     CpcVideo* video = nullptr;
 
     // configuration the UI edits
-    std::string romDir = "roms";          // absolute once set (setRomDir): an assembly on its thread changes the working folder
-    std::string romDirAsGiven = "roms";   // ...and as the user gave it, for cpcse.ini
+    std::string romDir = "roms";          // absolute once setRomDir runs: an assembly on its thread changes the working folder
+    std::string romDirAsGiven = "roms";   // cpcse.ini. "roms" when this is the shipped folder, so a moved app still finds it
     std::string mediaDir = "media";   // where cartridges (incl. the Plus system cart) live
     std::vector<ModelProfile> models;
     int currentModel = -1;
