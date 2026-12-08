@@ -6,6 +6,7 @@
 #include "v9990_port.h"
 #include "copro.h"
 #include "cpcvid.h"
+#include "splash.h"
 
 static bool reset_was_low;
 volatile bool devices_ignore_reset;    // the bench: /RESET not looked at (devices.h)
@@ -33,6 +34,19 @@ void devices_reset(void) {
     copro_reset();
     v9990_reset();
     cpcvid_reset();
+    devices_set_int(false);
+}
+
+// Every boot, hard or soft (CTRL+SHIFT+ESC never pulls /RESET), runs the card ROM's init, which
+// writes BOOT_MARK: the card's V9990, coprocessor and HDMI output start again, and the start-up
+// screen plays. The ROMs stay as they are (the CPC is walking them now). A bare module's /RESET
+// floats, so the start-up screen is not tied to it.
+void devices_cpc_booted(void) {
+    devices_stats.boots++;
+    copro_reset();
+    v9990_reset();
+    cpcvid_reset();
+    splash_restart();
     devices_set_int(false);
 }
 
@@ -64,6 +78,7 @@ void UB_FAST(devices_event)(const bus_event_t *ev) {
         break;
     default:
         if (port == PORT_TEST && !ev->is_read) bus_set_read(PORT_TEST, ev->data);
+        else if (port == PORT_ID && !ev->is_read && ev->data == BOOT_MARK) devices_cpc_booted();
         break;
     }
 }

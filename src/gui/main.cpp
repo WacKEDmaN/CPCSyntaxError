@@ -670,8 +670,18 @@ int main(int argc, char** argv) {
                     case 'c': click(); break;
                     case 'd': mouse->button(0, true); run(1); mouse->button(0, false); run(2); mouse->button(0, true); run(1); mouse->button(0, false); run(3); break;
                     case 't': typeText(tok.substr(1)); break;   // t<text>: typed (then kEnter)
-                    case 'k': if (kb) { kb->setKey(tok.substr(1), true); run(4); kb->setKey(tok.substr(1), false); run(4); } break;
+                    case 'k': if (kb) {            // k<key>[+<key>...]: tap a key, or held together (kControl+kShift+kEscape)
+                        std::vector<std::string> ks; std::string all = tok.substr(1);
+                        int hold = 4;                  // k<key>,<frames>: held that long
+                        if (size_t c = all.find(','); c != std::string::npos) { hold = std::max(1, std::atoi(all.c_str() + c + 1)); all.resize(c); }
+                        for (size_t s = 0;;) { size_t p = all.find('+', s); ks.push_back(all.substr(s, p == std::string::npos ? std::string::npos : p - s)); if (p == std::string::npos) break; s = p + 1; }
+                        for (auto& x : ks) { kb->setKey(x, true); run(2); }   // (in order: modifiers first)
+                        run(hold);
+                        for (auto& x : ks) kb->setKey(x, false);
+                        run(4);
+                    } break;
                     case 'n': host.multifaceStop(); run(2); break;   // n: the Multiface II's STOP
+                    case 'r': if (host.emu) { host.emu->reset(); run(2); } break;   // r: the machine's reset (as the window's)
                     case 's': host.render(); host.saveScreenshotBmp(tok.substr(1)); std::printf("[mouse] shot %s\n", tok.c_str() + 1); break;
                     case 'g': {                    // g<file.bmp>: the Ultraboost's HDMI picture now, as its window shows it
                         const V9990Picture* pic = host.ultraboostHdmi();

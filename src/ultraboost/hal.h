@@ -49,6 +49,7 @@ void hal_spi_xfer(const uint8_t *w, uint8_t fill, uint8_t *r, uint32_t n);
 // The emulator: done at once (memset / memcpy).
 void hal_dma_fill32(void *dst, uint32_t word, uint32_t words);
 void hal_dma_copy32(void *dst, const void *src, uint32_t words);
+void hal_dma_copy16(void *dst, const void *src, uint32_t halves);   // (2-aligned, counted in 16-bit halves)
 void hal_dma_wait(void);
 bool hal_dma_busy(void);
 

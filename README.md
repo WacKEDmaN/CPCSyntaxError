@@ -9,6 +9,10 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.22.0:** the Ultraboost preview runs the card's new firmware (a start-up screen, fractals)
+> and has new programs: **DARK BASE** (a first-person shooter) and **SPEEDWAY** (`speedway.dsk`). The
+> program finds its `roms` folder from any start folder (a macOS app started from the Finder too).
+
 > **New in 0.21.0: debugging for every expansion.** The Expansion port window's **Devices** tab shows
 > each fitted device's registers, ports, pointers and memories. The Memory window shows every ROM and
 > every RAM bank. You can give any command your own key. `&` is hex in the assembler. The logo has the

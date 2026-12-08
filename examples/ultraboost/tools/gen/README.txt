@@ -5,8 +5,7 @@ BOING (the ball model, 50 vertices, 60 faces):
   (the machine code's copy is in ../../asm/boing.asm: regenerate sphere_v.inc / sphere_f.inc
    from sphere.json and paste if the ball changes)
 
-ULTRA RACER (the meshes, the track, the map):
-  python -I gen_racer.py <this folder>        -> racer.json (models, 400 segments, map points)
-  python -I gen_racer_dat.py <this folder>    -> racer_stream.bin (the models as card commands)
-  python -I gen_racer_inc.py <this folder>    -> ../../asm/racer_data.inc
+DARK BASE (the level, the wall paint lists, the art):
+  python -I ../make_darkbase.py               -> ../../asm/darkbase_data.inc, ../../asm/dbart_stream.bin
+                                                 (and darkbase_art.png here, to look at)
 Then python -I ../../make_disk.py.

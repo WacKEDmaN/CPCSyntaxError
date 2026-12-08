@@ -141,8 +141,6 @@ UB_EXTERN_C_BEGIN
 #define CMD_FP_MIN          0x65
 #define CMD_FP_MAX          0x66
 // v7 demo: not ported (accepted, does nothing)
-#define CMD_DEMO_BALL       0x70
-#define CMD_DEMO_STOP       0x71
 // Card memory
 #define CMD_MEM_WRITE       0x80    // addr(3) count(2) then count data bytes
 #define CMD_MEM_READ        0x81    // addr(3) count(2) -> count bytes (up to 1023)
@@ -170,11 +168,17 @@ UB_EXTERN_C_BEGIN
                                     // y0..y1 (x1 < x0: no box). dx = dy = 0 stops it
 #define CMD_OBJ_POS         0xA4    // n(1) -> x, y (2 each, signed): where object n is now
 // Mandelbrot, computed here (a slice at a time, so the V9990 and DVI keep running)
-#define CMD_MANDEL_RESET    0xA0    // the whole set: centre -0.5, 0, width 3
-#define CMD_MANDEL_ZOOM     0xA1    // px(2) py(2) f(1): new centre at that dot of the last
-                                    // picture; width x 16 / f (f 32 = 2x in, 8 = 2x out)
-#define CMD_MANDEL_DRAW     0xA2    // target(1) iterations(2): 0 = V9990, 1-3 = canvas mode 0-2
-#define CMD_MANDEL_GET      0xA3    // -> centre x, centre y, width (REAL format: exact)
+// Escape-time fractals, drawn row by row as a job (other commands run between rows)
+#define CMD_FRACTAL_RESET   0xA0    // the type's whole picture (centre and width)
+#define CMD_FRACTAL_ZOOM    0xA1    // px(2) py(2) f(1): new centre at that dot of the last
+                                    // picture; f 32 = 2x in, 16 = same, 8 = 2x out (0: no zoom)
+#define CMD_FRACTAL_DRAW    0xA2    // target(1) iterations(2): 0 = V9990, 1-3 = canvas mode 0-2
+#define CMD_FRACTAL_GET     0xA3    // -> centre x, centre y, width (REAL format: exact)
+#define CMD_FRACTAL_SET     0xA6    // type(1: 0 Mandelbrot, 1 Julia, 2 Burning Ship, 3 Tricorn, 4 cubic)
+                                    // kr ki (4 each, 16.16: Julia's constant): its whole picture
+#define CMD_FRACTAL_VIEW    0xA7    // cx cy w (4 each, 16.16): the centre and width
+#define CMD_FRACTAL_PALETTE 0xAA    // which(1: 0 V9990, 1 canvas) n(1) inside(1), then n colours for
+                                    // the escape counts (cycled)
 // The canvas, copied to the CPC screen
 #define CMD_CANVAS_DIRTY    0xA8    // buf(1: b0 buffer, b1 compact) -> runs: offset(2) length(2) ..., then 0 0 0 0 (compact: see copro.c)
                                     // buf + 2: the compact list (copro.c canvas_dirty_compact):
@@ -239,21 +243,6 @@ UB_EXTERN_C_BEGIN
 #define CMD_SPR_GRAB        0xA5    // id x(2) y(2) w h target: shape id (up to 64 x 64) from the
                                     // dots there (target 0: the V9990, the page being drawn when
                                     // double buffered; 1-3: the canvas in mode 0-2); 0 see-through
-// The pseudo-3D road: a track of segments, drawn whole each frame with solid models by it
-#define CMD_TRACK_SET       0xD0    // first(2) n, then n segments: curve hill object objx (1 each:
-                                    // curve and hill signed; object = model + 1, 0 none; objx
-                                    // its place, signed, 16 = the road's edge)
-#define CMD_ROAD_CARS       0xD1    // n, then n cars: seg(2) frac x model speed (x signed, 64 = the
-                                    // edge; speed: 256ths of a segment each dt of ROAD_MOVE)
-#define CMD_ROAD_MOVE       0xD4    // dt seg(2) frac px(2): every car on by speed x dt -> the car
-                                    // the player at seg+frac, px touches (255 none), and the cars
-                                    // passed since (signed: those that passed the player count -1)
-#define CMD_ROAD_DRAW       0xD2    // target seg(2) frac px(2) model steer: the road seen from
-                                    // seg + frac/256, px across (256 = the edge), the player's car
-                                    // model (255 none) turned by steer. The V9990: the hidden page
-                                    // (double buffered); the canvas: only the bytes that change
-#define CMD_ROAD_STYLE      0xD3    // screen (0 V9990, 1 canvas) sky haze grass1 grass2 rumble1
-                                    // rumble2 road1 road2 lane
 #define CMD_H_VEL           0xCD    // n dx(2) dy(2) x0(2) y0(2) x1(2) y1(2): sprite n moves by itself
                                     // at each H_MOVE, bouncing in the box (x1 < x0: no box)
 #define CMD_H_MOVE          0xCE    // every sprite with a speed moved (the sprite table rewritten)
@@ -290,6 +279,8 @@ UB_EXTERN_C_BEGIN
 // for column vectors: p' = M p, the move in m(3), m(7), m(11). A quaternion is x y z w.
 // Angles in degrees. "-> 1" is one number, "-> d" a vector.
 #define CMD_VMATH           0x18    // fn d n(2), then the inputs -> the results
+#define CMD_HELP            0x16    // part(1) width(1) n(1), then n characters of an RSX name (none: the
+                                    // list) -> len(2), then len bytes of its help, wrapped to width (from 512 x part)
 #define CMD_SCREEN          0x15    // screen(1) output(1): the HDMI output shows 0 the V9990, 1 the CPC's
                                     // own screen; output 0 720x576 50 Hz, 1 640x480 60 Hz (cpcvid.h)
 #define VM_VADD     1               // a b -> d: a + b
@@ -368,6 +359,109 @@ UB_EXTERN_C_BEGIN
                                     // triangle, perspective correct. flags b0: Z-tested (16-bit
                                     // Z-buffer as TRI_TEXTURED_Z, Z = 65535 * w / (w + 16))
 
+// The 3D world (copro.c "the 3D world"): faces kept on the card, drawn through a camera, Z-tested.
+// World units are 16-bit, z up; the depth for the Z-buffer and textures is units / 8.
+#define CMD_W_VERTS         0xD5    // first(2) n(1), then n vertices x y z (2 each, signed); up to 8192
+#define CMD_W_FACES         0xD6    // first(2) n(1), then n faces (15 bytes each): a b c d (2 each,
+                                    // d = 65535 a triangle; a = 65535 an empty face) colour slot
+                                    // flags u0 v0 u1 v1 (1 each). Corners anticlockwise seen from the
+                                    // front; a quad's texels: a u0,v0 b u1,v0 c u1,v1 d u0,v1 (they
+                                    // repeat), slot 255: colour. flags b0 lit by the sun, b1 hazed
+                                    // with distance, b2 both sides. Up to 4096
+#define WF_SIZE_BYTES       15u
+#define CMD_W_CAMERA        0xD7    // x y z (2 each, signed) yaw pitch roll (2 each, 65536 = a turn;
+                                    // yaw 0 looks along +x, 16384 along +y) focal (2: dots for 1 at
+                                    // depth 1) near fog0 fog1 (2 each, units) haze (1: the colour far
+                                    // things fade to); the picture's centre is the viewport's
+#define CMD_W_DRAW          0xD8    // first(2) count(2): those faces drawn into the page being drawn
+#define CMD_W_SKY           0xD9    // ns ng sstep gstep (1 each), then ns sky colours (the horizon
+                                    // up), ng ground colours (the horizon down): the whole picture,
+                                    // a band each step/1024 of height (sine), seen from the camera
+#define CMD_W_MODEL         0xDA    // id(1) x y z (2 each, signed) yaw pitch roll (1 each, 256 = a
+                                    // turn) scale(2: units x 256 a model unit) flags(1: W_FACES's b1
+                                    // haze, b2 both sides): a solid model in the world
+#define CMD_W_PATH          0xDB    // path(0-3) first(2) n, then n points (10 bytes each): x y z heading
+                                    // (2 each; heading 65536 a turn) roll(1, 256 a turn: + the right side
+                                    // up) pad(1). A closed loop of up to 1024 points
+#define CMD_W_PMODEL        0xDC    // id path s(2: 65536 a lap) d up (2 each, signed: across along the
+                                    // banked right, up along the banked up) yaw pitch roll (1 each, added
+                                    // to the path's) scale(2) flags (b1 haze, b2 both sides, b3 not below
+                                    // z 0): W_MODEL at that place on the path, turned with it
+#define CMD_W_PCAMERA       0xDD    // path s(2) d up back (2 each, signed: back = behind, along the path)
+                                    // yaw pitch (2 each, yaw added to the path's) rollmul(1: the path's
+                                    // roll x /255) focal near fog0 fog1 (2 each) haze(1)
+#define CMD_W_SPRITE        0xDE    // slot x y z half-size (2 each) key flags (1 each: b0 key texels
+                                    // see-through, b1 haze): a billboard facing the camera, Z-tested
+#define CMD_W_PSPRITE       0xDF    // slot path s(2) d up half-size (2 each) key flags (b3 not below z 0):
+                                    // W_SPRITE at a place on a path
+// Queries and batches. Results come back as the other commands' do (RESULT, &FF42).
+#define CMD_W_RAY           0xF0    // ox oy oz dx dy dz maxd first count (2 each) ns(1), then ns spheres
+                                    // x y z r (2 each) -> kind(1: 0 nothing, 1 a face, 2 a sphere)
+                                    // number(2) t(2: units along it) x y z (2 each): the nearest hit
+                                    // of faces first..first+count-1 and the spheres within maxd
+#define CMD_W_PROJECT       0xF1    // n, then n points x y z (2 each) -> n x screen x y (2 each, signed;
+                                    // -32768 behind the camera) depth (2)
+#define CMD_W_MODELS        0xF2    // n, then n models: id x y z (2 each) yaw pitch roll (1 each) scale(2)
+                                    // flags set (1 each: set 0-7 a W_RECOLOUR set, 255 its own colours)
+#define CMD_W_RECOLOUR      0xF3    // set (0-7) n, then n pairs from to: set = no change but those
+#define CMD_W_PARTS         0xF4    // n, then n particles x y z (2 each) colour size (1 each: units across):
+                                    // squares facing the camera, hazed, Z-tested
+#define CMD_W_LINES         0xF5    // n, then n lines x1 y1 z1 x2 y2 z2 (2 each) colour: clipped, Z-tested
+
+
+// The 3D world, more (copro_world2.inc): textures, floors and skies, the grid map, things that
+// move by themselves, frame lists. All general.
+#define CMD_TEX_MIP         0xB6    // slot key(1 each; key 255: none): the slot's mipmaps made from it now
+#define CMD_TEX_ANIM        0xB7    // slot n fps (1 each): the slot shows slots slot..slot+n-1 in turn
+#define CMD_TEX_SCROLL      0xB9    // slot du dv (du dv 2 each, signed: texels a second x 16): its texels slide
+#define CMD_DRAW_MODE       0xAD    // flags: b0 2D drawing into the page being drawn only (double
+                                    // buffered), b1 2D drawing not clipped to the viewport
+#define CMD_LIST_BEGIN      0xAF    // id (0-15): the commands after it kept in list id, not run
+#define CMD_LIST_END        0xBA    // the list kept
+#define CMD_LIST_RUN        0xBB    // id: the list's commands run
+#define CMD_LIST_POKE       0xBC    // id offset(2) n, then n bytes: the list's bytes changed
+#define CMD_W_SPRITEX       0xE2    // slot x y z hw hh (2 each) u0 v0 u1 v1 key flags (1 each): a
+                                    // billboard from part of a texture, any width and height
+#define CMD_W_PLANE         0xE3    // z(2) slot flags(1 each) scale(2: units x 16 a texel) uo vo(2 each,
+                                    // texels) x0 y0 x1 y1 (2 each; x1 <= x0: no bounds) colour: a level
+                                    // floor or ceiling, textured, Z-tested
+#define CMD_W_SKYLAYER      0xE4    // n slot flags(1 each) turn hor vscale drift(2 each) par key(1 each)
+#define CMD_W_SKYTEX        0xE5    // the sky's layers that are on, behind everything
+#define CMD_W_OPTIONS       0xE6    // flags: b0 the haze worked out every 16 dots, not once a face
+#define CMD_W_TINT          0xE7    // colour amount(1 each): the viewport towards the colour
+#define CMD_W_DECAL         0xED    // x y z (2 each) nx ny nz (1 each, signed) hs(2) slot key: a mark on a wall
+#define CMD_W_GRID          0xEE    // first count (2 each): those faces filed by map cell
+#define CMD_W_DRAWV         0xEF    // maxd(2): the faces of the cells that can be seen, and the decals
+#define CMD_MAP_DEF         0xF6    // w h (1 each, up to 64) cell ox oy (2 each): a grid map
+#define CMD_MAP_WRITE       0xF7    // first(2) n(1), then n cells (codes)
+#define CMD_MAP_KIND        0xF8    // code kind (1 each): b0 solid, b1 opaque
+#define CMD_MAP_MOVE        0xF9    // x y dx dy r (2 each) -> x y (2 each) stopped(1: b0 x, b1 y)
+#define CMD_MAP_SIGHT       0xFA    // x0 y0 x1 y1 (2 each) -> 1 nothing opaque between, 0
+#define CMD_MAP_RAY         0xFB    // x y angle maxd (2 each; angle 65536 a turn) -> distance(2, 65535 none) cx cy code side(1 each)
+#define CMD_MAP_FLOW        0xFC    // x y (2 each): the way to that cell worked out from every cell
+#define CMD_MAP_DIRS        0xFD    // n, then n places x y (2 each) -> n angles (1 each, 256 a turn; 255 none)
+#define CMD_MAP_GET         0xFE    // x y (2 each) -> cx cy code (1 each; code 255 off the map)
+#define CMD_ACT_SET         0xCF    // n slot nfr fps (1 each) x y z vx vy vz hs (2 each) flags key (1 each)
+#define CMD_ACT_VEL         0xD0    // n(1) vx vy vz (2 each)
+#define CMD_ACT_DRAW        0xD1    // every actor moved by the time since the last, and drawn
+#define CMD_ACT_GET         0xD2    // n -> x y z (2 each) stopped(1)
+#define CMD_PS_EMIT         0xD3    // x y z (2 each) n colour speed life grav size (1 each)
+#define CMD_PS_DRAW         0xD4    // the particles moved and drawn
+#define CMD_WG_DEF          0x5D    // g(1) first n (2 each): those vertices a group, as they are now
+#define CMD_WG_GO           0x5E    // g(1) dx dy dz speed (2 each): the group slides to that offset
+#define CMD_WG_GET          0x5F    // g -> moving(1) dx dy dz (2 each)
+// The raytracer (copro_rt.inc): a scene of spheres over a chequered floor, drawn as a job a row
+// at a time while the CPC goes on (RT_STATUS is answered between rows)
+#define CMD_RT_STOP         0x17    // the job stopped
+#define CMD_RT_SPHERE       0x19    // i(1) x y z r (2 each, units x 256) material(1); r 0: none
+#define CMD_RT_MATERIAL     0x1A    // i r g b reflect (1 each, 0-255)
+#define CMD_RT_CAMERA       0x1B    // x y z tx ty tz (2 each, x 256) fov(2: x 1000)
+#define CMD_RT_LIGHT        0x1C    // x y z (2 each, x 256) soft ambient (1 each, x 256 / x 255)
+#define CMD_RT_DEFAULT      0x1D    // the scene of the business-card raytracer
+#define CMD_RT_DRAW         0x1E    // x y w h (2 each; w 0: the viewport) rays step (1 each): the job
+#define CMD_RT_STATUS       0x1F    // -> rows done (2: 65535 finished) us(4): the time so far
+#define CMD_RT_TARGET       0x29    // t: 0 the V9990, 1-3 the CPC canvas in mode 0-2, 4-6 both (canvas mode t-4)
+#define CMD_RT_PALETTE      0x2A    // mode, then 16 inks (firmware colour numbers 0-26; mode 1 uses 4, mode 2 2)
 
 void copro_reset(void);                         // core 1
 bool copro_idle(void);                          // no command queued or running
@@ -404,8 +498,14 @@ typedef struct {
 extern copro_work_t copro_work;
 long long copro_bench(const uint8_t *cmd, uint32_t len, uint32_t n);   // -> 1/4 us
 extern uint32_t copro_op_count[256];   // (the emulator only: each command run)
+extern double copro_op_us[256];        // (the emulator only: the card time charged to each)
 extern bool copro_zbuf_full;   // the bench: ZBUF_CLEAR clears it all every time (not just the part drawn in)
 void copro_bench_canvas(uint8_t rom);
+void copro_w_counts(uint32_t c[3]);
+int copro_tex_log2w(int slot);
+uint32_t copro_rt_bench(int rays, int step, uint32_t *tests);   // the console's "rt": the default scene traced, us
+int copro_fractal_row(void);          // the fractal being drawn: its next row, -1 when done
+uint32_t copro_fractal_iters(void);   // iterations done so far (all fractals)                   // a texture slot's log2 width (255: none)             // the 3D world's counts (faces, triangles, sky samples)
 // the timing model (UB_TIMING_MODEL, the emulator): the DVI pictures core 0 would have finished
 uint32_t copro_tm_display_frame(void);
 bool copro_tm_active(void);

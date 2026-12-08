@@ -61,6 +61,7 @@ public:
     const uint8_t* cpcCopy() const;
     std::string videoStats() const;                 // the CPC screen model's lock and counts
     bool hdmiShowsCpc() const;                      // |SCREEN,1: the HDMI output shows the CPC's screen
+    bool hdmiShowsSplash() const;                   // the start-up screen (splash.c), until the CPC uses the card
     bool v9990Displaying() const;                   // the card's V9990 is displaying, R#8 DISP on
     long long frames = 0;                           // tick()s so far (a new HDMI picture each)
     int readUpperRom(int address) const;            // -1: no card ROM selected

@@ -1,5 +1,6 @@
 // v9990_port.cpp - the shared V9990 core behind the card's bus (see v9990.h)
 #include "v9990_port.h"
+#include "splash.h"
 #include "copro.h"
 
 #include "bus.h"
@@ -79,6 +80,7 @@ void v9990_reset(void) {
 
 void UB_FAST(v9990_write)(uint8_t p, uint8_t data) {
     changes++;                          // (a register, VRAM, the palette, a command: any of them)
+    splash_on = false;                  // (the CPC uses the V9990: the start-up screen is done)
     if (!chip) return;
     hal_v9990_lock();
     chip->writePort(PORT_BASE | p, data, access_time());
@@ -170,10 +172,15 @@ uint32_t v9990_display_frame(void) {
 uint32_t v9990_field(void) { return chip ? chip->fieldsDone : 0; }
 // true when the picture cannot have changed since `since` (v9990_changes): the DVI drawer may
 // stop. Not in an interlaced mode, whose two fields differ.
-bool v9990_picture_still(uint32_t since) { return changes == since && !(chip && (chip->reg(7) & 0x02)); }
+bool v9990_picture_still(uint32_t since) {
+    static bool was_splash = true;      // (the start-up screen moves, and when it ends the V9990's picture is drawn)
+    if (splash_on || was_splash) { was_splash = splash_on; return false; }
+    return changes == since && !(chip && (chip->reg(7) & 0x02));
+}
 
+static uint32_t line[2048];             // (renderLine's colours: both row drawers')
 void v9990_render_row(uint8_t *dst, int width, int row, int rows) {
-    static uint32_t line[2048];
+    if (splash_on) { splash_row(dst, width, row, rows); return; }   // the start-up screen (splash.c)
     if (chip && row == 0) {             // a new picture: the scroll it shows, taken now
         hal_v9990_lock();
         chip->externalScrollLatch = true;
@@ -194,10 +201,46 @@ void v9990_render_row(uint8_t *dst, int width, int row, int rows) {
     for (int x = 0; x < width; x++) {
         const uint32_t c = line[x * dots / width];
         const uint32_t r = c & 0xff, g = c >> 8 & 0xff, b = c >> 16 & 0xff;
-        dst[x] = (uint8_t)((r & 0xc0) >> 6 | (g & 0xe0) >> 3 | (b & 0xe0));   // RGB332 as dvi.c sets it
+        dst[x] = (uint8_t)((r & 0xe0) | (g & 0xe0) >> 3 | (b & 0xc0) >> 6);   // RGB332 as dvi.c sets it: red at the top
     }
 }
 
+bool v9990_narrow(void) {               // (RGB332 shows BD8's and the palettes' dots as well: only
+    if (!chip || splash_on) return false;   //  the modes with more colours than that take 16 bits)
+    const int dots = chip->raster.visibleDots(), bpp = chip->bitsPerDot(), plan = chip->reg(13) >> 6;
+    return dots > 0 && dots <= 320 && (bpp == 16 || (bpp == 8 && plan >= 2));
+}
+void v9990_render_row16(uint16_t *dst, int width, int row, int rows) {
+    uint8_t *const b8 = (uint8_t *)line;        // (1024 of the shared line's bytes)
+    if (splash_on || !chip || !chip->displaying()) {    // the start-up screen, black: from the 8-bit row
+        if (width > 1024) width = 1024;
+        v9990_render_row(b8, width, row, rows);
+        for (int x = 0; x < width; x++) {
+            const unsigned c = b8[x], r = c >> 5, g = c >> 2 & 7, b = c & 3;
+            dst[x] = (uint16_t)((r * 31 / 7) << 11 | (g * 63 / 7) << 5 | b * 31 / 3);
+        }
+        return;
+    }
+    if (row == 0) {                     // a new picture: the scroll it shows, taken now
+        hal_v9990_lock();
+        chip->externalScrollLatch = true;
+        chip->applyQueuedScroll();
+        chip->scrollAYHigh = chip->reg(18);
+        chip->scrollBYHigh = chip->reg(22);
+        hal_v9990_unlock();
+        render_frames++;
+    }
+    const int lines = chip->raster.visibleLines(), dots = chip->raster.visibleDots();
+    if (dots <= 0 || dots > 2048 || lines <= 0) return;
+    const int vline = lines > rows ? row + (lines - rows) / 2 : row * lines / rows;
+    if (chip->renderLine565(vline, dst, width)) return;
+    chip->renderLine(vline, line);      // YJK, the pattern modes, cursors: the whole colour, then RGB565
+    for (int x = 0; x < width; x++) {
+        const uint32_t c = line[x * dots / width];
+        const uint32_t r = c & 0xff, g = c >> 8 & 0xff, b = c >> 16 & 0xff;
+        dst[x] = (uint16_t)((r & 0xf8) << 8 | (g & 0xfc) << 3 | b >> 3);
+    }
+}
 uint8_t *v9990_vram_at(uint32_t phys) { return chip ? &chip->vram[phys & 0x7FFFF] : nullptr; }
 UB_PRAM void v9990_vram_regions(uint8_t **fast, uint8_t **slow) {
 #if UB_V9990_EXTERNAL_VRAM

@@ -60,6 +60,9 @@ target_sources(cpcse-core PRIVATE
   ${CPCSE_ULTRABOOST_FW}/devices.c
   ${CPCSE_ULTRABOOST_FW}/copro.c
   ${CPCSE_ULTRABOOST_FW}/font_ub8.c
+  ${CPCSE_ULTRABOOST_FW}/help_text.c
+  ${CPCSE_ULTRABOOST_FW}/splash.c
+  ${CPCSE_ULTRABOOST_FW}/splash_art.c
   ${CPCSE_ULTRABOOST_FW}/v9990_core.cpp
   ${CPCSE_ULTRABOOST_FW}/v9990_port.cpp
   ${CPCSE_ULTRABOOST_FW}/cpcvid.c)

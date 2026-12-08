@@ -5,6 +5,7 @@
 ;; AMSDOS and the M4 board uses 6. Rename the .rom file to move it.
 ;;
 ;; RSXs:
+;;   |HELP[,"name"]     every command, or one's help (the text is on the card)
 ;;   |UB                 card information
 ;;   |ROMS               list the ROM numbers the card serves (* = built in)
 ;;   |ROMLOAD,n,addr     copy 16K from RAM at addr (&4000-&8000) into card ROM n
@@ -12,7 +13,8 @@
 ;;
 ;; Coprocessor, drawing on the V9990 (GFX9000) screen. Colours are V9990 dot values; |GFX
 ;; sets B1, 256x212, 8 bits a dot as G3 R3 B2 (e.g. &E0 green, &1C red, &03 blue, &FF white):
-;;   |GFX[,0]            V9990 on in B1 (and clear it); |GFX,0 turns its display off
+;;   |GFX[,0]            V9990 on in B1 (and clear it); |GFX,0 turns its display off;
+;;                       |GFX,16: B1 at 16 bits a dot (BD16: G5 R5 B5, 32768 colours; HDMI shows them all)
 ;;   |GBUF,1             double buffer: moving objects and models draw into the hidden page,
 ;;                       everything else into both; |GBUF,0 back to one page
 ;;   |GFLIP              show the page just drawn (double buffered), and wait until it is on
@@ -52,11 +54,13 @@
 ;;   |OVEL,n,dx,dy[,x0,y0,x1,y1]  object n moves by itself: dx,dy each |GOBJS / |COBJS,
 ;;                       bouncing inside x0..x1, y0..y1 (no box: it goes on). 0,0 stops it
 ;;   |OPOS,n,@x%,@y%     where object n is now
-;; Mandelbrot, computed on the card while the CPC goes on:
+;; Escape-time fractals (Mandelbrot to start with), computed on the card while the CPC goes on:
 ;;   |MRESET             the whole set
 ;;   |GMANDEL[,iter]     |CMANDEL[,iter]   draw it on the V9990 / the canvas (64 iterations)
 ;;   |MZOOM,x,y,f        centre on dot x,y of the last picture; f 32 = 2x in, 8 = 2x out
 ;;   |MVIEW,@x!,@y!,@w!  the centre and the width now (real variables)
+;;   |FRACTAL,type[,kr,ki]  the formula: 0 Mandelbrot, 1 Julia (constant kr + ki i, 1/256ths),
+;;                       2 Burning Ship, 3 Tricorn, 4 cubic; then its whole picture
 ;; 3D wireframe models, kept and drawn by the card (one call a frame turns, projects and
 ;; draws a model, and takes its last drawing away first):
 ;;   |MDEF,id,nv,ne,@v%(0),@e%(0)  model id (0-15): nv vertices x,y,z (-128..127) from the
@@ -109,6 +113,7 @@
 ;; Build: tools/rasm.exe ultraboost_rom.asm -amper -ob ../firmware/roms/05_ultraboost.rom
 
 TXT_OUTPUT        equ &BB5A     ; A = character; all registers kept
+KM_WAIT_CHAR      equ &BB06     ; out A = the next character (ESC &FC)
 KL_CURR_SELECTION equ &B912     ; A = ROM number of the current upper ROM
 KM_TEST_KEY       equ &BB1E     ; A = key number -> NZ while it is down
 TXT_GET_WINDOW    equ &BB69     ; out H, D = left, right column; L, E = top, bottom row (physical)
@@ -219,6 +224,8 @@ C_OBJ_HIT   equ &9E
 C_OBJ_VEL   equ &9F
 C_OBJ_POS   equ &A4
 C_M_RESET   equ &A0
+C_FRACTAL_SET equ &A6             ; type kr ki: the fractal |GMANDEL draws
+C_HELP      equ &16             ; part width n name -> len(2), len bytes of help (the card's flash)
 C_M_ZOOM    equ &A1
 C_M_DRAW    equ &A2
 C_M_GET     equ &A3
@@ -241,11 +248,6 @@ C_H_SPR     equ &C6
 C_H_HIT     equ &C7
 C_H_VEL     equ &CD
 C_SPR_GRAB  equ &A5
-C_TRACK_SET equ &D0
-C_ROAD_CARS equ &D1
-C_ROAD_DRAW equ &D2
-C_ROAD_STYLE equ &D3
-C_ROAD_MOVE equ &D4
 C_H_MOVE    equ &CE
 C_CON_SET   equ &C8
 C_CON_CHAR  equ &C9
@@ -331,9 +333,6 @@ C_TRI_PERSP equ &48
         jp rsx_cspr
         jp rsx_ovel
         jp rsx_opos
-        jp rsx_rdraw
-        jp rsx_rcars
-        jp rsx_rmove
         jp rsx_gptri
         jp rsx_cmul
         jp rsx_cdiv
@@ -423,8 +422,6 @@ C_TRI_PERSP equ &48
         jp rsx_smap
         jp rsx_mdef
         jp rsx_mfaces
-        jp rsx_track
-        jp rsx_rstyle
         jp rsx_gint
         jp rsx_gcon
         jp rsx_screen
@@ -449,6 +446,8 @@ C_TRI_PERSP equ &48
         jp rsx_spix
         jp rsx_spiwm
         jp rsx_spirm
+        jp rsx_fractal
+        jp rsx_help
 
 name_table:
         str "ULTRABOOST"        ; str: bit 7 set on the last character
@@ -491,9 +490,6 @@ name_table:
         str "CSPR"
         str "OVEL"
         str "OPOS"
-        str "RDRAW"
-        str "RCARS"
-        str "RMOVE"
         str "GPTRI"
         str "CMUL"
         str "CDIV"
@@ -583,8 +579,6 @@ name_table:
         str "SMAP"
         str "MDEF"
         str "MFACES"
-        str "TRACK"
-        str "RSTYLE"
         str "GINT"
         str "GCON"
         str "SCREEN"
@@ -609,7 +603,119 @@ name_table:
         str "SPIX"
         str "SPIWM"
         str "SPIRM"
+        str "FRACTAL"
+        str "HELP"
         db 0
+
+;; ---------------------------------------------------------------- |HELP[,"name"]
+;; The help is on the card, in its flash (CMD_HELP): with no name every command by topic, with a
+;; name (a bar and any case allowed; on a 464 @n$) that command's: what it does, its parameters,
+;; an example. The card wraps it to the window and sends it 512 bytes a request; it is shown a
+;; window at a time (a key for more, ESC stops: the rest of the part is read and dropped).
+;; The maths RSXs' workspace is used: WS_BS the name, WS_BD its length, WS_BD+1 the part,
+;; WS_BN the width, WS_BN+1 lines shown, WS_BY+1 lines a window, WS_K this part's length.
+rsx_help:
+        ld hl,0
+        ld c,0
+        or a
+        jr z,hp_go
+        cp 1
+        jp nz,err_params
+        ld l,(ix+0)
+        ld h,(ix+1)             ; the string's descriptor
+        ld c,(hl)               ; its length
+        inc hl
+        ld a,(hl)
+        inc hl
+        ld h,(hl)
+        ld l,a                  ; HL = its characters
+hp_go:  ld (iy+WS_BS),l
+        ld (iy+WS_BS+1),h
+        ld (iy+WS_BD),c
+        ld (iy+WS_BD+1),0       ; part 0
+        call TXT_GET_WINDOW
+        ld a,d
+        sub h
+        inc a
+        ld (iy+WS_BN),a         ; the window's width
+        ld a,e
+        sub l
+        ld (iy+WS_BY+1),a       ; its height - 1: a pause after that many lines
+        ld (iy+WS_BN+1),0
+hp_part:
+        ld a,C_HELP
+        call command
+        ld a,(iy+WS_BD+1)
+        call operand            ; the part
+        ld a,(iy+WS_BN)
+        call operand            ; the width
+        ld a,(iy+WS_BD)
+        call operand            ; the name's length
+        ld e,a
+        ld l,(iy+WS_BS)
+        ld h,(iy+WS_BS+1)
+hp_name:
+        ld a,e
+        or a
+        jr z,hp_wait
+        ld a,(hl)
+        call operand
+        inc hl
+        dec e
+        jr hp_name
+hp_wait:
+        call wait_idle
+        ld bc,P_COPRO_RES
+        in e,(c)
+        in d,(c)                ; DE = this part's length
+        ld (iy+WS_K),e
+        ld (iy+WS_K+1),d
+        ld a,d
+        or e
+        ret z                   ; no more
+hp_char:
+        in a,(c)
+        call TXT_OUTPUT
+        cp 10
+        jr nz,hp_next
+        inc (iy+WS_BN+1)
+        ld a,(iy+WS_BN+1)
+        cp (iy+WS_BY+1)
+        jr c,hp_next
+        ld (iy+WS_BN+1),0       ; a window full: wait for a key
+        push bc
+        push de
+        ld hl,msg_more
+        call print_str
+        call KM_WAIT_CHAR
+        push af
+        ld hl,msg_unmore
+        call print_str
+        pop af
+        pop de
+        pop bc
+        cp &FC
+        jr z,hp_esc
+hp_next:
+        dec de
+        ld a,d
+        or e
+        jr nz,hp_char
+        ld a,(iy+WS_K+1)        ; a whole part (512): there may be more
+        cp 2
+        ret nz
+        inc (iy+WS_BD+1)
+        jr hp_part
+hp_esc: dec de                  ; ESC: the rest of this part read and dropped
+hp_drop:
+        ld a,d
+        or e
+        ret z
+        in a,(c)
+        dec de
+        jr hp_drop
+msg_more:   db "-- more (a key; ESC stops) --",0
+msg_unmore: db 13,"                             ",13,0
 
 ;; ---------------------------------------------------------------- init
 ;; KL ROM WALK: DE = first usable byte, HL = last usable byte. WS_SIZE bytes are taken
@@ -617,6 +723,9 @@ name_table:
 init:
         push de
         push hl
+        ld bc,P_CARD_ID         ; the CPC booted (a hard or a soft reset): the card's V9990,
+        ld a,&A5                ; coprocessor and HDMI start again, the start-up screen plays
+        out (c),a
         ld hl,msg_sign
         call print_str
         ld bc,P_ROM_FREE
@@ -896,6 +1005,8 @@ rsx_gfx:
         ld a,(ix+0)
         cp 60
         jr z,gfx_on
+        cp 16                   ; |GFX,16: B1 at 16 bits a dot (BD16: 32768 colours)
+        jr z,gfx_on16
         ld d,&08                ; |GFX,50: PAL
         cp 50
         jr z,gfx_on
@@ -903,8 +1014,13 @@ rsx_gfx:
         jp nz,err_arg
         ld hl,gfx_off_regs      ; |GFX,0: display off
         jp gfx_regs_out
+gfx_on16:
+        ld d,0
+        ld hl,gfx16_regs
+        jr gfx_on_hl
 gfx_on:                         ; D = R#7 (&08 50 Hz, 0 60 Hz)
         ld hl,gfx_on_regs
+gfx_on_hl:
         call v_start
         ld (iy+WS_FONT),0       ; and the text style
         ld (iy+WS_SCALE),1
@@ -1048,6 +1164,7 @@ swt_loop:
 ;; (scroll, priority, the command registers).
 gfx_on_regs:  db 6,&82, 7,&00, 8,&C2, 9,&00, 13,&40, 14,&00, 15,&00, 16,&00, &FF
 gfx_off_regs: db 8,&02, &FF
+gfx16_regs:   db 6,&83, 7,&00, 8,&C2, 9,&00, 13,&00, 14,&00, 15,&00, 16,&00, &FF
 gfx_viewport: dw 0, 0, 256, 212
 
 ;; ---------------------------------------------------------------- the CPC canvas
@@ -2120,6 +2237,43 @@ err_intvar:
         jp print_str
 
 ;; ---------------------------------------------------------------- Mandelbrot
+;; |FRACTAL,type[,kr,ki]: the formula |GMANDEL / |CMANDEL draw (0 Mandelbrot, 1 Julia, 2 Burning
+;; Ship, 3 Tricorn, 4 cubic) and Julia's constant kr + ki i in 1/256ths; then its whole picture
+rsx_fractal:
+        cp 1
+        jr z,fr_1
+        cp 3
+        jp nz,err_params
+        ld l,(ix+2)
+        ld h,(ix+3)                     ; kr
+        ld e,(ix+0)
+        ld d,(ix+1)                     ; ki
+        ld a,(ix+4)                     ; the type
+        jr fr_go
+fr_1:   ld hl,0
+        ld de,0
+        ld a,(ix+0)
+fr_go:  push de
+        push hl
+        push af
+        ld a,C_FRACTAL_SET
+        call command
+        pop af
+        call operand
+        pop hl
+        call fr_fix                     ; kr
+        pop hl                          ; ki
+fr_fix: xor a                           ; as 16.16: 0, low, high, its sign
+        call operand
+        ld a,l
+        call operand
+        ld a,h
+        call operand
+        ld a,h
+        rla
+        sbc a,a
+        jp operand
+
 rsx_mreset:
         ld a,C_M_RESET
         jp command
@@ -2702,139 +2856,7 @@ sg_go:  ld a,C_SPR_GRAB
         ld a,d
         jp operand
 
-;; ---------------------------------------------------------------- the pseudo-3D road
-;; |TRACK,first,n,@t%(0): segments first.. (n 1-255): 4 integers each: curve, hill, object
-;; (model + 1, 0 none), its place across (16 = the road's edge)
-rsx_track:
-        cp 3
-        jp nz,err_params
-        ld a,C_TRACK_SET
-        call command
-        ld a,(ix+4)
-        call operand
-        ld a,(ix+5)
-        call operand            ; first
-        ld a,(ix+2)
-        call operand            ; n
-        ld l,(ix+0)
-        ld h,(ix+1)
-        ld e,(ix+2)
-        ld d,0
-        ex de,hl
-        add hl,hl
-        add hl,hl
-        ex de,hl                ; DE = n * 4
-        jp send_lows
-
-;; |RSTYLE,screen,sky,haze,grass1,grass2,rumble1,rumble2,road1,road2,lane: the colours (screen
-;; 0: V9990 values; 1: the canvas's inks)
-rsx_rstyle:
-        cp 10
-        jp nz,err_params
-        ld a,C_ROAD_STYLE
-        call command
-        push ix
-        pop hl
-        ld de,18
-        add hl,de               ; HL -> screen (typed first)
-        ld b,10
-rs_loop:
-        ld a,(hl)
-        push bc
-        call operand
-        pop bc
-        dec hl
-        dec hl
-        djnz rs_loop
-        ret
-
-;; |RCARS,n,@c%(0): the cars on the road, 5 integers each: segment, frac (0-255), across
-;; (64 = the road's edge), model, speed (256ths of a segment each dt of |RMOVE)
-rsx_rcars:
-        cp 2
-        jp nz,err_params
-        ld a,C_ROAD_CARS
-        call command
-        ld a,(ix+2)
-        call operand
-        ld b,a
-        or a
-        ret z
-        ld l,(ix+0)
-        ld h,(ix+1)
-rc_loop:
-        push bc
-        ld a,(hl)
-        call operand
-        inc hl
-        ld a,(hl)
-        call operand            ; segment (2 bytes)
-        inc hl
-        ld e,4
-rc_low: ld a,(hl)
-        call operand            ; frac, across, model (low bytes)
-        inc hl
-        inc hl
-        dec e
-        jr nz,rc_low
-        pop bc
-        djnz rc_loop
-        ret
-
-;; |RMOVE,dt,seg,frac,px,@hit%,@pass%: every car on by its speed x dt; hit% = the car the
-;; player touches (-1 none), pass% = the cars passed since (those passing the player count -1)
-rsx_rmove:
-        cp 6
-        jp nz,err_params
-        ld l,(ix+2)
-        ld h,(ix+3)
-        call num_target
-        ret nc
-        cp FMT_INT
-        jp nz,err_intvar
-        ld l,(ix+0)
-        ld h,(ix+1)
-        call num_target
-        ret nc
-        cp FMT_INT
-        jp nz,err_intvar
-        call wait_idle
-        call drain
-        ld a,C_FORMAT           ; raw
-        call command
-        xor a
-        call operand
-        ld a,C_ROAD_MOVE
-        call command
-        ld a,(ix+10)
-        call operand            ; dt
-        ld a,(ix+8)
-        call operand
-        ld a,(ix+9)
-        call operand            ; seg
-        ld a,(ix+6)
-        call operand            ; frac
-        ld a,(ix+4)
-        call operand
-        ld a,(ix+5)
-        call operand            ; px
-        call wait_idle
-        ld l,(ix+2)
-        ld h,(ix+3)
-        call rm_byte
-        ld l,(ix+0)
-        ld h,(ix+1)
-;; rm_byte: a result byte, signed, into the integer at HL
-rm_byte:
-        ld bc,P_COPRO_RES
-        in a,(c)
-        ld (hl),a
-        inc hl
-        rla
-        sbc a,a                 ; the sign
-        ld (hl),a
-        ret
-
+;; ---------------------------------------------------------------- keys, a V9990 view, sprites' touch
 ;; |KEYS,@k%,key0[,key1...key15]: k% = a bit for each key (or joystick direction) down now,
 ;; bit n for key n: many keys read in one call
 rsx_keys:
@@ -2894,37 +2916,6 @@ ky_up:  sla e
         ld a,(iy+WS_VAR+1)
         ld (hl),a
         ret
-
-;; |RDRAW,screen,seg,frac,px,model,steer: the road seen from seg + frac/256, px across
-;; (256 = the edge), with the player's car (model; -1 none). Screen 0: the V9990 (the hidden
-;; page when double buffered); 1: the canvas, in the screen mode now
-rsx_rdraw:
-        cp 6
-        jp nz,err_params
-        ld d,0
-        ld a,(ix+10)
-        or (ix+11)
-        jr z,rd_v
-        call screen_target
-        ld d,a
-rd_v:   ld a,C_ROAD_DRAW
-        call command
-        ld a,d
-        call operand
-        ld a,(ix+8)
-        call operand
-        ld a,(ix+9)
-        call operand            ; seg
-        ld a,(ix+6)
-        call operand            ; frac
-        ld a,(ix+4)
-        call operand
-        ld a,(ix+5)
-        call operand            ; px
-        ld a,(ix+2)
-        call operand            ; model
-        ld a,(ix+0)
-        jp operand              ; steer
 
 ;; |GVIEW,x,y,w,h: where V9990 drawing goes (|GFX: 0,0,256,212); lines below 212 are not
 ;; shown, a place to draw out of sight

@@ -214,12 +214,13 @@ public:
     // One visible line of the field as the display shows it now (raster.visibleDots()
     // dots, 0xAABBGGRR; alpha 0 = YS). The card's DVI output draws with it.
     void renderLine(int visibleLine, uint32_t* out) { drawLineColours(visibleLine, out); }
-    // The same line straight to `width` RGB332 dots (the card's DVI: blue 3 bits at the top,
-    // green 3, red 2 at the bottom), scaled as v9990_render_row scales: the bit-map modes at
+    // The same line straight to `width` RGB332 dots (the card's DVI: red 3 bits at the top,
+    // green 3, blue 2 at the bottom), scaled as v9990_render_row scales: the bit-map modes at
     // 2, 4 or 8 bits a dot (not YJK/YUV) with the cursors off. Reads the image row once and
     // looks each dot up in a colour table kept between lines. false: not one it does (the
     // caller uses renderLine).
     bool renderLine332(int visibleLine, uint8_t* dst, int width);
+    bool renderLine565(int visibleLine, uint16_t* dst, int width);   // the same at 16 bits (RGB565): BD16's colours kept
     // The coprocessor's fast dots: a bit-map mode with all 512K of VRAM (so a dot is one place:
     // logical y * width * bpp / 8 + x * bpp / 8, VRAM0 the even bytes, VRAM1 the odd). Its bits
     // a dot and image size; false: go through putDotPlain / getDot.

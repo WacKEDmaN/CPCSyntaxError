@@ -12,7 +12,8 @@
 
 #include "v9990_core.h"     // the card's own V9990 (ub::V9990), NOT the GFX9000
 
-#include "bus.h"            // the firmware's headers (src/ultraboost)
+#include "bus.h"            // the firmware's headers (src/ultraboost: a copy of firmware/src)
+#include "splash.h"
 #include "copro.h"
 #include "devices.h"
 #include "hal.h"
@@ -106,6 +107,7 @@ void hal_dma_fill32(void* dst, uint32_t word, uint32_t words) {   // (the card: 
 }
 void hal_dma_copy32(void* dst, const void* src, uint32_t words) { std::memcpy(dst, src, (size_t)words * 4); }
 void hal_dma_wait(void) {}
+void hal_dma_copy16(void* dst, const void* src, uint32_t halves) { std::memcpy(dst, src, (size_t)halves * 2); }
 bool hal_dma_busy(void) { return false; }
 void hal_spi_xfer(const uint8_t* w, uint8_t fill, uint8_t* r, uint32_t n) {
     static const bool bare = std::getenv("CPCSE_UB_BARE") != nullptr;   // nothing on MISO: it reads high
@@ -260,11 +262,13 @@ void UltraboostCard::tick() {
         if (const char* e = std::getenv("CPCSE_UB_COUNT")) std::sscanf(e, "%d,%d,%d", &from, &to, &step);
     }
     if (from < 0) return;
-    if (frame == from) std::memcpy(at_from, copro_op_count, sizeof at_from);
+    static double us_from[256];                 // (and the card's time charged to each, in ms)
+    if (frame == from) { std::memcpy(at_from, copro_op_count, sizeof at_from); std::memcpy(us_from, copro_op_us, sizeof us_from); }
     if (step > 0 && frame > from && frame <= to && (frame - from) % step == 0) {
         std::printf("[ops] frames %d-%d:", frame - step, frame);
         for (int op = 0; op < 256; op++)
-            if (copro_op_count[op] != at_from[op]) std::printf(" %02X=%u", op, copro_op_count[op] - at_from[op]);
+            if (copro_op_count[op] != at_from[op])
+                std::printf(" %02X=%u (%.0f ms)", op, copro_op_count[op] - at_from[op], (copro_op_us[op] - us_from[op]) / 1000.0);
         std::printf("\n");
         std::memcpy(at_from, copro_op_count, sizeof at_from);
     }
@@ -287,6 +291,7 @@ std::string UltraboostCard::videoStats() const {
     return b;
 }
 bool UltraboostCard::hdmiShowsCpc() const { return enabled && cpcvid_screen != 0; }
+bool UltraboostCard::hdmiShowsSplash() const { return enabled && splash_on; }
 const uint8_t* UltraboostCard::cpcCopy() const { return cardMemory.data() + CPCVID_MEM; }
 
 // As dvi.c sends it: 720x576, 640x480 or 800x600 (|SCREEN's o): the CPC's 720 x 288 lines, each
@@ -311,13 +316,26 @@ void UltraboostCard::hdmiPicture(std::vector<uint32_t>& px, int& w, int& h, bool
     }
     std::vector<uint8_t> row(640);
     const int ox = (w - 640) / 2, oy = (h - 480) / 2;
+    if (v9990_narrow()) {               // a narrow picture: 320 x 240 at 16 bits (RGB565), each dot twice across (dvi.c)
+        std::vector<uint16_t> r16(320);
+        for (int r = 0; r < 240; r++) {
+            v9990_render_row16(r16.data(), 320, r, 240);
+            for (int x = 0; x < 640; x++) {
+                const uint16_t c = r16[(size_t)(x / 2)];
+                const uint32_t red = (uint32_t)((c >> 11) * 255 / 31), green = (uint32_t)((c >> 5 & 63) * 255 / 63), blue = (uint32_t)((c & 31) * 255 / 31);
+                const uint32_t rgb = red << 16 | green << 8 | blue;
+                for (int k = 0; k < 2; k++) px[(size_t)(oy + 2 * r + k) * (size_t)w + (size_t)(ox + x)] = rgb;
+            }
+        }
+        return;
+    }
     for (int r = 0; r < 240; r++) {
         v9990_render_row(row.data(), 640, r, 240);
         for (int x = 0; x < 640; x++) {
-            // the card's DVI dot, as v9990_core.cpp to332 makes it: blue in bits 5-7, green in
-            // bits 2-4, red in bits 0-1 (v9990_core.h: "blue 3 bits at the top")
+            // the card's DVI dot, as the HSTX sends it (dvi.c: lane 2 = TX2 = red takes bits 5-7):
+            // red in bits 5-7, green in bits 2-4, blue in bits 0-1
             const uint8_t c = row[(size_t)x];
-            const uint32_t red = (uint32_t)((c & 3) * 255 / 3), green = (uint32_t)((c >> 2 & 7) * 255 / 7), blue = (uint32_t)((c >> 5) * 255 / 7);
+            const uint32_t red = (uint32_t)((c >> 5) * 255 / 7), green = (uint32_t)((c >> 2 & 7) * 255 / 7), blue = (uint32_t)((c & 3) * 255 / 3);
             const uint32_t rgb = red << 16 | green << 8 | blue;   // 0x00RRGGBB
             for (int k = 0; k < 2; k++) px[(size_t)(oy + 2 * r + k) * (size_t)w + (size_t)(ox + x)] = rgb;
         }
@@ -337,7 +355,7 @@ void UltraboostCard::debugReport(DebugReport& r) {
     r.row("frames", "%lld", frames);
     r.flag("/INT", intLine);
     r.flag("card ROM selected (ROMDIS)", cardRomSelected());
-    r.text("HDMI shows", hdmiShowsCpc() ? "the CPC screen (|SCREEN,1)" : "the V9990");
+    r.text("HDMI shows", hdmiShowsCpc() ? "the CPC screen (|SCREEN,1)" : hdmiShowsSplash() ? "the start-up screen" : "the V9990");
     r.row("bus events", "%u (ROM selects %u, card reads %u, writes %u, resets %u)", (unsigned)devices_stats.events,
           (unsigned)devices_stats.rom_selects, (unsigned)devices_stats.card_reads, (unsigned)devices_stats.card_writes,
           (unsigned)devices_stats.resets);

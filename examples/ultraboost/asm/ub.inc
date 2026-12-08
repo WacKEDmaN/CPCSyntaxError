@@ -51,6 +51,51 @@ C_H_SPR     equ &C6
 C_H_HIT     equ &C7
 C_H_VEL     equ &CD
 C_H_MOVE    equ &CE
+C_TEX_MIP   equ &B6             ; the 3D world, more (README: "The 3D world, more")
+C_TEX_ANIM  equ &B7
+C_TEX_SCROLL equ &B9
+C_DRAW_MODE equ &AD
+C_LIST_BEGIN equ &AF
+C_LIST_END  equ &BA
+C_LIST_RUN  equ &BB
+C_LIST_POKE equ &BC
+C_W_SPRITEX equ &E2
+C_W_PLANE   equ &E3
+C_W_SKYLAYER equ &E4
+C_W_SKYTEX  equ &E5
+C_W_OPTIONS equ &E6
+C_W_TINT    equ &E7
+C_W_DECAL   equ &ED
+C_W_GRID    equ &EE
+C_W_DRAWV   equ &EF
+C_MAP_DEF   equ &F6
+C_MAP_WRITE equ &F7
+C_MAP_KIND  equ &F8
+C_MAP_MOVE  equ &F9
+C_MAP_SIGHT equ &FA
+C_MAP_RAY   equ &FB
+C_MAP_FLOW  equ &FC
+C_MAP_DIRS  equ &FD
+C_MAP_GET   equ &FE
+C_ACT_SET   equ &CF
+C_ACT_VEL   equ &D0
+C_ACT_DRAW  equ &D1
+C_ACT_GET   equ &D2
+C_PS_EMIT   equ &D3
+C_PS_DRAW   equ &D4
+C_WG_DEF    equ &5D
+C_WG_GO     equ &5E
+C_WG_GET    equ &5F
+C_RT_STOP   equ &17             ; the raytracer
+C_RT_SPHERE equ &19
+C_RT_MATERIAL equ &1A
+C_RT_CAMERA equ &1B
+C_RT_LIGHT  equ &1C
+C_RT_DEFAULT equ &1D
+C_RT_DRAW   equ &1E
+C_RT_STATUS equ &1F
+C_RT_TARGET equ &29
+C_RT_PALETTE equ &2A
 P_V9990_IRQ equ &FF66             ; V9990 P#6: b0 VI (a picture's display period over); 1 clears
 
 ;; firmware

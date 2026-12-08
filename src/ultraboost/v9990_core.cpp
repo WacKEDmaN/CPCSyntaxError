@@ -622,9 +622,22 @@ static uint64_t ub_line_parts[4];
 #endif
 static inline UB_RAM uint8_t to332(uint32_t c) {
     const uint32_t r = c & 0xff, g = c >> 8 & 0xff, b = c >> 16 & 0xff;
-    return (uint8_t)((r & 0xc0) >> 6 | (g & 0xe0) >> 3 | (b & 0xe0));
+    return (uint8_t)((r & 0xe0) | (g & 0xe0) >> 3 | (b & 0xc0) >> 6);   // red 3 bits at the top (dvi.c: lane 2 = TX2, red)
 }
 static UB_RAM UB_NOLIB void fill8(uint8_t* d, uint8_t v, int n) { for (int i = 0; i < n; i++) d[i] = v; }   // (not the library's: in flash)
+// the row drawers' work: the image row (2K) and each visible dot's first output dot (both drawers')
+static uint8_t lineRow[2048] __attribute__((aligned(4)));
+static uint16_t lineFrom[1025];
+static int lineMapVis = -1, lineMapWidth = -1;
+static UB_RAM void lineMap(int vis, int width) {
+    if (vis == lineMapVis && width == lineMapWidth) return;
+    lineMapVis = vis; lineMapWidth = width;
+    int x = 0;
+    for (int cd = 0; cd <= vis; cd++) {
+        while (x < width && x * vis / width < cd) x++;
+        lineFrom[cd] = (uint16_t)x;
+    }
+}
 UB_RAM UB_NOLIB bool V9990::renderLine332(int visibleLine, uint8_t* dst, int width) {
     const V9990Mode m = mode();
     const int vis = raster.visibleDots();
@@ -680,7 +693,7 @@ UB_RAM UB_NOLIB bool V9990::renderLine332(int visibleLine, uint8_t* dst, int wid
     const int w = imageWidth();
     const uint64_t t1 = LINE_T();
     // the image row, once: logical bytes base.. are VRAM0 (even) and VRAM1 (odd) at base / 2
-    static uint8_t row[2048];
+    uint8_t* const row = lineRow;
     const int lineBytes = w * bpp / 8;
     const int base = (imageY * lineBytes) & VRAM_MASK;
     const uint8_t* v0 = &vram[(size_t)(base >> 1)];
@@ -713,16 +726,8 @@ UB_RAM UB_NOLIB bool V9990::renderLine332(int visibleLine, uint8_t* dst, int wid
     const uint64_t t2 = LINE_T();
     // v9990_render_row's scaling: output dot x shows visible dot x * vis / width. Each visible
     // dot covers a run of output dots (from[c] up to from[c + 1]): looked up once, written over it
-    static uint16_t from[1025];                    // (a raster over 1024 dots: the exact path)
-    static int mapVis = -1, mapWidth = -1;
-    if (vis != mapVis || width != mapWidth) {
-        mapVis = vis; mapWidth = width;
-        int x = 0;
-        for (int cd = 0; cd <= vis; cd++) {
-            while (x < width && x * vis / width < cd) x++;
-            from[cd] = (uint16_t)x;
-        }
-    }
+    if (vis != lineMapVis || width != lineMapWidth) lineMap(vis, width);   // (a raster over 1024 dots: the exact path)
+    const uint16_t* const from = lineFrom;
     const int off = scrollX - border + shiftDots, wm = w - 1;
     const int f = std::min(first, vis), l = std::max(f, last);
     fill8(dst, backdrop, from[f]);
@@ -733,6 +738,103 @@ UB_RAM UB_NOLIB bool V9990::renderLine332(int visibleLine, uint8_t* dst, int wid
     }
     const uint64_t t3 = LINE_T();
     ub_line_parts[0] += t1 - t0; ub_line_parts[1] += t2 - t1; ub_line_parts[2] += t3 - t2; ub_line_parts[3]++;
+    return true;
+}
+
+// The card's DVI line drawer at 16 bits a dot (RGB565, dvi.c's narrow pictures): as renderLine332,
+// with the V9990's own 15-bit colours kept (a palette's, BD8's, and BD16's 32768, its dots straight
+// through). YJK / YUV, the pattern modes and cursors: false (renderLine, then converted).
+static inline uint16_t to565(uint32_t c) {
+    const uint32_t r = c & 0xff, g = c >> 8 & 0xff, b = c >> 16 & 0xff;
+    return (uint16_t)((r & 0xf8) << 8 | (g & 0xfc) << 3 | b >> 3);
+}
+static UB_NOLIB void fill16(uint16_t* d, uint16_t v, int n) { for (int i = 0; i < n; i++) d[i] = v; }
+UB_NOLIB bool V9990::renderLine565(int visibleLine, uint16_t* dst, int width) {   // (from flash: SRAM is short)
+    const V9990Mode m = mode();
+    const int vis = raster.visibleDots();
+    if (vis <= 0 || vis > 1024 || width <= 0 || width > 1024) return false;
+    if (m == V9990Mode::Standby || systemReset) { fill16(dst, 0, width); return true; }
+    if (!(registers[8] & 0x80)) { fill16(dst, to565(paletteColour(registers[15])), width); return true; }
+    if (m == V9990Mode::P1 || m == V9990Mode::P2) return false;
+    const int bpp = bitsPerDot(), plan = registers[13] >> 6;
+    if (bpp == 8 && plan >= 2) return false;                     // YJK, YUV
+    if (!(registers[8] & 0x40)) return false;                    // cursors may show (SPD 0)
+    static uint16_t lut[256];
+    static uint32_t lutPalette[64];
+    static int lutKey = -1;
+    const int key = bpp | registers[13] << 8;
+    bool same = key == lutKey;
+    uint32_t pw[64];
+    for (int i = 0; i < 64; i++) std::memcpy(&pw[i], palette.data() + 4 * i, 4);
+    for (int i = 0; i < 64 && same; i++) same = pw[i] == lutPalette[i];
+    if (!same && bpp != 16) {
+        lutKey = key;
+        for (int i = 0; i < 64; i++) lutPalette[i] = pw[i];
+        const int r13 = registers[13];
+        for (int v = 0; v < 256; v++) {
+            uint32_t col;
+            if (bpp == 8 && plan == 1) {
+                const int g = v >> 5 & 7, r = v >> 2 & 7, b = v & 3;
+                col = rgb5(r << 2 | r >> 1, g << 2 | g >> 1, b << 3 | b << 1 | (b >> 1 | (b & 1)));
+            } else if (bpp == 8) col = paletteColour(v & 63);
+            else if (bpp == 4) col = paletteColour(((r13 & 0x0c) << 2) | (v & 15));
+            else col = paletteColour(((r13 & 0x0f) << 2) | (v & 3));
+            lut[v] = to565(col);
+        }
+    }
+    const uint16_t backdrop = to565(paletteColour(registers[15]));
+    const bool interlace = registers[7] & 0x02;
+    const int adjH = registers[16] & 15, adjV = registers[16] >> 4;
+    const int shiftH = adjH < 8 ? adjH : adjH - 16, shiftV = adjV < 8 ? adjV : adjV - 16;
+    const int displayY = visibleLine - raster.topBorder + shiftV;
+    const int rowA = visibleLine - scrollALineBase + shiftV;
+    if (displayY < 0 || displayY >= raster.displayLines) { fill16(dst, backdrop, width); return true; }
+    const int shiftDots = 4 * shiftH / raster.clocksPerDot;
+    const int border = raster.borderDots();
+    const int first = std::max(0, border - shiftDots), last = std::min(vis, border - shiftDots + raster.dots());
+    const bool eo = registers[7] & 0x04;
+    const int lineInImage = (interlace && eo) ? rowA * 2 + field : rowA;
+    const int imageY = scrolledY(lineInImage, registers[17] | (scrollAYHigh & 0x1f) << 8, imageHeight());
+    const int scrollX = (registers[19] & 7) | registers[20] << 3;
+    const int w = imageWidth();
+    if (w > 1024) return false;
+    // the image row, once, as colours: logical bytes base.. are VRAM0 (even) and VRAM1 (odd) at base / 2
+    uint16_t* const row = (uint16_t*)lineRow;
+    const int lineBytes = w * bpp / 8;
+    const int base = (imageY * lineBytes) & VRAM_MASK;
+    const uint8_t* v0 = &vram[(size_t)(base >> 1)];
+    const uint8_t* v1 = &vram[(size_t)(0x40000 + (base >> 1))];
+    const int pairs = lineBytes / 2;
+    if (bpp == 16) {                                             // BD16: YS G5 R5 B5, low byte in VRAM0
+        for (int i = 0; i < pairs; i++) {
+            const unsigned v = v0[i] | v1[i] << 8, r = v >> 5 & 31, g = v >> 10 & 31, b = v & 31;
+            row[i] = (uint16_t)(r << 11 | (g << 1 | g >> 4) << 5 | b);
+        }
+    } else if (bpp == 8) {
+        for (int i = 0; i < pairs; i++) { row[2 * i] = lut[v0[i]]; row[2 * i + 1] = lut[v1[i]]; }
+    } else if (bpp == 4) {
+        for (int i = 0; i < pairs; i++) {
+            const uint8_t e = v0[i], o = v1[i];
+            row[4 * i] = lut[e >> 4]; row[4 * i + 1] = lut[e & 15]; row[4 * i + 2] = lut[o >> 4]; row[4 * i + 3] = lut[o & 15];
+        }
+    } else {
+        for (int i = 0; i < pairs; i++) {
+            const uint8_t e = v0[i], o = v1[i];
+            uint16_t* r = row + 8 * i;
+            r[0] = lut[e >> 6]; r[1] = lut[e >> 4 & 3]; r[2] = lut[e >> 2 & 3]; r[3] = lut[e & 3];
+            r[4] = lut[o >> 6]; r[5] = lut[o >> 4 & 3]; r[6] = lut[o >> 2 & 3]; r[7] = lut[o & 3];
+        }
+    }
+    lineMap(vis, width);
+    const uint16_t* const from = lineFrom;
+    const int off = scrollX - border + shiftDots, wm = w - 1;
+    const int f = std::min(first, vis), l = std::max(f, last);
+    fill16(dst, backdrop, from[f]);
+    fill16(dst + from[l], backdrop, width - from[l]);
+    for (int cd = f; cd < l; cd++) {
+        const uint16_t col = row[(cd + off) & wm];
+        for (int x = from[cd]; x < from[cd + 1]; x++) dst[x] = col;
+    }
     return true;
 }
 

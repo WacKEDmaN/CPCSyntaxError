@@ -1,6 +1,6 @@
 # Ultraboost (RP2350B)
 
-> **A PREVIEW in CPCSyntaxError 0.20.0.** The Ultraboost card is not built yet. The emulator runs
+> **A PREVIEW in CPCSyntaxError.** The Ultraboost card is not built yet. The emulator runs
 > the card's own firmware code, so you can write programs for the card now. This is the card's
 > design document (from its own project); the part for the emulator is
 > [Using the card in CPCSyntaxError](#using-the-card-in-cpcsyntaxerror). The demos and the card's
@@ -207,7 +207,7 @@ code carries over. Changes:
 - **Queues:** core 1 collects commands into a 4 KB queue and core 0 runs them. Results come back
   through a 1 KB queue. STATUS shows BUSY until the queue is empty.
 
-## Fonts, text, sprites, 3D models, Mandelbrot (coprocessor 2.5)
+## Fonts, text, sprites, 3D models, fractals (coprocessor 2.5)
 
 - **Fonts:** 8x8, 256 characters, the CPC's matrix layout (a row a byte, bit 7 = left).
   - Font 0 is **UB8**, drawn for this card (`firmware/fonts/ub8.txt`; `make_font.py` turns it
@@ -233,10 +233,19 @@ code carries over. Changes:
   projects it (perspective, or flat), takes its last drawing away (drawn again in the
   background colour) and draws it, on the V9990 or the canvas, in one command. A spinning cube
   is one RSX call a frame. `MODEL_FACES` (&B2) makes a model solid (see "Solid 3D models").
-- **Mandelbrot:** `MANDEL_DRAW` on the V9990 (256x212) or the canvas (mode 0/1/2), as a job a
-  row at a time so the V9990's clock and DVI keep running. Single precision while the dots are
-  wider than 1e-6, then double. `MANDEL_ZOOM` centres on a dot and zooms; `MANDEL_GET` gives the
-  view as exact CPC reals.
+- **Escape-time fractals:** `FRACTAL_SET` (&A6: type, then kr ki as 16.16) picks the Mandelbrot
+  set (0), a Julia set of kr + ki i (1), the Burning Ship (2), the Tricorn (3) or the cubic
+  Mandelbrot (4), and moves to that type's whole picture. `FRACTAL_DRAW` (&A2) draws it on the
+  V9990 (256x212) or the canvas (mode 0/1/2), as a job a row at a time so the V9990's clock and
+  DVI keep running. Single precision while the dots are wider than 1e-6 of the width, then
+  double. `FRACTAL_ZOOM` (&A1) centres on a dot and zooms, `FRACTAL_VIEW` (&A7) sets the centre and
+  width, `FRACTAL_RESET` (&A0) goes back to the type's whole picture, `FRACTAL_GET` (&A3) gives the
+  view as exact CPC reals, `FRACTAL_PALETTE` (&AA) sets the colours (V9990 or canvas) and the
+  inside's. The ROM: `|FRACTAL,type[,kr,ki]` (kr, ki in 256ths), then `|GMANDEL`, `|CMANDEL`,
+  `|MZOOM`, `|MVIEW`, `|MRESET` as before. Inside the Mandelbrot set's main cardioid and its
+  period-2 bulb a dot is known to be inside without iterating (most of the black). On the card
+  (`fbench`): 0.31 us a dot and 0.057 us an iteration (0.081 for the Burning Ship and the cubic);
+  the whole Mandelbrot set at 64 iterations 35 ms, at 256 48 ms.
 - **Variable-length commands:** text, `FONT_WRITE`, `SPR_ROW`, `MODEL_DEF`, `MODEL_FACES`, `P_NAMES`, `P_TEXT` and `MEM_WRITE` say their length in
   their first bytes; the card collects exactly that many.
 
@@ -345,61 +354,532 @@ The bounce is on the AY. The floor's thump falls in pitch as it dies away (BASIC
 tap on another channel. Each sound flushes its channel (status +128) so a new bounce cuts the
 last, and the program never waits for the sound queue.
 
-## The racing game (pseudo-3D, solid meshes)
+## DARK BASE (a first-person shooter on the 3D world)
 
-RACERMC (machine code) is ULTRA RACER: three laps of a 400-segment track
-with curves and hills, against the clock and six rival cars. Trees, rocks and bend signs stand
-by the road. The cars, trees, rocks and signs are solid 3D models (`|MDEF`/`|MFACES`): a car is
-48 vertices and 26 faces.
+`DARKBASE` (machine code, `examples/ultraboost/asm/darkbase.asm`) is a first-person shooter in 3D on the V9990: a
+base on a dead moon, overrun. Find the red key, get through the red door, reach the exit. Cyborg
+grunts throw balls of plasma, horned brutes charge and claw. One blaster, medkits and energy
+cells lying about, doors that slide up as you come to them. An original game: its own map,
+enemies, art and sounds. It replaced RACERMC (ULTRA RACER, the 3D world on a road; its sources
+are in `retired/racermc/`).
 
-- **1:** race on the V9990, double buffered. The CPC screen shows the track map with your car
-  moving on it, and the score, the clock, the lap, the speed and the frame rate.
-- **2:** race on the CPC screen, mode 0, 16 colours, with the score along the top.
-- **3, 4:** the same, with the car driving itself (an attract mode; the tests use it too).
+- Cursor keys or joystick: walk and turn. **Z, X:** step sideways. **SPACE or fire:** shoot.
+- **Q:** back to the title. **M:** the menu.
 
-Up (or fire) to go, down to brake, left and right to steer. Off the road the car slows. A tree,
-rock or sign stops it, and touching a rival slows it and pushes it aside. Passing a car scores
-50 (being passed costs 50), a lap 500 and 25 s more, and the finish 100 for each second left.
-The AY gives the engine's pitch, crashes, bumps and the lap chime. Moves go by the time gone,
-not by frames, so the race runs at the same speed at any frame rate.
+The level is a 32 x 32 grid of 2.5 m cells, walls 3.1 m high: a start room, a hall with pillars,
+a store, a control room with the key, a lower hall, and the exit room behind the red door; 17
+enemies, 6 doors. Shooting wakes every enemy within 8 cells; an enemy that sees you from under 12
+wakes too. The CPC's own screen shows the map, your place on it, and the frames a second.
 
-The card does the drawing and the rivals, with commands any program can use for a road:
+It is built only from the card's general commands:
 
-| RSX | Command | Does |
+- **The walls.** At the start the Z80 sends the grid's corners (`W_VERTS`: two heights at each
+  of the 33 x 33 corners) and a face for every side of a floor cell that has a wall next to it
+  (`W_FACES`: textured, lit by the way it faces, hazed into the dark with distance), and each
+  door as a two-sided face with its own four corners; a door opening is its two bottom corners
+  sent again (`W_VERTS`, 4 vertices). The five wall textures (stone, metal panels, computers, a
+  door, the red door) are painted on the Z80 from short lists of boxes and noise
+  (`tools/make_darkbase.py` makes the lists) and sent with `TEX_DEF` and `MEM_WRITE`.
+- **The art.** `DBART.BIN` (loaded first by `DARKBASE.BAS`, `CALL &4000`) sends the enemies'
+  pictures (a grunt and a brute: two steps, the attack, the corpse), the pickups (texture slots
+  5-15) and the gun's two frames (sprite shapes 0 and 1): 16 colours an image, packed, unpacked
+  on the way to the card. All drawn by `tools/make_darkbase.py` (`tools/gen/darkbase_art.png`
+  shows them).
+- **Each frame:** `W_CAMERA` at the player's eye (bobbing as he walks), `ZBUF_CLEAR`, `W_SKY`
+  (the ceiling and floor graded darker with distance: no faces for them), `W_DRAW` of all the
+  walls, a `W_SPRITE` for every enemy, corpse and pickup (see-through, hazed), `W_PARTS` for
+  plasma, blood and sparks, the gun (`SPR_PUT`), the status line (`GTEXT`), `GFX_FLIP`.
+- **The Z80's part:** moving and sliding along walls (a square of the player's size against the
+  grid), the doors, the enemies (one a frame looks for the player along a line of cells; awake
+  ones walk at him, go round what stops them, and attack), the shot (along the aim the nearest
+  enemy within its half-width, if nearer than the wall a 4-unit march finds), the plasma balls,
+  the particles, the AY's sounds, the map.
+
+Since "The 3D world, more": the floor and ceiling are textured planes (`W_PLANE`: metal plates,
+panels with strip lights), every texture has mipmaps (`TEX_MIP`), the haze is worked out along
+each span (`W_OPTIONS`), the pickups come from one sprite sheet (`W_SPRITEX`: two texture slots freed
+for the floor and ceiling), a hit tints the picture red (`W_TINT`), and the gun and the status line
+go into the hidden page only (`DRAW_MODE`), so the gun can bob as you walk. The enemies are
+the card's actors on a copy of the map: the card moves them (sliding along walls), animates their
+steps and draws them; the Z80 decides (asleep, chasing, attacking, hurt, dead) and sends a way to
+walk only when it changes, the way from the map's flow to the player's cell (`MAP_FLOW` when he
+changes cell or a door opens or shuts, `MAP_DIRS` for all of them in one command). Their places
+come back by `ACT_GET`, asked after the frame's drawing and read when the next starts. A door's
+cell is open on the card's map once it is high enough to pass. About 27-32 frames a second in the emulator at the card's pace. The data (`asm/darkbase_data.inc`,
+`asm/dbart_stream.bin`) come from `python -I tools/make_darkbase.py`.
+
+## The 3D world (coprocessor commands &D5-&DA)
+
+A real 3D scene kept on the card: up to 8192 vertices and 4096 faces in card memory, sent once,
+then drawn each frame through a camera by one command. The CPC sends only the camera, the moving
+models and the text, so a machine code game runs its own logic at full speed while the card
+draws. SPEEDWAY (below) uses it.
+
+| Command | Operands | Does |
 |---|---|---|
-| `\|TRACK,first,n,@t%(0)` | `TRACK_SET` &D0 | n segments (up to 255 a call, 1024 in all): curve, hill, object (model + 1), its place across (16 = the road's edge) |
-| `\|RSTYLE,screen,sky,haze,grass1,grass2,rumble1,rumble2,road1,road2,lane` | `ROAD_STYLE` &D3 | The colours: V9990 values (screen 0) or CPC inks (1) |
-| `\|RCARS,n,@c%(0)` | `ROAD_CARS` &D1 | The cars: segment, frac, across (64 = the edge), model, speed |
-| `\|RMOVE,dt,seg,frac,px,@hit%,@pass%` | `ROAD_MOVE` &D4 | Every car on by speed x dt; the car the player touches (-1 none) and the cars passed since |
-| `\|RDRAW,screen,seg,frac,px,model,steer` | `ROAD_DRAW` &D2 | The whole picture from seg + frac/256, px across (256 = the edge), with the player's car |
-| `\|KEYS,@k%,key0[,...key15]` | (the ROM) | Up to 16 keys or joystick directions read at once: bit n of k% for key n, down now |
+| `W_VERTS` &D5 | first(2) n, then n vertices x y z (2 each, signed) | The world's vertices (16-bit units, z up) |
+| `W_FACES` &D6 | first(2) n, then n faces of 15 bytes: a b c d (2 each; d 65535 a triangle, a 65535 none) colour slot flags u0 v0 u1 v1 | The faces, anticlockwise seen from the front. Slot 255: a plain BD8 colour; else a texture, a at u0,v0, b u1,v0, c u1,v1, d u0,v1 in texels (they repeat). Flags: b0 lit by the sun, b1 hazed with distance, b2 both sides |
+| `W_CAMERA` &D7 | x y z, yaw pitch roll (65536 a turn; yaw 0 looks along +x), focal, near, fog0, fog1 (2 each), haze (1) | The camera, centred in the viewport; things fade into the haze colour from fog0 to fog1 units away (faces wholly past fog1 are left out) |
+| `W_DRAW` &D8 | first(2) count(2) | Those faces drawn: turned into the camera's view, clipped at the near plane, back faces left out, lit, hazed, perspective-correct textures, into the page being drawn, through the Z-buffer |
+| `W_SKY` &D9 | ns ng sstep gstep, then ns sky colours (the horizon up) and ng ground colours (down) | The whole picture graded by the height of each dot's view above or below the horizon, with the camera's pitch and roll: a sky and a ground for the far distance |
+| `W_MODEL` &DA | id x y z (2 each) yaw pitch roll (1 each, 256 a turn) scale(2: units x 256 a model unit) flags | A solid model (`MODEL_DEF` / `MODEL_FACES` / `MODEL_UV`, x forward, y left, z up, its faces anticlockwise from outside) put into the same world, lit and through the same Z-buffer |
+| `W_PATH` &DB | path (0-3) first(2) n, then n points of 10 bytes: x y z heading (2 each) roll (1: + the right side up) pad | A closed path of up to 1024 points: a race track, a rail shooter's ride, a flight, a patrol |
+| `W_PMODEL` &DC | id path s(2: 65536 a lap) d up (2 each) yaw pitch roll (1 each, added to the path's) scale(2) flags (b3: not below z 0) | A model put on a path: s along it, d across along its banked right, up along its banked up, turned and banked with it. The CPC sends three numbers a model; the card interpolates |
+| `W_PCAMERA` &DD | path s(2) d up back (2 each) yaw pitch (2 each) rollmul(1) focal near fog0 fog1 (2 each) haze | The camera on a path (back: behind along it; rollmul x /255 of its banking) |
+| `W_SPRITE` &DE | slot x y z half-size (2 each) key flags | A billboard: a texture facing the camera, Z-tested, its key texels see-through (no Z written there); none drawn nearer than twice its size (the camera inside a puff of smoke) |
+| `W_PSPRITE` &DF | slot path s(2) d up half-size (2 each) key flags | The same at a place on a path |
+| `W_RAY` &F0 | ox oy oz dx dy dz maxd first count (2 each) ns, then ns spheres x y z r | A shot: the nearest hit of those faces and spheres (enemies) within maxd -> kind (0 none, 1 face, 2 sphere), number, distance, point (11 bytes) |
+| `W_PROJECT` &F1 | n, then n points x y z | -> screen x, y and depth for each (-32768 behind): crosshairs, lock-on boxes, labels |
+| `W_MODELS` &F2 | n, then n x (id x y z yaw pitch roll scale flags set) | Many models in one command; set 0-7 draws it in a `W_RECOLOUR` set |
+| `W_RECOLOUR` &F3 | set n, then n pairs from to | A colour set: one model in many liveries or teams |
+| `W_PARTS` &F4 | n, then n x (x y z colour size) | Particles: squares facing the camera, hazed, Z-tested |
+| `W_LINES` &F5 | n, then n x (x1 y1 z1 x2 y2 z2 colour) | 3D lines, clipped at the near plane, Z-tested: lasers, tracers |
 
-How `ROAD_DRAW` draws:
+`emulator-tests/shooter_test.py` checks the rays (a wall, a sphere before it, the floor) and the
+projections exactly, and draws the rest. The emulator charges them with the world's costs below
+(a face, a run, a dot, a texel).
 
-1. **The road:** the classic segment road, 120 segments ahead (80 on the canvas). Each
-   segment's near edge is projected with the road's curve added up so far (x, dx) and its
-   height. Segments are drawn nearest first: the grass band, the rumble strip, the road, and
-   the lane lines on every other band of three. Each is clipped below the last one drawn, so
-   a crest hides the road behind it.
-2. **What stands by the road:** objects and cars are drawn farthest first, each clipped to its
-   own segment's crest. They are solid models drawn flat (`model_put`: no last drawing kept),
-   sized by distance, the cars between segments by their frac.
-3. **The player's car** is drawn last, seen from behind and above, turned a little as it steers.
-4. **On the V9990** it all goes into the hidden page (with `|GBUF`), shown by the next flip.
-   **On the canvas** it is drawn into a scratch copy and only the bytes that differ are written
-   and marked. So `|CSHOW,1` copies just what moved, not the whole road.
+The depth for the Z-buffer and the textures is the units / 8 (so 1 unit = 1/8 m gives the
+Z-buffer its finest steps near the eye and a metre's step at a kilometre). Under them is
+`tri_persp`, the textured triangle `TRI_PERSP` and the models use; its Z-tested spans now take
+the Z values a span at a time in SRAM (as the flat triangles do) and write the dots that pass
+as runs, the same pictures as dot by dot (`scratch/t/ztest.py`, `txtest.py`).
 
-The models (as card commands), the track (4 bytes a segment) and the map are assembled in
-(`asm/racer_data.inc`, made by `examples/ultraboost/tools/gen`). The track is a closed spline resampled into
-400 segments: each segment's curve is its change of heading, so the map closes exactly.
+Timing, measured on the card (the console's `wbench`: a 32 x 32 textured world seen four ways,
+a flat model, the sky; 2026-12-07, 384 MHz): a face looked at 4.9 us (its corners turned, lit,
+clipped, its triangles set up), a run of dots written 2.5 us, a Z-tested dot 0.071 us and 0.088
+more for its texel, a sky sample 0.50 us. The emulator charges exactly these (within 4% of every
+view, the sky within 6%).
 
-On the V9990, RACERMC runs at 58-60 frames a second. On the CPC screen it runs at 15, where
-copying the changed bytes onto the screen sets the pace.
+| wbench (us) | before | after | |
+|---|---|---|---|
+| ZBUF_CLEAR | 226 | 4.4 | 51x |
+| W_MODEL, the whole screen flat | 18,316 | 4,607 | 4.0x |
+| W_MODEL, low view | 11,405 | 2,859 | 4.0x |
+| W_DRAW, low view | 21,076 | 11,575 | 1.8x |
+| W_DRAW, the far view (1024 small faces) | 11,390 | 6,949 | 1.6x |
+| W_DRAW, middle | 33,733 | 21,323 | 1.6x |
+| W_DRAW, the whole screen textured from above | 48,707 | 32,490 | 1.5x |
+| W_SKY | 1,943-3,472 | 1,987-2,616 | 1.3x |
 
-There was a BASIC version too. Even with every key in one `|KEYS` and integer-only sums it
-managed only 9 frames a second on the V9990 and 5 on the CPC screen: Locomotive BASIC spends
-about a millisecond an operator, and the game's own loop is some 80 ms of BASIC. It was taken
-off the disc; `make_disk.py` keeps its `.DAT` support (binary data a BASIC program loads).
+What made the difference, found with the card's own sampling profiler (`wprof`, below):
+
+- **The Z-buffer cleared lazily.** `ZBUF_CLEAR` writes nothing: each row of the Z-buffer keeps the
+  span drawn since the clear (`zv_l`/`zv_r`), the rest is 0xFFFF by definition. A span reads only
+  the part already drawn (the first thing drawn on a row reads nothing) and widens the row's part
+  as it writes, filling any gap with 0xFFFF, so the part stays one run. Anything else that reaches
+  the Z-buffer's memory (`MEM_READ`, a dot drawn on its own, a new Z-buffer or viewport) has the
+  rest filled in first (`zv_flush`). Before, the clear filled what the last frame drew by DMA, and
+  the next commands waited for it.
+- **The Z values stored by DMA.** A span's Z values go back to PSRAM by DMA from one half of the
+  span buffer while the next span is worked out in the other.
+- **The dot loop with nothing in memory but the dots.** `w_span` (back in SRAM) keeps the Z
+  values, the texel run, the key and the counts in registers; a plain colour fills runs with no
+  texel buffer; three divides of five a 16-dot step are gone.
+- **The faces and vertices read in runs.** `W_DRAW` reads 16 faces at a time and a window of 256
+  vertices in one run of words (a PSRAM byte on its own is a transfer of its own, about 180 ns),
+  and turns each vertex into the camera's view once, not once a face. `W_MODEL`'s turned vertices
+  are in SRAM, not PSRAM.
+- **Triangles with no row skipped** before their texture and divides; a row's three divides one;
+  no clipping copy when a face is wholly in front; short runs written a byte at a time.
+- **The sky's band edges found by halving** (4 samples, not up to 16).
+
+The SRAM these took came from the console's cells (6 KB, now in card memory at &640000: a cell is
+touched a character at a time). The world's spans are exact every 16 dots and straight between.
+Emulator-only debugging: `CPCSE_W_DBG=n` prints the camera, the first vertices and faces, the
+textures, the models and each `W_DRAW`; `CPCSE_W_FLAT=1` draws every face plain.
+
+## The 3D world, more (textures, floors, skies, the grid, things that move)
+
+Added to the 3D world so a game needs less of its own code and less of the Z80's time. All
+general commands (`firmware/src/copro_world2.inc`); equates in `examples/ultraboost/asm/ub.inc` (`C_...`).
+`emulator-tests/world2_test.py` checks the grid's answers against the same sums in Python and
+draws a scene with all of it.
+
+**Textures**
+
+| Command | Operands | Does |
+|---|---|---|
+| `TEX_MIP` &B6 | slot key | The slot's mipmaps made on the card from its texture now: halved each time down to 4 across, each 2 x 2's colours averaged (key texels left out; see-through where most are; key 255: none). A face, a plane's row or a billboard then takes the copy whose texels are about a dot apart on the screen: no shimmer far away. Make them again after the texture changes (`TEX_DEF` forgets them) |
+| `TEX_ANIM` &B7 | slot n fps | The slot shows slots slot..slot+n-1 in turn, fps a second (water, screens, fire), wherever it is used |
+| `TEX_SCROLL` &B9 | slot du dv (2 each, signed) | The slot's texels slide, du dv texels a second x 16 (conveyors, flowing water, clouds) |
+
+**Drawing**
+
+| Command | Operands | Does |
+|---|---|---|
+| `W_PLANE` &E3 | z(2) slot flags scale(2: units x 16 a texel) uo vo(2 each) x0 y0 x1 y1(2 each; x1 <= x0: no bounds) colour | A level floor or ceiling at height z, textured (or colour: slot 255), lit (b0), hazed (b1), through the Z-buffer. Each screen row meets the plane along a line, so a row is one span: cheaper than faces. Bounds cut it to a rectangle (rooms with floors of their own) |
+| `W_SKYLAYER` &E4 | n slot flags turn hor vscale drift(2 each) par key | Sky layer n (0-7): the slot's texture wrapped round the eye (`turn` texels a full turn), the row at the horizon `hor`, `vscale` texels from the horizon to 45 degrees up; drifting (`drift` texels a second x 16), sliding `par` texels for each 256 units the camera moves to its right (parallax). Flags b0 on, b1 key texels see-through, b2 the top and bottom rows carried on past the texture |
+| `W_SKYTEX` &E5 | - | The layers that are on, 0 first (mountains behind hills behind clouds), over the viewport, no Z: before the world |
+| `W_SPRITEX` &E2 | slot x y z hw hh(2 each) u0 v0 u1 v1 key flags | A billboard from part of a texture (a sprite sheet: many frames in one slot), any width and height; u1 < u0 mirrors it |
+| `W_OPTIONS` &E6 | flags | b0: the haze worked out along each span (a table picked every 16 dots by the depth) instead of once a face: long walls and floors darken smoothly |
+| `W_TINT` &E7 | colour amount | The viewport of the page being drawn towards the colour by amount/255 (a hit's red flash, fades) |
+| `W_DECAL` &ED | x y z(2 each) nx ny nz(1 each, signed) hs(2) slot key | A square of the slot's texture stuck on a wall (normal n), a unit off it, key see-through: bullet holes, scorch marks. 32 kept (the oldest replaced) as the world's faces 4064-4095 on vertices 8064-8191 (`W_DRAWV` draws them; or `W_DRAW 4064,32`) |
+| `DRAW_MODE` &AD | flags | b0: 2D drawing (text, boxes, sprites) into the page being drawn only, when double buffered (else into both, so a moving HUD smears); b1: 2D drawing not clipped to the 3D viewport (a status bar beside the 3D view) |
+
+`W_FACES` flags gained b3 (the colour byte is the face's light level, 255 full: a dark corridor,
+a lit room) and b4 (the colour byte is a see-through texel value: grilles, fences).
+
+**The grid map** (up to 64 x 64 cells, kept in the card's SRAM)
+
+| Command | Operands | Does |
+|---|---|---|
+| `MAP_DEF` &F6 | w h(1 each) cell ox oy(2 each) | A grid of w x h cells of `cell` units, cell 0,0's corner at ox oy (any units: DARK BASE's would be its 1/8-units). All cells 0; code 0 open, every other code solid and opaque |
+| `MAP_WRITE` &F7 | first(2) n, then n codes | Cells first.. (row by row) |
+| `MAP_KIND` &F8 | code kind | b0 solid (stops moving), b1 opaque (stops sight and rays): an open door, glass, a pit |
+| `MAP_MOVE` &F9 | x y dx dy r(2 each) | -> x y (2 each) stopped(1: b0 x, b1 y): a square of half-size r moved, each axis on its own, sliding along walls, in steps of under half a cell |
+| `MAP_SIGHT` &FA | x0 y0 x1 y1 | -> 1 when no opaque cell is between (an exact walk of the cells) |
+| `MAP_RAY` &FB | x y angle(65536 a turn) maxd | -> distance(2, 65535 none) cx cy code side(1 each): the first opaque cell (hitscan, a wall's place for a decal) |
+| `MAP_FLOW` &FC | x y | The steps from every open cell to that one, worked out on the card (a breadth-first search) |
+| `MAP_DIRS` &FD | n, then n places x y | -> n angles (256 a turn; 255 none): for each, the way towards the next cell on the way (corners not cut). A whole level's enemies steered by one command |
+| `MAP_GET` &FE | x y | -> cx cy code |
+
+**Things that move by themselves**
+
+| Command | Operands | Does |
+|---|---|---|
+| `ACT_SET` &CF | n slot nfr fps(1 each) x y z vx vy vz hs(2 each) flags key | Actor n (0-63): a billboard (frames slot..slot+nfr-1, fps a second), feet at x y z, moving at vx vy vz units a second; flags b0 on, b1 key see-through, b2 hazed, b3 slides on the grid map, b4 animated only while it moves |
+| `ACT_VEL` &D0 | n vx vy vz | Its velocity |
+| `ACT_DRAW` &D1 | - | Every actor moved by the time since the last `ACT_DRAW` (0.1 s at most), animated and drawn |
+| `ACT_GET` &D2 | n | -> x y z (2 each) stopped(1) |
+| `PS_EMIT` &D3 | x y z(2 each) n colour speed life grav size(1 each) | n particles thrown every way (more upwards) at about speed x 2 units a second, living life/50 s, falling grav x 4 units a second each second, bouncing off the floor |
+| `PS_DRAW` &D4 | - | The particles (96) moved and drawn |
+| `WG_DEF` &5D | g first n | Vertices first..first+n-1 (up to 680) a group (0-15), as they are now |
+| `WG_GO` &5E | g dx dy dz speed | The group slides to that offset from where it was defined at `speed` units a second (doors, lifts, platforms), moved at each `W_DRAW`/`W_DRAWV` |
+| `WG_GET` &5F | g | -> moving(1) dx dy dz (2 each) |
+
+**Drawing less, sending less**
+
+| Command | Operands | Does |
+|---|---|---|
+| `W_GRID` &EE | first count | Those faces filed by the map cell in front of each (its middle, a quarter cell along its normal) |
+| `W_DRAWV` &EF | maxd | The cells seen from the eye (rays every 4 dots across the view, through the map, stopped by opaque cells or at maxd) and their neighbours: only their faces drawn, then the decals. A big level costs what the part in view costs |
+| `LIST_BEGIN` &AF | id | The commands after it kept in list id (0-15, 8K each), not run |
+| `LIST_END` &BA | - | The list kept |
+| `LIST_RUN` &BB | id | Its commands run, as if sent again: a frame's fixed part sent once |
+| `LIST_POKE` &BC | id offset(2) n, then n bytes | Bytes of the list changed (the camera's place, a sprite's frame) |
+
+**Queries and the frame.** A command's answer comes when the card gets to it, after everything
+queued before it: a game that asks at the start of a frame waits for the last frame's drawing.
+Send the questions (`MAP_MOVE`, `MAP_DIRS`, `ACT_GET`...) after the frame's drawing and read the
+answers at the start of the next: the Z80 and the card stay busy at the same time, the answers a
+frame old.
+
+**The SRAM.** The maths engine's interpreter (`vmath_run`, 26K) now runs from flash, which made room
+for the grid map (4K), its flow (4K), the haze tables (2K), the actors and particles (6K) and the
+mipmap cache (64 x 64 textures' copies; a bigger slot's are read from card memory). The heap keeps
+7K. Card memory: mipmaps &560000 (8K a slot), vertex groups &5B0000, the face index &5D0000, lists
+&5E0000.
+
+## 32768 colours on HDMI (BD16)
+
+`|GFX,16` puts the V9990 in B1 at two bytes a dot (BD16: G5 R5 B5, 256 x 212): a real V9990's
+32768-colour mode. Before, the card's HDMI output turned every V9990 dot into RGB332 (256
+colours); now a picture of 320 dots or fewer in BD16 (or YJK / YUV) is drawn at 16 bits a dot
+(RGB565): the frame buffer's 153,600 bytes then hold 320 x 240 x 2 instead of 640 x 240 x 1, the
+HSTX encoder takes RGB565 two dots a word, and each dot is sent twice across as the scan-out
+copies a row (`dvi.c`; the V9990's side: `renderLine565`, `v9990_render_row16`). The switch
+happens at the start of a picture, as the CPC screen's does. BD8 and the palette modes stay at 8
+bits (RGB332 shows BD8 exactly) and cost what they did. On the card: the scan-out interrupt
+0.42 us a line (1.2 % of core 0); a whole picture drawn about 24 us a line. Colours in BD16 are
+16-bit numbers (`|GCLS,&7FFF` white, `&7C00` green, `&03E0` red, `&001F` blue); the coprocessor's
+dots and lines draw in it, the 3D world stays BD8.
+
+## The raytracer (RAYTRACE: drawn as it is traced, timed)
+
+`RAYTRACE` (BASIC) has the card trace Paul Heckbert's "business card raytracer", as FTB made it
+readable and coloured it (`raytracer.h` of WacKEDmaN's STM32-LCD-demo-mandelbrot-raytrace): four
+spheres (two mirrors, a green and a cyan one) over a red and white chequered floor under a purple
+sky, one light with soft shadows, Lambert and specular light, reflections three deep, 1, 4 or 8
+rays a dot (jittered: antialiased), or a 4 x 4 preview. The card runs it as a job, a band of rows
+at a time (`firmware/src/copro_rt.inc`): the picture grows on the V9990 while the CPC shows the
+rows done and the time, which the card measures with its own clock. Each dot is dithered (4 x 4,
+ordered) into the V9990's 256 colours, or (`RAYTRACE` does this: `|GFX,16`) written as one of
+BD16's 32768 with a light dither at the 5-bit level: smooth shading, and the antialiasing and
+soft shadows of 4 and 8 rays a dot show (at 256 colours the dither hid them). It can draw on the CPC's own screen instead (mode 0, its 16
+inks set for the scene) or on both at once: `RAYTRACE` asks which. The CPC's picture is a canvas
+(a card ROM, `|CANVAS`); `|CSHOW` would wait for the job, so the program copies it to the screen
+itself as it goes (select the ROM, `LDIR` &C000 to &C000: reading a ROM the card serves goes on
+while the card traces).
+
+| Command | Operands | Does |
+|---|---|---|
+| `RT_SPHERE` &19 | i x y z r(2 each, units x 256) material | Sphere i (0-15); r 0: none |
+| `RT_MATERIAL` &1A | i r g b reflect (0-255 each) | Material i (0-7) |
+| `RT_CAMERA` &1B | x y z tx ty tz (x 256) fov(x 1000) | Where it looks from and at |
+| `RT_LIGHT` &1C | x y z (x 256) soft ambient | The light (soft: the shadows' spread x 256; ambient x 255) |
+| `RT_DEFAULT` &1D | - | The business card scene (as at a reset) |
+| `RT_DRAW` &1E | x y w h(2 each; w 0: the viewport) rays step | The job started (step 1-8: blocks, a preview) |
+| `RT_STATUS` &1F | - | -> rows done (2; 65535 finished), the time in us (4). Answered between bands while the job runs (BUSY stays on: wait for DATA, not for BUSY) |
+| `RT_STOP` &17 | - | The job stopped |
+| `RT_TARGET` &29 | t | Where it draws: 0 the V9990, 1-3 the CPC canvas in mode 0-2 (its own dots: 160, 320 or 640 across, wide or narrow), 4-6 both (traced once at the V9990's size; each canvas dot the colour nearest it) |
+| `RT_PALETTE` &2A | mode, then 16 inks | The canvas's inks for that mode (the firmware's colour numbers 0-26; mode 1 uses 4, mode 2 two): each canvas dot is the nearest of them after a 4 x 4 ordered dither. Mode 0's start as 16 picked for the scene (purples, reds, greys, greens, cyans) |
+
+On the card (384 MHz, the console's `rt`): **0.24 s** at one ray a dot (256 x 212, 556,000 sphere
+tests), **1.82 s** at eight (antialiased). The STM32 the scene came from took 30 s for 320 x 240 at
+128 MHz. The emulator charges the card's time (0.405 us a sphere test, 0.238 a dot written).
+
+## SPEEDWAY 500 (the 3D world in a game)
+
+`SPEEDWAY` (machine code, `examples/ultraboost/asm/speedway.asm`) is an open-wheel race of eight cars round
+the Indianapolis Motor Speedway's oval, in 3D on the V9990. The track is the real one: its
+centreline from OpenStreetMap ((c) OpenStreetMap contributors, ODbL; `examples/ultraboost/tools/indy_oval.json`,
+4055 m a lap against the official 4023), resampled by `examples/ultraboost/tools/make_speedway.py` to 256 points
+from the start/finish line (2 x 1 km straights, two short chutes, four turns of about 256 m
+radius banked 9.2 degrees). Everything else is made by the Z80 at the start:
+
+A full race since 2026-12-08: **1-5** at the title choose 5, 10, 50, 100 or 200 laps, and the
+longer the race the faster the rivals (their top speed up by 0, 8, 16, 22 or 28). A catch-up
+works both ways: a rival over 1/16 of a lap behind the player gets up to 40 more top speed, one
+that far ahead up to 28 less, and the player up to 30 more while that far behind the leader
+(nothing taken away for leading: a good drive still wins). The CPC's screen shows the order, the
+race's time (H:MM:SS.T: the clock is 24 bits now, 200 laps take over two hours), the best lap and
+the last ten laps (the newest in red), all drawn straight into the screen a line a frame. At the
+end: YOU WIN! (flashing) or the place, the race's time and the best lap, the order turning to the
+result as the others finish (finished cars keep their places), until SPACE.
+
+### Its own disc: three tracks, pit stops, the logo (2026-12-08)
+
+SPEEDWAY has left `ultraboost.dsk` for its own disc, **`examples/ultraboost/speedway.dsk`** (`RUN"SPEEDWAY"`),
+built by `examples/ultraboost/make_disk.py` beside the test disc:
+
+| File | What |
+|------|------|
+| `SPEEDWAY.BAS` | the menu (`examples/ultraboost/disk_speedway/`): sends the logo, then 1, 2 or 3 picks the track; the game's M comes back to it |
+| `SWART.BIN` | the title's logo (`examples/ultraboost/asm/swart.asm` sends `swart_stream.bin`, made by `examples/ultraboost/tools/make_swlogo.py`) |
+| `SWINDY.BIN` | Indianapolis, IndyCars (`swindy.asm`: `TRACK equ 0`, then `include "speedway.asm"`) |
+| `SWDAYT.BIN` | Daytona, NASCAR stock cars (`swdayt.asm`: TRACK 1) |
+| `SWBATH.BIN` | Bathurst, V8 Supercars (`swbath.asm`: TRACK 2) |
+
+- **The logo**: "SPEEDWAY" over "500" (the game's name, on every track) in its own lettering
+  (`make_swlogo.py`: each letter a few thick strokes on a 4 x 6 grid with cut corners, leaned like
+  a racing number), filled with a gradient (yellow to red; the number white to blue), a black
+  outline, a thin white rim and a drop shadow. 256 x 96, sent as sprite shapes 20-27 (64 x 48
+  each) and drawn over the attract mode with `SPR_PUT`. `SWART.BIN` also sends Bathurst's two
+  trees (a gum and a pine: texture slots 12 and 13).
+- **The banking** on both ovals is eased in and out over 150-250 m (three passes of a 17-point
+  average). It changed over three points before, which made hills and valleys at each turn's entry
+  and exit (worst at Daytona, where the tri-oval's radius flickers about the limits).
+- **Daytona** (`examples/ultraboost/tools/daytona_oval.json`: OpenStreetMap, 4006 m, turned so its tri-oval faces
+  west like Indianapolis): the turns banked 31 degrees (9.6 m up across the road), the tri-oval
+  18, the stands along the front stretch, a tower by the line. Stock cars (a loft: bumper, hood,
+  windscreen, roof, rear window, boot and a spoiler: 36 vertices, 25 faces), 195 mph at the most,
+  about 190 through the turns on the line.
+- **Bathurst** (`examples/ultraboost/tools/bathurst.json`: Mount Panorama from the OpenStreetMap circuit relation,
+  6175 m; its heights from SRTM 30 m through OpenTopoData: 177 m from Murray's Corner to the top
+  of the mountain, 19 % at the steepest after smoothing). A road course: turns both ways and
+  up and down, so its build adds a height for each point (`trk_z`: the mesh, the card's path and
+  the scenery stand on it), a slope (`trk_pitch`: the cars and the camera tilt with it), its
+  tightness as 2048 / the radius (down to 24 m: the ovals' scale stopped at 128) and, for the
+  rivals, a speed for each point (`trk_vt`: their grip of 15.5 m/s/s, then braking at 11 for what
+  comes, so they brake for the Chase and Murray's). Its lap is longer, so the units differ: 290
+  km/h at the most, the HUD in km/h. V8 Supercars: a four-door sedan, lower than a stock car, a
+  wing on the boot. 5, 10, 50, 100 or 161 laps (161: the 1000 km).
+  Its 256 points are not evenly spaced: 4.5 m apart in the hairpins up to 37 m on the straights
+  (the closer the tighter the bend, and closer along the pit straight for its boxes). Evenly, 24 m
+  apart, a hairpin had three or four points and looked like a stop sign. A car moves on by its
+  speed x the lap units a metre at its point (`trk_step`: 32 the average), and its length and the
+  passing distances are scaled the same way (`gaps_at`), so speeds stay true. A lap on autopilot:
+  2:14.6 from a standing start.
+  Turns both ways: the push outwards when a car is too fast goes to the left in a right-hand
+  turn (`trk_sgn`; at first it pushed every car right, into the wall, on the right-handers),
+  the road's left edge is grass a metre over (`GRASS_D`), the rivals' line stays within 6 m of the
+  middle and the passing move can't take it past the left kerb either (on the kerb, not the
+  grass), and the turns have red and white kerbs (`trk_kerb`: b0 the left edge, b1 the right):
+  on the inside through each turn (tightness 12 and up: the apex) and on the outside from the apex
+  to 35 m past the turn's end (the exit). They are the mesh's own strips, a metre wide all round:
+  Bathurst's cross-section has two more vertices (a metre in from each edge: 12 a point) and two
+  more faces (10 a point), each the kerb (texture slot 11: red, then white) or the road's edge.
+  The texture repeats along a kerb by its length (v1 = 64 x the point's length / 3 m), so the
+  blocks are 1.5 m wherever the points are close or far apart. (Painted into the road's
+  texture at first, they stretched with the faces from the edge to the groove, which follows the
+  racing line: a different width at every point.)
+  Inside the road: the kerb, a metre of dirt, 17 m of grass, then a 1.5 m fence; along the pit
+  straight: the road, a pit wall (1.1 m, from 4 points into the lane to 4 before its end, so the
+  way in and out stay open), the pit lane, its fence 55 m in, then grass (4 more vertices and 3
+  more faces a point: 16 and 13). Cars are held by them (`far_lim`: the fence, the pit wall while
+  racing, the lane's fence while in it). 260 trees (gums and pines, `SWART.BIN`'s textures) stand
+  beyond the fences and the outside wall, clear of every part of the track: `make_speedway.py`
+  places them and the game records them on the card as eight command lists (`LIST_BEGIN` ..
+  `LIST_END`, a `W_SPRITEX` each, a list for each 32 points), and each frame runs only the four
+  lists about the camera (`LIST_RUN`): a few bytes from the Z80.
+- **Fuel and tyres**: a full tank lasts 32 laps, tyres about 26. Worn tyres hold less in the turns
+  (the grip less (wear / 256)^2 / 1024: up to 63 of Indianapolis's 225; the rivals up to 20 mph
+  slower), an empty tank leaves 50 mph (60 km/h). The HUD shows "F nn% T nn%" and warns.
+- **The pits**: the straight through the line has a pit lane on the inside (the paved infield;
+  `make_speedway.py` gives where it starts and how long, `PIT_IN` / `PIT_LEN`, and the boxes). P
+  asks for a stop next time by (or drive in on the inside at its start): the car is taken down the
+  lane at 60 mph (60 km/h at Bathurst), stops in its box (5 s for the tyres, then the fuel: up to
+  3.4 s more), and is sent out at the lane's end. The rivals (and the autopilot) stop when the fuel
+  is down to 2 or 3 laps with more to go, or the tyres nearly gone. A stop at Daytona costs about
+  34 s against a racing lap.
+- **The CPC's screen** is mode 2 now (80 columns, one ink): the order with each driver, laps,
+  fuel, tyres, stops and what it is doing (PIT?, PITS, STOP, OUT, HOME, EMPTY), the player's
+  fuel and tyres as bars with laps of fuel left, the pits' message, the race's time, the best lap
+  and the last ten laps, and the map, scaled to fit each track (`MAP_M`). The dots are XORed
+  (the player a ring, the rivals small blocks), so the empty map no longer has to be kept
+  (5.6K back). The text goes straight into the screen (a byte a character row); the player's
+  lines and the newest lap are inverted.
+- **The rivals have names**: racing's legends, each track its own (Indianapolis: A.J. Foyt, Rick
+  Mears, Al Unser, Mario Andretti, Helio Castroneves, Scott Dixon, Will Power; Daytona: Richard
+  Petty, Dale Earnhardt, Jeff Gordon, Jimmie Johnson, Darrell Waltrip, Cale Yarborough, David
+  Pearson; Bathurst: Peter Brock, Craig Lowndes, Jamie Whincup, Mark Skaife, Allan Moffat, Dick
+  Johnson, Greg Murphy).
+- **Memory**: the car models are now the last thing in each file and the textures are made over
+  them once they are sent; Bathurst's file is 22.2K (to &969C; the textures made over its models end at &9796, under the &A600 limit).
+
+Tested in the emulator: each track's title and a race on autopilot (`test_disk.py` runs all three
+from `speedway.dsk`); a pit stop asked for with P (the lane, the box, out); a 10-lap Daytona race
+with the tanks nearly empty (a test build: `FUEL_TEST`) where every car stopped once; 31 laps of
+a 50-lap race at Daytona (the fuel and tyres going down, the last ten laps listed); Bathurst's
+climb up Mountain Straight (the slope's sign checked against a build with it turned over).
+
+### Faster, and a gearbox (2026-12-08)
+
+Measured first (a Bathurst race on autopilot: the Z80's PC sampled every 64 instructions,
+`CPCSE_PC_LOG`, read by symbol; the card's time by command, `CPCSE_UB_COUNT`): 14.7 frames a
+second, the card 51 ms a frame (W_DRAW 26, the trees 13), the Z80 busy all of it (the CPC's text
+13 %, multiplies 14 %, the firmware and its interrupts 16 %, one-bit shift calls 3 %). Then:
+
+- **The Z80**: the shifts fall through (4 us a bit, not a call); `mul16x8u` skips the multiplier's
+  leading 0s; Bathurst's car lengths come from a table (`trk_clen`), not two multiplies for every
+  car in each pair loop; the pair loops (knocks, passing) test a pair in about 18 us (the counter
+  in B, the car's point in C); the CPC's text keeps what it last drew in text rows 3-14 (`scr_sh`)
+  and draws only the characters that changed, and draws a character with its address worked out
+  once (mode 2: &800 a row down); the AY is written straight through the PPI (`ay_reg`, about
+  20 us), not through the firmware's `MC_SOUND_REGISTER`.
+- **What the card is asked to draw**: `make_speedway.py` works out, for each 8 points, the
+  other groups that can be seen looking along the track (within 1750 m and 80 degrees, or
+  160 m any way: `trk_vis`), and the game sends a `W_DRAW` for each run of them and each kind of
+  face (`draw_track`): the card looks at about half the faces (Bathurst's W_DRAW 26 ms to 20.6).
+  The pit wall's face where there is no wall is sent empty.
+- **The card** (generic, every program's): a face all off one side of the picture is passed over
+  before its lighting, clipping and set-up; a `W_SPRITEX` behind the eye, past the haze or off the
+  picture is passed over at once (the emulator's estimate charges such a one 2 us, not 95). And a
+  bug fixed: the sky panoramas' runs (`fd_run8`) wrote straight into the V9990's bitmap without
+  checking there was one (a null pointer when the V9990 was not in a bitmap mode: the emulator
+  crashed, the card would have faulted); they now go a dot at a time then.
+- **Memory**: HIMEM with the card fitted is &A50D (its ROM takes 362 bytes below &A67B), not the
+  &A600 the games assumed: SPEEDWAY and DARK BASE now check against it. Bathurst's trees moved out
+  of the game into `SWART.BIN`, which records the eight lists on the card with the logo.
+
+Now about 20 frames a second at Indianapolis and Daytona and 18 at Bathurst (was 14.7), the
+card about 36 ms of Bathurst's frame.
+
+**The gearbox**: every car has one: six gears (NASCAR's stock cars four), each with its top
+speed (a share of the top: 40, 54, 66, 78, 89, 100 %; the stock cars 52, 70, 86, 100) and its
+pull (lower gears pull harder: an IndyCar from rest to 236 mph in about 8 s); too high a gear for
+the speed hardly pulls, and over a gear's top the car only rolls (engine braking). Automatic for
+the rivals and, unless you choose manual, for you: up at 97 % of the gear's top, down under
+72 % of the one below's. **G** switches automatic / manual (on the title too), **Z** and **X**
+change down and up in manual. The HUD shows the gear and the mode (`3A`, `3M`); the engine's note
+follows the gear and the revs (60 + speed x 160 / the gear's top).
+
+Its sky has panoramas since "The 3D world, more": puffs of cloud drifting across (a 128 x 32
+texture the Z80 paints at the start: ellipses, white on top, grey-blue below, the rest
+see-through) and a line of green hills on the horizon before them (two waves), each a
+`W_SKYLAYER`, drawn by one `W_SKYTEX` between `W_SKY` and the track: about 2.4 ms of the card's frame.
+
+- **The mesh** (2048 vertices, 1536 faces): from each point a cross-section of the infield's
+  grass, the apron and warm-up lane, the track (banked in the turns: its outer edge 2.9 m up),
+  the SAFER wall, the concourse behind it and grandstands 19 m high (open grass by turn 2 and
+  the backstretch), the infield paved for the pits along the main straight, sent with
+  `W_VERTS` / `W_FACES`. The Pagoda and the scoring pylon stand inside the pits.
+- **Textures** (`MEM_WRITE` into the slots, `TEX_DEF`): the yard of bricks and the start line,
+  the wall's panels, a crowd in every colour, a wheel, and three see-through billboards (light
+  and dark smoke, a spark), asphalt with its white lines on the road and striped grass in the
+  infield. The apron and the pits are plain colours (the pits in bands 32 m long, two shades).
+  With the road and grass textured the card takes about 16.5 ms a frame for the world (12.7 with
+  them plain): the game still runs at about 29 frames a second in the emulator.
+- **The path:** the track's middle as path 0 (`W_PATH`: 256 points, heading and banking): the
+  cars (`W_PMODEL`), the camera (`W_PCAMERA`) and the smoke (`W_PSPRITE`) are put on it by
+  where along and across the track they are; the card works out their places and their
+  banking (the Z80 spent 12.5 ms a frame on that).
+- **The models**: the cars (an open-wheel single-seater: nose and front wing, cockpit with its
+  aeroscreen, sidepods, engine cover, rear wing; 56 vertices, 33 faces, lit) in eight
+  liveries, their wheels (textured), the Pagoda, the scoring pylon, and smoke (light and dark)
+  and sparks.
+
+Each frame: `W_CAMERA` (10 m behind the car and 3 m up, or the cockpit; rolled with the
+banking), `ZBUF_CLEAR`, `W_SKY`, one `W_DRAW` of the whole track, `W_MODEL` for the Pagoda, the
+pylon and every car and its wheels, the dashboard in `GTEXT` (lap, place, speed, the lap's time,
+the best), `GFX_FLIP`. About 300 bytes from the CPC a frame. The card took about 34 ms a frame
+(the world 23, the models 6, the sky 3.5, the Z-buffer 1.5); after the speed-ups of 2026-12-07
+the emulator's model of it (fitted to the card's bench) charges about 19 ms (the world 12.5, the
+cars on the path 2, the sky 3.5, the Z-buffer nothing). The Z80 was the limit: 16 frames a second (the CPC screen shows it). It was 7 at first:
+the physics went from a step each 1/300 s tick to one step a frame, the pair checks got a
+one-byte early test, the order is worked out every 4th frame, and the map's dots go straight into
+the screen (the firmware's graphics took a third of a frame), and the cars are put on the track
+by the card (paths) instead of 12.5 ms of Z80 multiplies. The race runs in real time whatever
+the rate.
+
+The race: up to 235 mph; through the turns the car is pushed outwards by (speed / 16)^2 x the
+turn's tightness, held by the grip up to about 220 mph (less on the inside line, more on the
+outside), so faster than that it slides up towards the wall and must be steered down or lifted;
+the wall slows it (a scrape throws sparks), the grass more. Into the wall hard (over 7.8 m/s
+across), or into another car over 23 mph faster, is a crash: the car (and the one it hit) spins
+round about twice as it slides to a stop, pouring smoke. The rivals drive a racing line
+(outside on the straights, inside through the turns), each slower through the turns by its
+own amount (so the field spreads and the order changes), move over to pass a slower car and
+brake behind one they can't get by; cars that touch push apart.
+Laps of 3, 5 or 10; a rolling count from the grid; lap times, the best lap, the result. The AY
+plays the engine through six gears and a knock or a scrape. The CPC's own screen shows a map of
+the track with every car on it (the player a big round dot in red, each rival a disc half
+that size in cyan: mode 1 has four inks, so the rivals share one), the order, and the frames a
+second. Keys: cursor keys or joystick, C the camera, A an autopilot, Q give up, M the menu.
+
+The steering is a wheel, not a switch: holding left or right turns it a step further each
+moment, to full lock in about 0.4 s (16 steps each way), and letting go (or turning the other
+way) brings it back to the middle about three times as fast. The push it gives is in proportion,
+so a tap is a small correction and holding the key takes a tight line. It goes by the time gone,
+not the frames, so it feels the same at any frame rate.
+
+Tested in the emulator only: a 3-lap race on autopilot to the result (best lap 44.2 s), the
+cockpit view, the start and the title's attract mode, steering (left held: down to the
+infield), a crash into the wall at 235 mph (spin, smoke, stop), the field's order changing
+(headless: `--keys` and `--mouse`'s `g` shots). `CPCSE_UB_COUNT=from,to,step` now also prints the
+card time charged to each command.
+
+A trap found on the way: RASM reads `ld de,-X` as `+X` when X is an `equ` further down the
+file. The game's grip, car length and passing distances were all the wrong sign that way
+(the car could not be steered against the push outwards, and cars never touched); its
+constants now come before the code.
+
+### SPEEDWAY's frames: the pause found, and the real card's time
+
+The race paused for a moment every second or so. Recording the commands with their emulated
+times (`CPCSE_UB_RECORD`, read by `emulator-tests/ub_stream.py`) and sampling the Z80's PC
+(`CPCSE_PC_LOG`: the PC every 64 instructions, named with the program's symbols) showed it was
+the game's own Z80 work on the CPC screen, not the card or the emulator:
+
+- the map's dots were set pixel by pixel (about 60 instructions a pixel) and all eight redrawn
+  every 4th frame (about 100 ms; 190 ms once the rivals' dots were discs);
+- the order, eight lines through the firmware's text (a few ms a character here), every 32nd
+  frame, and the frames a second through it once a second.
+
+Now each frame looks at one rival's dot and the player's, and draws one only if it moved on the
+map, a byte at a time from tables of masks (`examples/ultraboost/tools/gen_discs.py`: each row's bytes for each
+place of the dot in its byte); the player's is drawn again only when a rival's near it changed.
+The order is written a line every 4th frame, only when another car is in that place, and the
+race's text is drawn straight into the screen from a copy of the font (`fchar`). The race now runs
+at a steady 24 frames a second in the emulator with no stall (it was 34 ms frames with a 100 ms one
+every few frames). The start still has one 0.8 s pause: the track map drawn through the firmware,
+before the countdown.
+
+**On the real card**: 300 race frames of the same commands (with the world, textures and models
+sent first: `ub_stream.py --setup --out`) were put into card memory (`hardware/tools/ubsend.ps1`,
+the console's `wr`) and run there one at a time (the console's `replay`, a frame up to each
+`GFX_FLIP`, the flip's wait for the picture left out). The card took 27.5 ms a frame (24 to 38), no
+stalls; the emulator had charged 23.8, 16 % less. By command the world and the sky matched (5 %
+and 10 %), but the cars put on the path, the billboards and the big HUD text cost more than the
+bench's simpler cases (a cube, size 1 text). `tm_cost` now has their measured costs (a model on a
+path 170 us more, a billboard on a path 190 us more, size-3 text 1.45 x, the sky's samples 0.60
+us, the world 6 % more), and charges within 2 % of the card for each of SPEEDWAY's commands (the
+cars 12 %) and 26.5 ms a frame against the card's 27.5.
+
+So on the card SPEEDWAY's drawing takes about 27 ms a frame, and the game (the Z80) about 42: the
+real card is fast enough for it, with room to spare. Not yet measured: the CPC's bus on the first
+board.
 
 ## Hardware scroll
 
@@ -725,6 +1205,25 @@ and DMA becomes a firmware feature.
   (640x480) / 2.5% (800x600), the CPC's 38.5% / 35.8% / 47.2%. The emulator's timing model charges
   every command the difference, so coprocessor work runs slower while the CPC's screen is shown.
 
+## The start-up screen on HDMI
+
+From power-on the HDMI output shows the ULTRABOOST start-up screen instead of the V9990's (still
+empty) picture: a dark blue background; after 1.2 s the mascot runs across from the left at the
+logo's height (six frames, 70 ms each, speed streaks trailing), the ULTRABOOST logo appearing
+behind him, and out at the right, leaving the logo and "V9990 · COPROCESSOR · HDMI". It stays
+through the CPC's start-up and BASIC; the first write to the V9990's ports or the first
+coprocessor command (`|GFX`, a game, `|SCREEN`...) ends it, and the V9990's own picture is shown
+from then on.
+
+It is drawn a row at a time in place of the V9990's rows (`splash.c`, called from
+`v9990_render_row`), so the card's DVI and the emulator's HDMI view (`--hdmi-shot`) show the
+same; its time is the card's clock from power-on. The art (`splash_art.c`, 128 KB in flash, none
+in SRAM) is made by `firmware/splash/make_splash.py`: the run cut from the run sheet in
+`downloads/` (its black background taken away by a flood fill from the edges, so the black
+outlines stay), the logo drawn in Impact, slanted, yellow to orange with a dark outline and
+shadow, both halved in height (each frame-buffer row is shown twice) and turned into RGB332 (red 3
+bits at the top, green 3, blue 2), magenta the see-through key.
+
 ## The CPC's own screen on HDMI
 
 The card's HDMI output shows the CPC's own screen from power-on, and again after each CPC reset.
@@ -808,7 +1307,7 @@ made them.
 | the texture being drawn: a slot texture or v7's (`texv`, one buffer for both), up to 16 KB | 16 KB |
 | bus rings, read table, queues, line buffers, the console's cells, code run from SRAM (the drawing loops, the maths engine, the double and float routines, every command's start): the rest of .data and .bss | about 120 KB |
 | the record rings with their times: events 512, writes 512 (the CPC's screen copy) | 7 KB |
-| heap (V9990 object, USB) | 8.3 KB, 4.4 KB of it used (the console's `info` shows it) |
+| heap (V9990 object, USB) | 6.8 KB, 4.4 KB of it used (the console's `info` shows it; under about 4.5 KB the card never comes up on USB) |
 
 The V9990's VRAM is split (`V9990Vram` in `v9990_core.h`): physical addresses 0-&FFFF and
 &40000-&4FFFF (the first 64K of each half) are in SRAM, the rest in PSRAM. Every access goes through
@@ -819,8 +1318,10 @@ split against one block (3.4 million reads, dots and DVI lines).
 PSRAM (8 MB): V9990 VRAM at 0 (the rest of it, above), then the coprocessor's Z-buffer (&280000) and textures (&300000)
 by default, fonts 1-7 (&380000), sprite shapes (&400000), what each moving object hides
 (&440000 for V9990 page 0, &450000 for page 1), the sprite masks (&480000) and the 3D
-models (&4C0000), their faces' texture corners (&4C8000), the texture slots (&520000, 16K each)
-and the copy of the CPC's 64K (&580000).
+models (&4C0000), their faces' texture corners (&4C8000), the texture slots (&520000, 16K each),
+the copy of the CPC's 64K (&580000), the 3D world's vertices (&600000), faces (&610000), sky
+colours and colour sets (&620000) and paths (&630000), the console's cells (&640000), and while the
+console's `wprof` / `bprof` run, the profiler's samples (&700000).
 
 ## Timing
 
@@ -1026,11 +1527,72 @@ different); P1/P2, YJK/YUV, 16 bits a dot and the cursors still take the old pat
 
 **The emulator runs the card at this pace.** `copro.c`'s timing model (`UB_TIMING_MODEL`, on in
 the emulator's build) charges each command the time `copro_timing.h` gives it. That file is
-fitted from the bench by `emulator-tests/fit_timing.py` (base cost + cost a dot of each kind, a
+fitted from the bench by `emulator-tests/fit_timing.py` (every command the card has, 141 of them,
+measured on the card on 2026-12-07; base cost + cost a dot of each kind, a
 canvas byte, a memory byte, a texel; within 6 % of every bench case). The coprocessor stays BUSY,
 with its results held back, until the card would have finished. A command that finds the card
 idle first waits half a DVI line, and pictures finish only as fast as the lines core 0 has left
-make them. `CPCSE_ULTRABOOST_FAST=1` gives the old instant card.
+make them. `CPCSE_ULTRABOOST_FAST=1` gives the old instant card. The 3D world's commands and the
+fractal rows have costs of their own in `copro.c` (`tm_cost`, `TM_FRACTAL_ROW_US`), fitted from
+`wbench` and `fbench`.
+
+**Benching and profiling on the card** (the USB console, `hardware/tools/ubcon.ps1`):
+`bench` (every command, the timing model's source: save it as `emulator-tests/ref/bench_rp2350.txt`
+and run `fit_timing.py`), `wbench` (the 3D world, four views), `fbench` (the five fractals at 64 and
+256 iterations). `bprof` and `wprof` run `bench` / `wbench` under a sampling profiler: SysTick on
+core 0 every 19,200 cycles (20 kHz) keeps the interrupted PC, and the PCs are counted and printed
+(`P address count`); `wprof 1`-`4` profiles `W_DRAW` alone in one view, 40 times.
+`hardware/tools/prof.py profile.txt [elf] [func|line]` names them by function or source line
+(`arm-none-eabi-addr2line`). The 2026-12-07 speed-ups were found this way:
+
+| bench (us) | before | after | |
+|---|---|---|---|
+| GFX_VLINE 200 | 47.8 | 5.2 | 9.2x |
+| GFX_RECT 100x100 | 50.6 | 7.8 | 6.5x |
+| GFX_BLIT 64x64 | 1,481 | 246 | 6.0x |
+| TEX_GRAB 64x64 | 796 | 240 | 3.3x |
+| a frame of ZBUF_CLEAR + a big TRI_FLAT_Z | 10,192 | 3,455 | 2.9x |
+| a frame of ZBUF_CLEAR + a 60x60 TRI_FLAT_Z | 923 | 360 | 2.6x |
+| GFX_TRI big | 117.7 | 94.2 | 1.25x |
+| GFX_LINE 250 | 51.1 | 41.2 | 1.24x |
+| MODEL wire 100 | 216 | 182 | 1.19x |
+| the Mandelbrot set, 64 iterations (fbench) | 67,855 | 35,361 | 1.9x |
+| GFX_SPRITE 32x32 | 696 | 161 | 4.3x |
+| CON_SET on (the console's screen cleared) | 34,537 | 7,639 | 4.5x |
+| CON_CHAR | 20.3 | 9.2 | 2.2x |
+| CON_SCROLL 40x25 | 19,057 | 7,495 | 2.5x |
+| CANVAS_DIRTY, the whole 16K changed | 1,165 | 51 | 23x |
+| W_RAY against 1024 faces | 3,878 | 1,652 | 2.3x |
+| W_LINES 8, mostly off the picture | 3,465 | (only the part in view is stepped) | |
+
+**Every command is measured.** `bench` (212 cases, about 7 minutes; `hardware/tools/ubstream.ps1 -Cmd bench -Out bench.txt` keeps all of it) times every command the
+card has: the second part (`bench_rest`, `bench_world_rest`; `bench2` runs just those) covers the
+small maths, the canvas, `GFX_SCROLL`/`SPRITE`/`DBUF`, the v7 3D commands, fonts (`FONT_SAVE` once:
+a flash erase and write, 49 ms), sprites and moving objects, the fractals' commands, the models' set-up,
+the I2C and SPI ports, P1's tiles and hardware sprites (the V9990 put in P1 as `|PMODE` does), the
+text console (B3, as `|GCON`), and the 3D world's set-up, paths, billboards, rays, projections,
+batches, particles and lines. Each case prints its name first (`~name`, also kept in card memory:
+after a hang `lastcase` names it). Not benched: `SCREEN` and `GFX_FLIP` (they switch the HDMI output
+and wait for the next picture, which only the main loop steps; the emulator models the wait).
+
+Where a command's time is not dots and bytes, `copro.c`'s `tm_cost` has its own formula from the
+bench: the I2C (an address and no answer 35.6 us at 400 kHz, 121.8 at 100: 3 us + 12.3 bit times +
+9 a byte) and SPI transfers (2.2 us + 0.099 + 3381 / kHz a byte: 64 bytes 225 us at 1 MHz, 36 at 8;
+the SPI's real clock is a little off the one asked for), `W_RAY` (1.6 us a face), `W_LINES` (1.36 us a
+dot), `W_PARTS` (3.9 us a particle more) and `W_MODELS` (70 us a model more). The table fits every
+other case within 12.5 %.
+
+How: a column steps straight through VRAM (`col_out`), a block is read and written a row at a time
+(`row_get`, `row_put`; `GFX_SPRITE` too), the console's cells are written two dots a byte and its
+screen cleared a line at a time, `CANVAS_DIRTY` goes through its map a word (32 bytes) at a time,
+`GFX_DBUF`'s page copy a line at a time, `W_RAY` reads faces and vertices as `W_DRAW` does, `W_LINES`
+is clipped to the picture before it is stepped, a Z-tested flat span steps its Z values exactly (no divide a dot) and
+writes runs, the drawing state every dot reads is one struct (`ub_hs`: the build puts each
+global in a section of its own, an address to load for each), and the lazy Z-buffer clear (see
+"The 3D world"). One case got slower: a Z-tested triangle drawn over itself, where every dot
+fails, 3,086 -> 3,571 us. The pictures are the same as before (the disc's 53 programs, the Z,
+texture, list, canvas and screen tests: identical, or only animated further on at the faster
+pace).
 
 ### Found on the first hardware run
 
@@ -1089,6 +1651,7 @@ background ROMs 1-7, and 7 is AMSDOS. At boot it prints `Ultraboost v0.1 (2 free
 
 | RSX | Does |
 |---|---|
+| `\|HELP[,"name"]` | Every command by topic, or one command's help: its syntax, what it does, its parameters, an example (see "Help on the CPC") |
 | `\|UB` | Card ID, ROM slots, free slots, its own ROM number |
 | `\|ROMS` | The ROM numbers the card serves (`*` = built in) |
 | `\|ROMLOAD,n,addr` | Copies 16K from RAM (`addr` = &4000-&8000) into card ROM n. Refuses its own number |
@@ -1187,7 +1750,8 @@ Text, fonts, sprites, objects and Mandelbrot RSXs:
 | `\|OBJ,n,id,x,y` | Moving object n (0-15) is shape id at x,y (id -1: none) |
 | `\|GOBJS` / `\|COBJS` | Move all the objects on the V9990 / the canvas |
 | `\|HIT,a,b,@r` | r = 1 when objects a and b overlap |
-| `\|MRESET` / `\|MZOOM,x,y,f` | The whole set / centre on dot x,y, f 32 = 2x in, 8 = 2x out |
+| `\|FRACTAL,type[,kr,ki]` | The fractal the M commands draw: 0 Mandelbrot, 1 Julia set of kr + ki i (kr, ki in 256ths), 2 Burning Ship, 3 Tricorn, 4 cubic; its whole picture |
+| `\|MRESET` / `\|MZOOM,x,y,f` | The whole picture / centre on dot x,y, f 32 = 2x in, 8 = 2x out |
 | `\|GMANDEL[,iter]` / `\|CMANDEL[,iter]` | Draw it on the V9990 / the canvas (64 iterations) |
 | `\|MVIEW,@x!,@y!,@w!` | The centre and width now, as reals |
 | `\|OVEL,n,dx,dy[,x0,y0,x1,y1]` | Object n moves by itself each `\|GOBJS`/`\|COBJS`, bouncing in the box; 0,0 stops it |
@@ -1272,6 +1836,20 @@ cd cpc
 tools\rasm.exe ultraboost_rom.asm -amper -ob ..\firmware\roms\05_ultraboost.rom -s -sq -os ultraboost_rom.sym
 ```
 
+## Help on the CPC
+
+`|HELP` lists every command by topic; `|HELP,"GLINE"` (a bar and any case allowed: `"|gline"`;
+on a 464 give a string variable, `|HELP,@N$`) shows that command's help: its syntax, what it
+does, its parameters and their ranges, and often an example. It is shown a window at a time (a
+key for more, ESC stops). A name it does not know gets "No command |X here".
+
+The text is on the card, not in the ROM: 153 entries, about 19 KB, in the firmware's flash
+(`firmware/help/help.txt`, turned into `src/help_text.c` by `help/make_help.py`, which stops if
+any RSX in the ROM's name table has no entry). The ROM sends `CMD_HELP` (&16: part, the window's
+width, the name) and prints what comes back; the card wraps the words to the window (breaking a
+syntax line after its commas) and sends it 512 bytes a request. `|HELP` itself is 260 bytes of
+the ROM, which is now 10,349 of its 16,384.
+
 ## The test disc (examples/ultraboost/ultraboost.dsk)
 
 `RUN"DISC"` gives a menu (it puts the CPC's inks back to the firmware's and resets the V9990, so nothing a program left behind reaches the next one). The BASIC programs are plain ASCII in `examples/ultraboost/disk/` (AMSDOS loads an
@@ -1300,7 +1878,9 @@ Demos and games come in pairs, BASIC and machine code (MC):
 | TEXCUBE | - | A textured cube: the texture drawn with the G commands, grabbed (`|TEXGRAB`) and put on the faces (`|MTEX`), perspective correct and lit |
 | VECTORS | - | The maths engine: a wavy surface of 49 points turned (`|MEULER`), seen by a camera (`|MLOOK`, `|MPERSP`, `|MMUL`) and projected in one `|MPROJ` a frame |
 | BOING | BOINGMC | A red and white ball bouncing in a room, on the V9990 or the CPC screen, its bounce on the AY (see "The bouncing ball") |
-| - | RACERMC | ULTRA RACER: a pseudo-3D racing game of solid 3D models, on the V9990 (map and score on the CPC) or the CPC screen (see "The racing game"); machine code only (BASIC was too slow) |
+| - | SPEEDWAY | on its own disc now (`examples/ultraboost/speedway.dsk`): SPEEDWAY at Indianapolis, Daytona or Bathurst in 3D, with pit stops (see "SPEEDWAY 500") |
+| - | DARKBASE | DARK BASE: a first-person shooter in 3D (walls, billboard enemies, doors, a key; the map on the CPC; see "DARK BASE"); sends its art (DBART.BIN), then loads at &4000 |
+| RAYTRACE | - | The card's raytracer: the business card raytracer's scene traced on the V9990 as a job, drawn as it goes and timed by the card (1, 4 or 8 rays a dot; see "The raytracer") |
 | TILES | TILESMC | P1: two tile layers scrolled by the chip, hardware sprites, the frame interrupt (BASIC 8 balls moved by the card, MC 64 moved by the Z80) |
 | SCROLL | - | A 256 x 256 picture rolled by `|GSCROLL`, one call a frame (machine code would add nothing) |
 | CONSOLE | - | `|GCON`: the V9990 as a text screen (the hooks are in the ROM, so there is nothing for machine code to do) |
@@ -1365,8 +1945,8 @@ The BASIC demos that show their own FPS agree (CUBE 41, SOLID 16, CCUBE 24, TEXC
 | QIX lines, CPC screen (BASIC) | 16.7 fps | DODGE (MC game) | 59.8 fps |
 | HARDWARE SCROLL (BASIC) | 53.9 fps | DUAL: both screens (MC) | 23.8 fps |
 | SNAKE (BASIC game) | paced: 6 steps/s | QIX lines, CPC screen (MC) | 47.4 fps |
-| SOLID 3D, both screens (BASIC) | 16.4 fps | RACER, V9990 (MC) | 31.4 fps |
-| SPRITES, V9990 (BASIC) | 59.8 fps | RACER, CPC screen (MC) | 14.4 fps |
+| SOLID 3D, both screens (BASIC) | 16.4 fps | DARK BASE, V9990 (MC) | 27-32 fps |
+| SPRITES, V9990 (BASIC) | 59.8 fps | SPEEDWAY, V9990 (MC) | 24-28 fps |
 | SPRITES, CPC screen (BASIC) | 50.0 fps | SNAKE (MC game) | paced: 6 steps/s |
 | TEXTURED CUBE (BASIC) | 38.8 fps | SOLID 3D, both screens (MC) | 22.8 fps |
 | TILES + hw sprites (BASIC) | 17 fps | TILES + hw sprites (MC) | 57 fps |
@@ -1374,11 +1954,60 @@ The BASIC demos that show their own FPS agree (CUBE 41, SOLID 16, CCUBE 24, TEXC
 
 SNAKE moves at its own pace (a step every few frames), so it gets steps a second, not frames.
 
+## Testing in the emulator
+
+`emulator/` is CPCSyntaxError v0.17.0 from GitHub, with the card added. The emulator compiles
+the firmware's own `rom.c`, `devices.c`, `copro.c`, `v9990_port.cpp` and `v9990_core.cpp`, with a
+PC version of the bus and the HAL (`emulator/src/core/ultraboost.cpp`). So the device code it
+tests is the code on the card. Only the PIO + DMA bus engine and the two-core timing are replaced:
+- the card sees only I/O cycles with A15 = A14 = 1;
+- ROM select is decoded on A13 = 0;
+- an I/O read returns the staged table value, then the "after read" handler runs;
+- core 0's work runs right after each event.
+
+With the card fitted, the emulator's GFX9000 is driven through the firmware's glue (staged reads,
+no /WAIT), not through its own port code.
+
+The card's commands take the time they take on the RP2350 (the timing model: see "Measured on
+the RP2350"); `CPCSE_ULTRABOOST_FAST=1` in the environment makes the card instant again.
+
+- **Build:** `cd emulator && build.bat` (MinGW + SDL2 2.32.10, downloaded from libsdl-org).
+- **Run:** `build\cpcse.exe --ultraboost` (ROMs from `firmware/roms`), or
+  `--ultraboost-roms <folder>`. In the GUI: the expansion menu, "Ultraboost (RP2350B)".
+  The GUI saves it in `cpcse.ini` (`ultraboost=1`). Turned on while running, the card's ROMs
+  start at the next reset (Machine > Reset). The card fits its V9990 too: with the GFX9000
+  monitor on "switch" (the default) the screen shows the GFX9000 as soon as a program turns
+  its display on (`|GFX`).
+- **Tests:** `python -I emulator-tests/run_test.py` runs six headless tests (no window):
+  1. ports, the ROM manager, and a pseudo ROM read back through `KL ROM SELECT`;
+  2. the same with the card not fitted;
+  3. the ROM's RSXs, including the error cases;
+  4. coprocessor maths (MUL16, DIV16 and divide by zero, SIN/COS, FP_MUL, SQRT32, VERSION,
+     a 64-byte matrix), with STATUS;
+  5. coprocessor drawing into the V9990 (CLS, triangle, filled circle, line);
+  6. the CPC canvas: a rectangle and a line drawn in ROM 13, copied to the screen with LDIR;
+  7. the coprocessor RSXs: every `|G` command on the V9990, `|CSIN` (+255 and -255), and
+     `|CANVAS`/`|CCLS`/`|CBOX`/`|CLINE`/`|CPLOT`/`|CSHOW` checked byte for byte in screen RAM;
+  8. `|COPRO` and `|UB` print;
+  9. maths results in BASIC's number formats, checked against BASIC itself: exact reals,
+     integer rounding (positive and negative), Overflow, Division by zero, array elements and
+     strings refused, 300 random `|CMUL` (exactly a*b) and 300 random `|CDIV` (within 1/65536
+     of a/b);
+  10. machine code through the ports: RAW clamps with OVF, and REAL equals BASIC's value.
+  All pass on the 6128. The ROM also boots on a 464, and `|COPRO` works there.
+- **V9990 A/B:** `python -I emulator-tests/compare_v9990.py` runs one GFX9000 program three ways:
+  - the emulator's original V9990 (`emulator-tests/ref/cpcse_ref.exe`);
+  - the shared core;
+  - the shared core through the card.
+  The picture and the read-back bytes are byte-identical in all three.
+- A rewind of the emulator's timeline does not restore the card (the firmware keeps its state
+  in C globals).
+
 ## Using the card in CPCSyntaxError
 
-CPCSyntaxError 0.20.0 has the card as a preview. It compiles the card firmware's own device code
+CPCSyntaxError has the card as a preview (since 0.20.0). It compiles the card firmware's own device code
 (`src/ultraboost`: `rom.c`, `devices.c`, `copro.c`, `cpcvid.c`, `v9990_port.cpp`,
-`v9990_core.cpp`) with a PC version of the bus and the HAL (`src/core/ultraboost.cpp`). So the
+`v9990_core.cpp`, `splash.c`, `help_text.c`) with a PC version of the bus and the HAL (`src/core/ultraboost.cpp`). So the
 device code that runs is the code on the card. Only the PIO + DMA bus engine and the two cores
 are replaced:
 - the card sees only I/O cycles with A15 = A14 = 1;
@@ -1400,8 +2029,9 @@ GFX9000's). The GFX9000 is a
 separate device with its own V9990 and its own window. Both use `&FF60-&FF6F`, as the real boards
 do, so fit one or the other.
 
-**HDMI:** at power-on and after each reset the card's HDMI output shows its V9990, as a real
-V9990 does: black until a program turns the V9990's display on. `|SCREEN,1` (or the coprocessor
+**HDMI:** at power-on and after each reset the card's HDMI output shows its start-up screen
+(`splash.c`) until the CPC first writes to the V9990 or sends a coprocessor command; then it shows
+its V9990, as a real V9990 does: black until a program turns the V9990's display on. `|SCREEN,1` (or the coprocessor
 command `&15` with 1, 0) shows the CPC's screen; `|SCREEN,0` the V9990 again.
 
 **Timing:** each coprocessor command takes the time that the card's bench measured on the RP2350

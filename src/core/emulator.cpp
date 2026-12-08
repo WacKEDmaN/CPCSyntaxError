@@ -1710,6 +1710,19 @@ int GX4000::stepInstruction() {
     }
     const int profilePc = cpu->pc & 0xffff, profileSp = cpu->sp & 0xffff;
     const int profileOpcode = profiler ? memory->readMapped(profilePc) : 0;
+    {   // CPCSE_PC_LOG=file: the PC every 64 instructions, with the time in us (the Ultraboost's
+        // clock: its command recorder's times), for finding where a program spends a stall
+        static std::FILE* pcLog = nullptr;
+        static int pcLogOn = -1;
+        static unsigned pcLogN = 0;
+        if (pcLogOn < 0) { const char* e = std::getenv("CPCSE_PC_LOG"); pcLog = e && *e ? std::fopen(e, "wb") : nullptr; pcLogOn = pcLog != nullptr; }
+        if (pcLogOn && (++pcLogN & 63) == 0) {
+            const unsigned long long us = (unsigned long long)(machineCycles + hardwareCyclesAdvanced) / 4;
+            const unsigned char b[6] = { (unsigned char)us, (unsigned char)(us >> 8), (unsigned char)(us >> 16), (unsigned char)(us >> 24),
+                                         (unsigned char)profilePc, (unsigned char)(profilePc >> 8) };
+            std::fwrite(b, 1, 6, pcLog);
+        }
+    }
     int z80Cycles = cpu->step();
     int cycles = cpcInstructionCycles(z80Cycles);
     if (responseSharesMicrosecond && cpu->lastWasInterrupt) cycles -= 4;

@@ -55,6 +55,9 @@ void v9990_set_vram_storage(uint8_t *storage);
 // (borders included) scaled to fit. Core 0, no lock (reads only; drawLineColours' sprite
 // list is core 0's alone on the card).
 void v9990_render_row(uint8_t *dst, int width, int row, int rows);
+// the same at 16 bits a dot (RGB565: the V9990's 15-bit colours, BD16's 32768), for a narrow picture
+void v9990_render_row16(uint16_t *dst, int width, int row, int rows);
+bool v9990_narrow(void);                // a picture of 320 dots or fewer in BD16 / YJK / YUV: dvi.c draws it at 16 bits
 void v9990_lock(void);
 void v9990_unlock(void);
 // Page flipping (the coprocessor's double buffer). Inside v9990_lock:
