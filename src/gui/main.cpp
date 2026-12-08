@@ -88,18 +88,13 @@ int sdlKeyChord(const SDL_KeyboardEvent& k) {
            ((m & KMOD_ALT) ? ImGuiMod_Alt : 0) | ((m & KMOD_GUI) ? ImGuiMod_Super : 0);
 }
 
-// Where the program keeps what it writes (cpcse.ini, the window layout, the IDE's disc):
-// beside the program, or the folder CPCSE_HOME names (the Flatpak sets it, because the
-// program's own folder is read-only there). Ends with a separator, or is "".
-std::string homeDir() {
-    if (const char* h = std::getenv("CPCSE_HOME"); h && *h) {
-        std::string p = h;
-        return p.back() == '/' || p.back() == '\\' ? p : p + "/";
-    }
-    char* b = SDL_GetBasePath();
-    std::string p = b ? b : "";
-    if (b) SDL_free(b);
-    return p;
+// A --roms path, absolute against the working directory. An absolute path is left as
+// it is. setRomDir reads a relative path against the program folder; a path typed in
+// a shell must not be reread that way.
+std::string cwdAbsolute(const std::string& path) {
+    std::error_code ec;
+    const std::filesystem::path abs = std::filesystem::absolute(std::filesystem::u8path(path), ec);
+    return ec ? path : abs.u8string();
 }
 
 std::string iniFilePath() { return homeDir() + "cpcse.ini"; }
@@ -258,7 +253,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; i++) { std::string a = argv[i];
             if (a == "--csl" && i + 1 < argc) cslPath = argv[++i];
             else if (a == "--out" && i + 1 < argc) outDir = argv[++i];
-            else if ((a == "--roms" || a == "-r") && i + 1 < argc) romDir = argv[++i];
+            else if ((a == "--roms" || a == "-r") && i + 1 < argc) romDir = cwdAbsolute(argv[++i]);
             else if (a == "--model" && i + 1 < argc) modelId = argv[++i];
             else if (a == "--crtc" && i + 1 < argc) forceCrtc = std::atoi(argv[++i]);
             else if (a == "--emu-name" && i + 1 < argc) emuName = argv[++i];
@@ -1006,7 +1001,7 @@ int main(int argc, char** argv) {
     if (ini.count("romdir")) host.setRomDir(ini["romdir"]);
     for (int i = 1; i < argc; i++) {   // command line overrides the ini
         std::string a = argv[i];
-        if ((a == "--roms" || a == "-r") && i + 1 < argc) host.setRomDir(argv[++i]);
+        if ((a == "--roms" || a == "-r") && i + 1 < argc) host.setRomDir(cwdAbsolute(argv[++i]));
     }
     host.setMonitorMode(gets("monitor", ""));
     host.setMonitorSet(gets("monitorset", ""));
