@@ -25,6 +25,8 @@ inline std::vector<std::string> devCommandPositionals(const std::string& cmd) {
     if (cmd == "type") return { "text" };
     if (cmd == "key") return { "key" };
     if (cmd == "screenshot" || cmd == "symbols") return { "path" };
+    if (cmd == "gif") return { "path", "frames", "step" };
+    if (cmd == "record") return { "action", "path", "step" };
     if (cmd == "bp") return { "action", "addr", "condition" };
     if (cmd == "wp") return { "action", "start", "end", "mode" };
     if (cmd == "wait") return { "for", "n" };
@@ -50,7 +52,7 @@ inline json::Value devCommandFromWords(const std::vector<std::string>& words) {
     // begun: `type PRINT A=3` types A=3, `bp add &4000 A==3` is a condition.
     static const char* const fields[] = { "path", "addr", "run", "unit", "reset", "command", "symbols",
         "len", "data", "reg", "value", "count", "text", "key", "action", "condition", "start", "end",
-        "mode", "for", "n", "timeout", "format", "shift", "wait", "id" };
+        "mode", "for", "n", "timeout", "format", "shift", "wait", "id", "frames", "step" };
     for (size_t i = 1; i < words.size(); i++) {
         const std::string& w = words[i];
         size_t eq = w.find('=');

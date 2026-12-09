@@ -25,6 +25,7 @@
 #include "version.h"
 #include "core/debug_symbols.h"
 #include "core/emulator.h"
+#include "core/gif_encode.h"
 #include "core/gate_array.h"
 #include "core/keyboard.h"
 #include "core/memory.h"
@@ -351,10 +352,16 @@ struct DevServer::Impl {
     struct Waiting {
         json::Value id;
         bool hasId = false;
-        std::string kind;          // stop / frames / typed
+        std::string kind;          // stop / frames / typed / gif
         uint64_t untilFrame = 0;
         Clock::time_point deadline;
     };
+    struct GifCapture {
+        bool active = false, ok = true;
+        std::string path, error;
+        int remaining = 0, step = 1, seen = 0;
+        GifWriter writer;
+    } gifCap;
     struct ApiClient {
         net::Socket sock = net::NO_SOCKET;
         std::string in;
@@ -1284,6 +1291,48 @@ struct DevServer::Impl {
             res.set("path", std::filesystem::absolute(path).string());
             return true;
         }
+        if (cmd == "gif") {
+            need();
+            if (paused()) throw std::runtime_error("the machine is paused: no frames will pass");
+            if (gifCap.active) throw std::runtime_error("a GIF capture is already running");
+            std::string path = req.str("path", "cpcse-anim.gif");
+            int gf = (int)std::clamp(parseCount(req, "frames", 100), 1L, 3000L);
+            int st = (int)std::clamp(parseCount(req, "step", 1), 1L, 50L);
+            if (!host.video) throw std::runtime_error("no video output");
+            const int delayCs = std::max(1, 2 * st);
+            if (!gifCap.writer.open(path, host.video->width, host.video->height, delayCs, true))
+                throw std::runtime_error(gifCap.writer.error);
+            gifCap.active = true;
+            gifCap.ok = true;
+            gifCap.path = std::filesystem::absolute(path).string();
+            gifCap.error.clear();
+            gifCap.remaining = gf;
+            gifCap.step = st;
+            gifCap.seen = 0;
+            return defer("gif", 0, (long)parseCount(req, "timeout", 600000));
+        }
+        if (cmd == "record") {
+            need();
+            std::string action = lower(req.str("action", host.recording() ? "stop" : "start"));
+            if (action == "start") {
+                if (host.recording()) throw std::runtime_error("recording already active");
+                std::string path = req.str("path", "cpcse-record.gif");
+                int st = (int)std::clamp(parseCount(req, "step", 1), 1L, 50L);
+                host.recorder.gifStep = st;
+                std::string why;
+                if (!host.startRecording(path, why)) throw std::runtime_error(why);
+                res.set("path", std::filesystem::absolute(path).string());
+                return true;
+            }
+            if (action == "stop") {
+                host.stopRecording();
+                host.recorder.waitFinished();
+                res.set("bytes", (long long)host.recorder.bytesWritten());
+                res.set("frames", (long long)host.recorder.frames());
+                return true;
+            }
+            throw std::runtime_error("record action: start or stop");
+        }
         if (cmd == "bp") {
             std::string action = lower(req.str("action", "list"));
             auto& bps = dbg.breakpoints;
@@ -1409,7 +1458,7 @@ struct DevServer::Impl {
         }
         if (cmd == "help") {
             res.set("commands", "ping status pause run step over out runto reset regs setreg read write load watch unwatch "
-                                "symbols type key screenshot bp wp disasm wait frames quit");
+                                "symbols type key screenshot gif record bp wp disasm wait frames quit");
             return true;
         }
         throw std::runtime_error("unknown command '" + cmd + "' (try help)");
@@ -1423,18 +1472,30 @@ struct DevServer::Impl {
         if (w.kind == "stop") done = paused();
         else if (w.kind == "frames") done = host.framesRun >= w.untilFrame;
         else if (w.kind == "typed") done = !typing();
+        else if (w.kind == "gif") done = !gifCap.active;
         // Frames and keys need the machine running: a breakpoint ends the wait.
         const bool stopped = !done && w.kind != "stop" && paused();
         if (!done && !timedOut && !stopped) return false;
+        if (w.kind == "gif" && gifCap.active) {
+            gifCap.writer.close();
+            gifCap.active = false;
+        }
         res = json::Value::object();
         if (w.hasId) res.set("id", w.id);
-        res.set("ok", done);
+        const bool okRes = done && (w.kind != "gif" || gifCap.ok);
+        res.set("ok", okRes);
         if (stopped) res.set("error", "the machine stopped first" + (host.breakReason.empty() ? std::string() : ": " + host.breakReason));
         else if (!done) res.set("error", "timed out waiting for " + w.kind);
+        else if (w.kind == "gif" && !gifCap.ok) res.set("error", gifCap.error);
         GX4000* e = machine(host);
         if (e) res.set("pc", e->cpu->pc & 0xffff);
         if (done && w.kind == "stop" && !host.breakReason.empty()) res.set("reason", host.breakReason);
         if (w.kind == "frames") res.set("frames", (long long)host.framesRun);
+        if (w.kind == "gif") {
+            res.set("path", gifCap.path);
+            res.set("frames", gifCap.writer.frameCount());
+            res.set("bytes", (long long)gifCap.writer.bytesWritten());
+        }
         return true;
     }
 
@@ -1785,6 +1846,24 @@ struct DevServer::Impl {
         for (size_t ci = apiClients.size(); ci-- > 0;)
             if (apiClients[ci].closing) { net::closeSocket(apiClients[ci].sock); apiClients.erase(apiClients.begin() + (long)ci); }
     }
+
+    void tickGif() {
+        if (!gifCap.active || paused() || !host.video) return;
+        if ((gifCap.seen++ % gifCap.step) == 0) {
+            host.render();
+            if (!gifCap.writer.addFrame(host.video->pixels.data(), host.video->width, host.video->height)) {
+                gifCap.ok = false;
+                gifCap.error = gifCap.writer.error;
+                gifCap.writer.close();
+                gifCap.active = false;
+                return;
+            }
+        }
+        if (--gifCap.remaining <= 0) {
+            if (!gifCap.writer.close()) { gifCap.ok = false; gifCap.error = gifCap.writer.error; }
+            gifCap.active = false;
+        }
+    }
 };
 
 // ==================================================================== DevServer
@@ -1818,6 +1897,7 @@ int DevServer::mcpClients() const { return (int)impl->mcpClients.size(); }
 int DevServer::mcpPort() const { return impl->mcpPortNow; }
 
 void DevServer::poll() {
+    impl->tickGif();
     impl->pollGdb();
     impl->pollApi();
     impl->pollMcp();

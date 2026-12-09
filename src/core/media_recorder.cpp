@@ -1,5 +1,6 @@
 // CPCSyntaxError — video and audio recording (see media_recorder.h).
 #include "media_recorder.h"
+#include "gif_encode.h"
 
 #include <algorithm>
 #include <cmath>
@@ -492,6 +493,17 @@ bool MediaRecorder::start(const std::string& path, Format format, int width, int
     lastPicture.reset();
     todo.clear(); finished.clear();
     quit = false; splitQueued = false;
+    gifSeen = 0;
+    gif.reset();
+    if (fmt == Format::Gif) {
+        const int step = std::max(1, gifStep);
+        const int delayCs = std::max(1, (int)std::lround(frameMicroseconds * step / 10000.0));
+        gif = std::make_unique<GifWriter>();
+        if (!gif->open(path, width, height, delayCs, true)) { error = gif->error; gif.reset(); return false; }
+        running = true;
+        workers.emplace_back([this] { work(); });
+        return true;
+    }
     if (fmt == Format::H264) {
         const std::string program = findFfmpeg(ffmpeg);
         if (program.empty()) { error = "ffmpeg was not found (install it, or name its program in the recording settings)"; return false; }
@@ -527,15 +539,21 @@ bool MediaRecorder::start(const std::string& path, Format format, int width, int
 
 void MediaRecorder::addFrame(const uint32_t* pixels, const int16_t* audio, size_t audioValues) {
     if (!running) return;
+    if (fmt == Format::Gif) {
+        const int step = std::max(1, gifStep);
+        if ((gifSeen++ % (uint64_t)step) != 0) return;
+    }
     auto job = std::make_shared<Job>();
     job->index = framesAdded++;
-    // the sound, or the frame's length of silence
-    if (audioValues) job->audio.assign(audio, audio + audioValues);
-    else {
-        silenceCarry += rate * frameUs / 1e6;
-        const size_t n = (size_t)silenceCarry;
-        silenceCarry -= (double)n;
-        job->audio.assign(n * 2, 0);
+    if (fmt != Format::Gif) {
+        // the sound, or the frame's length of silence
+        if (audioValues) job->audio.assign(audio, audio + audioValues);
+        else {
+            silenceCarry += rate * frameUs / 1e6;
+            const size_t n = (size_t)silenceCarry;
+            silenceCarry -= (double)n;
+            job->audio.assign(n * 2, 0);
+        }
     }
     if (fmt == Format::Wav || fmt == Format::H264) {
         // pixels 0xAABBGGRR are the bytes R, G, B, A: ffmpeg's "rgba"
@@ -552,7 +570,7 @@ void MediaRecorder::addFrame(const uint32_t* pixels, const int16_t* audio, size_
     lastPicture = job->picture;
     std::unique_lock<std::mutex> g(lock);
     // a new file past the limit, beginning on a key frame
-    if (!splitQueued && fileBytes + (uint64_t)(job->index - nextToWrite) * (uint64_t)w * h / 4 > SPLIT_BYTES) {
+    if (fmt != Format::Gif && !splitQueued && fileBytes + (uint64_t)(job->index - nextToWrite) * (uint64_t)w * h / 4 > SPLIT_BYTES) {
         job->newFile = true; job->key = true; splitQueued = true;
     }
     if (fmt == Format::Mjpeg || job->index % ZMBV_KEY_EVERY == 0 || !job->previous) job->key = true;
@@ -580,6 +598,11 @@ void MediaRecorder::work() {
 }
 
 void MediaRecorder::encode(Job& j) {
+    if (fmt == Format::Gif) {
+        if (gif && !gif->addFrame(j.picture->data(), w, h) && error.empty()) error = gif->error;
+        if (gif) totalBytes = gif->bytesWritten();
+        return;
+    }
     if (fmt == Format::Mjpeg) { j.video = encodeJpeg(j.picture->data(), w, h, quality); return; }
     // ZMBV: 32-bit pixels are B, G, R, 0
     const std::vector<uint32_t>& now = *j.picture;
@@ -713,6 +736,14 @@ bool MediaRecorder::openFile() {
 }
 
 void MediaRecorder::closeFile() {
+    if (fmt == Format::Gif) {
+        if (gif) {
+            if (!gif->close() && error.empty()) error = gif->error;
+            totalBytes = gif->bytesWritten();
+            gif.reset();
+        }
+        return;
+    }
     if (!file) return;
     auto patch = [&](long at, uint32_t v) { std::fseek(file, at, SEEK_SET); uint8_t b[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) }; std::fwrite(b, 1, 4, file); };
     if (fmt == Format::Wav || fmt == Format::H264) {
@@ -741,11 +772,11 @@ void MediaRecorder::closeFile() {
 }
 
 void MediaRecorder::stop() {
-    if (!running && workers.empty() && !file) return;
+    if (!running && workers.empty() && !file && !gif) return;
     {
         std::unique_lock<std::mutex> g(lock);
         // every frame given is written
-        done.wait(g, [&] { return nextToWrite >= framesAdded || fmt == Format::Wav || fmt == Format::H264 || !file; });
+        done.wait(g, [&] { return nextToWrite >= framesAdded || fmt == Format::Wav || fmt == Format::H264 || (!file && !gif); });
         quit = true;
     }
     wake.notify_all();

@@ -2912,6 +2912,7 @@ bool EmuHost::startRecording(const std::string& path, std::string& why) {
     std::string ext = std::filesystem::u8path(path).extension().u8string();
     for (char& c : ext) c = (char)std::tolower((unsigned char)c);
     const MediaRecorder::Format f = ext == ".wav" ? MediaRecorder::Format::Wav
+                                  : ext == ".gif" || recordFormat == "gif" ? MediaRecorder::Format::Gif
                                   : ext == ".mp4" || recordFormat == "h264" ? MediaRecorder::Format::H264
                                   : recordFormat == "zmbv" ? MediaRecorder::Format::Zmbv : MediaRecorder::Format::Mjpeg;
     recorder.ffmpeg = ffmpegPath.empty() ? "ffmpeg" : ffmpegPath;

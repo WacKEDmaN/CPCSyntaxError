@@ -1436,7 +1436,7 @@ void GuiShell::startRecordingDialog(bool video) {
     const std::time_t t = std::time(nullptr);
     char when[32] = "";
     if (const std::tm* tm = std::localtime(&t)) std::strftime(when, sizeof when, "_%Y%m%d_%H%M%S", tm);
-    const std::string name = host.slotProgram() + when + (!video ? ".wav" : host.recordFormat == "h264" ? ".mp4" : ".avi");
+    const std::string name = host.slotProgram() + when + (!video ? ".wav" : host.recordFormat == "gif" ? ".gif" : host.recordFormat == "h264" ? ".mp4" : ".avi");
     saver.open(video ? "Record video" : "Record sound", host.recordDir, name, [this](const std::string& p) {
         std::string why;
         if (!host.startRecording(p, why)) host.status = why;
@@ -1446,7 +1446,7 @@ void GuiShell::startRecordingDialog(bool video) {
 void GuiShell::recordMenu() {
     if (!ImGui::BeginMenu("Record", host.booted())) return;
     ImGui::BeginDisabled(host.recording());
-    if (ImGui::MenuItem(host.recordFormat == "h264" ? "Video and sound (.mp4)..." : "Video and sound (.avi)...")) startRecordingDialog(true);
+    if (ImGui::MenuItem(host.recordFormat == "gif" ? "Animated GIF (.gif)..." : host.recordFormat == "h264" ? "Video and sound (.mp4)..." : "Video and sound (.avi)...")) startRecordingDialog(true);
     if (ImGui::MenuItem("Sound only (.wav)...")) startRecordingDialog(false);
     ImGui::EndDisabled();
     if (ImGui::MenuItem("Stop recording", nullptr, false, host.recording())) host.stopRecording();
@@ -1479,6 +1479,8 @@ void GuiShell::recordMenu() {
     }
     if (ImGui::MenuItem("MJPEG (plays in most players)", nullptr, host.recordFormat == "mjpeg", !host.recording())) host.recordFormat = "mjpeg";
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Every frame a JPEG: Windows' own player plays it. About 9 MB a second.");
+    if (ImGui::MenuItem("Animated GIF (no sound)", nullptr, host.recordFormat == "gif", !host.recording())) host.recordFormat = "gif";
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Animated GIF89a, lossless palette up to 256 colours.");
     ImGui::EndMenu();
 }
 
