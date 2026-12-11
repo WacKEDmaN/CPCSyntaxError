@@ -452,7 +452,7 @@ public:
     // ---- RECORDING (core/media_recorder.h): every frame's picture and sound to a file ----
     // "mjpeg" (an AVI most players play), "zmbv" (a lossless AVI) or, by the file's name, a
     // .wav of the sound alone.
-    std::string recordFormat = "mjpeg";   // "mjpeg", "zmbv" or "h264" (ffmpeg)
+    std::string recordFormat = "mjpeg";   // "mjpeg", "zmbv", "h264" (ffmpeg) or "gif"
     std::string ffmpegPath;               // ffmpeg's program for H.264; "" = on the PATH
     // The picture a video recording takes: "shown" (as the screen shows it: the GFX9000's on
     // a switched monitor or through a Video9000, both side by side when it has a picture of its

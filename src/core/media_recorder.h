@@ -33,6 +33,8 @@
 
 namespace cpcse {
 
+class GifWriter;
+
 // A baseline JPEG of an image (pixels 0xAABBGGRR, w and h multiples of 8 not needed).
 std::vector<uint8_t> encodeJpeg(const uint32_t* pixels, int width, int height, int quality);
 // A raw deflate stream of `data` (fixed Huffman blocks, not final), ended by a sync flush
@@ -41,7 +43,8 @@ void deflateSyncFlush(const uint8_t* data, size_t size, std::vector<uint8_t>& ou
 
 class MediaRecorder {
 public:
-    enum class Format { Mjpeg, Zmbv, Wav, H264 };
+    enum class Format { Mjpeg, Zmbv, Wav, H264, Gif };
+    int gifStep = 1;                         // Gif: keep 1 frame every gifStep emulated frames
     std::string ffmpeg = "ffmpeg";           // H264: the ffmpeg program (a path, or found on the PATH)
     // ffmpeg's program when it can be run: the one given, else on the PATH; "" when none.
     static std::string findFfmpeg(const std::string& given);
@@ -71,7 +74,7 @@ public:
     std::string error;
     uint64_t frames() const { return framesAdded; }
     uint64_t bytesWritten() const { return totalBytes.load(); }
-    double seconds() const { return framesAdded * frameUs / 1e6; }
+    double seconds() const { return framesAdded * (fmt == Format::Gif ? std::max(1, gifStep) : 1) * frameUs / 1e6; }
     int filesWritten() const { return fileIndex; }
 
 private:
@@ -110,6 +113,8 @@ private:
     // H264: ffmpeg's process (its stdin takes the frames), the two temporary files
     struct Encoder;
     std::unique_ptr<Encoder> encoder;
+    std::unique_ptr<GifWriter> gif;
+    uint64_t gifSeen = 0;
     std::string tempVideo, tempAudio;
     // ffmpeg ends, the two joined into `out`; the status line's text
     static std::string finishH264(Encoder& encoder, const std::string& program, const std::string& video,

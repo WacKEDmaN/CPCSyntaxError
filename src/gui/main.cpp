@@ -44,6 +44,7 @@
 #include "app_icon_png.h"
 #include "png_decode.h"
 #include "crash_report.h"
+#include "core/gif_encode.h"
 #include "core/ultraboost.h"
 #include "core/machine_sounds.h"
 #include "gui_shell.h"
@@ -304,11 +305,14 @@ int main(int argc, char** argv) {
     {
         std::string croMode;
         bool croIgnoreHint = false, croWideRom = false;
-        std::string picoGxSd, picoGxFile, picoGxMenu; std::string shot, modelId, snaPath, saveSnaPath, dumpRamPath, diskPath, cartPath, tapePath, typeStr, keysStr; int64_t croGroup = -1; int wantCrtc = -1, wantGa = 0, frames = 200, f1at = -1; bool f1first = false; int wantRam = -1, seq = 0; bool beam = false, diag = false, gfx9000 = false, opl4 = false, playcity = false; std::string v9990Shot, video9000Shot, m4Folder, ideFolder, mouseScript, mouseInterface, cbuildPath, cbuildCpct, cbuildSdcc, wavPath, speechKind, mp3Card, dacType; int cbuildLoc = -1; bool cbuildForce = false; std::string cbuildZ88dk, sf3Usb, sf3Sd, hd20Image; int sf3RomBank = -2; bool cbuildSccz80 = false; bool cbuildUseZ88dk = false; std::string albireoArg[2], albireoUsbArg[2], albireoSerialArg, albireoSwitchArg; bool sf2 = false, sf3 = false, xmass = false, multiface = false, diskWriteBack = false, discInstant = false; int monitorHHold = std::getenv("CPCSE_MONITOR_HHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_HHOLD")) : 0; int monitorVHold = std::getenv("CPCSE_MONITOR_VHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_VHOLD")) : 0; std::vector<std::string> xroms; std::string serialLine, recordTape, tapeFast, recordPath, recordFormat = "mjpeg", recordSource = "shown", gfx9000Monitor; bool rasterOverlayOn = false; bool z80Cmos = false, gx4000Ram128 = false, plusExpansionClassic = true; std::string monitorSet; TubeKnobs monitorKnobs; std::array<int, 3> monitorIntensity = TubeKnobs().intensity;
+        std::string picoGxSd, picoGxFile, picoGxMenu; std::string shot, gifPath, modelId, snaPath, saveSnaPath, dumpRamPath, diskPath, cartPath, tapePath, typeStr, keysStr; int64_t croGroup = -1; int wantCrtc = -1, wantGa = 0, frames = 200, f1at = -1, gifFrames = 100, gifStep = 1; bool f1first = false; int wantRam = -1, seq = 0; bool beam = false, diag = false, gfx9000 = false, opl4 = false, playcity = false; std::string v9990Shot, video9000Shot, m4Folder, ideFolder, mouseScript, mouseInterface, cbuildPath, cbuildCpct, cbuildSdcc, wavPath, speechKind, mp3Card, dacType; int cbuildLoc = -1; bool cbuildForce = false; std::string cbuildZ88dk, sf3Usb, sf3Sd, hd20Image; int sf3RomBank = -2; bool cbuildSccz80 = false; bool cbuildUseZ88dk = false; std::string albireoArg[2], albireoUsbArg[2], albireoSerialArg, albireoSwitchArg; bool sf2 = false, sf3 = false, xmass = false, multiface = false, diskWriteBack = false, discInstant = false; int monitorHHold = std::getenv("CPCSE_MONITOR_HHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_HHOLD")) : 0; int monitorVHold = std::getenv("CPCSE_MONITOR_VHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_VHOLD")) : 0; std::vector<std::string> xroms; std::string serialLine, recordTape, tapeFast, recordPath, recordFormat = "mjpeg", recordSource = "shown", gfx9000Monitor; bool rasterOverlayOn = false; bool z80Cmos = false, gx4000Ram128 = false, plusExpansionClassic = true; std::string monitorSet; TubeKnobs monitorKnobs; std::array<int, 3> monitorIntensity = TubeKnobs().intensity;
         std::string hdmiShot, cpcCopyShot, cpcCopyDump;   // the Ultraboost card's HDMI picture, its CPC screen, its copy of the CPC's 64K
         bool ultraboostOn = false; std::string ultraboostRomDir;
         for (int i = 1; i < argc; i++) { std::string a = argv[i];
             if (a == "--shot" && i + 1 < argc) shot = argv[++i];
+            else if (a == "--gif" && i + 1 < argc) gifPath = argv[++i];
+            else if (a == "--gif-frames" && i + 1 < argc) gifFrames = std::max(1, std::atoi(argv[++i]));
+            else if (a == "--gif-step" && i + 1 < argc) gifStep = std::max(1, std::atoi(argv[++i]));
             else if (a == "--ram" && i + 1 < argc) wantRam = std::atoi(argv[++i]);
             else if (a == "--model" && i + 1 < argc) modelId = argv[++i];
             else if (a == "--sna" && i + 1 < argc) snaPath = argv[++i];
@@ -409,7 +413,7 @@ int main(int argc, char** argv) {
             else if (a == "--cpc-copy-shot" && i + 1 < argc) cpcCopyShot = argv[++i];
             else if (a == "--cpc-copy-dump" && i + 1 < argc) cpcCopyDump = argv[++i];
             else if (a == "--video9000-shot" && i + 1 < argc) { video9000Shot = argv[++i]; gfx9000 = true; } }
-        if (!shot.empty()) {
+        if (!shot.empty() || !gifPath.empty()) {
             attachParentConsole();
             EmuHost host; host.scanModels();
             loadMachineSounds();
@@ -887,10 +891,32 @@ int main(int argc, char** argv) {
                 std::printf("[tape] fast loading %s%s, head at block %d of %zu;%s\n", host.tapeFastLoad ? (std::to_string(host.tapeFastBaud) + " baud").c_str() : "off",
                             host.tapeInstantLoad ? ", instant" : "", deck->blockAtPosition(), deck->blocks.size(), decided.empty() ? " no block decided" : decided.c_str());
             }
-            bool ok = host.saveScreenshotBmp(shot);
-            std::printf("[shot] model=%s crtc=%d frames=%d beam=%d -> %s (%s)\n",
-                host.currentModel >= 0 ? host.models[host.currentModel].label.c_str() : "?",
-                wantCrtc, frames, beam ? 1 : 0, shot.c_str(), ok ? "ok" : "FAILED");
+            bool ok = true;
+            if (!shot.empty()) {
+                ok = host.saveScreenshotBmp(shot);
+                std::printf("[shot] model=%s crtc=%d frames=%d beam=%d -> %s (%s)\n",
+                    host.currentModel >= 0 ? host.models[host.currentModel].label.c_str() : "?",
+                    wantCrtc, frames, beam ? 1 : 0, shot.c_str(), ok ? "ok" : "FAILED");
+            }
+            if (!gifPath.empty() && host.video) {
+                GifWriter gw;
+                const int delayCs = std::max(1, 2 * gifStep);
+                bool gok = gw.open(gifPath, host.video->width, host.video->height, delayCs, true);
+                if (gok) {
+                    for (int gf = 0; gf < gifFrames; gf++) {
+                        if (gf % gifStep == 0) {
+                            host.render();
+                            if (!gw.addFrame(host.video->pixels.data(), host.video->width, host.video->height)) { gok = false; break; }
+                        }
+                        if (gf + 1 < gifFrames) host.runFrame();
+                    }
+                    if (!gw.close()) gok = false;
+                }
+                std::printf("[gif] %d frames (step %d, %d written, %.1f KB) -> %s (%s)\n",
+                    gifFrames, gifStep, gw.frameCount(), gw.bytesWritten() / 1024.0,
+                    gifPath.c_str(), gok ? "ok" : gw.error.c_str());
+                ok = ok && gok;
+            }
             return ok ? 0 : 1;
         }
     }
