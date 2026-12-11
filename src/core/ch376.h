@@ -4,8 +4,11 @@
 // albireo.html; CPCWiki "CPC CH376 USB"): the CH376 at &FE80 (data, read/write) and &FE81
 // (command write, status read), fully decoded, no mirrors. Albireo 2.0 has no UART (the
 // 1.x serial chip at &FEB0-&FEB7 is not fitted) and two solder jumpers move the CH376 to
-// &FE40/&FE41, so two boards can share one CPC; SymbOS uses one for USB storage and the
-// other for a USB mouse. The wiki says it is "unclear" how 2.0 treats interrupts, so a 2.0
+// &FE40/&FE41, so two boards can share one CPC (the wiki: one for USB storage, the other for
+// a USB mouse). MEASURED with the SymbOS 4.0 preview of 2025-03-04 (disc, hybrid disc and Plus
+// cartridge): it reads a mouse at &FE80 only, never touches &FE40, and takes a CH376 at &FE80
+// for its mouse even when nothing is in the USB port. Its start-up code and its mouse driver
+// have LD BC,&FE81 / &FE80 as constants; its Control Panel has no setting for the port. The wiki says it is "unclear" how 2.0 treats interrupts, so a 2.0
 // board has no interrupt line here: software polls the status register, as the manual's own
 // examples do. On an Albireo 1.1 (board 1 only) the CH376's INT# reaches the CPC through the
 // UART's DCD input and switch S1 (albireo_serial.h).

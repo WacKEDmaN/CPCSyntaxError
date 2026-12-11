@@ -384,7 +384,7 @@ int main(int argc, char** argv) {
             else if (a == "--wav" && i + 1 < argc) wavPath = argv[++i];        // the sound of the whole run
             else if (a == "--record" && i + 1 < argc) recordPath = argv[++i];  // the whole run to .avi (or .wav)
             else if (a == "--record-source" && i + 1 < argc) recordSource = argv[++i];   // shown (default), cpc, gfx or both
-            else if (a == "--record-format" && i + 1 < argc) recordFormat = argv[++i];   // mjpeg (default), zmbv or h264 (ffmpeg)
+            else if (a == "--record-format" && i + 1 < argc) recordFormat = argv[++i];   // mjpeg (default), zmbv, h264 (ffmpeg) or gif
             else if (a == "--m4" && i + 1 < argc) m4Folder = argv[++i];   // an M4 board, this folder its SD card
             else if (a == "--ultraboost") ultraboostOn = true;            // the Ultraboost card (and its V9990)
             else if (a == "--ultraboost-roms" && i + 1 < argc) { ultraboostRomDir = argv[++i]; ultraboostOn = true; }   // its NN_name.rom folder
@@ -406,7 +406,7 @@ int main(int argc, char** argv) {
             else if (a == "--multiface") multiface = true;                    // a Multiface II (its ROM from roms/); n in --mouse is STOP
             else if (a == "--serial" && i + 1 < argc) serialLine = argv[++i];  // the RS232C card: tcp:host:port, listen:port, com:COM3, loopback
             else if (a == "--xrom" && i + 1 < argc) xroms.push_back(argv[++i]);   // <slot>=<file>: an expansion ROM
-            else if (a == "--mouse" && i + 1 < argc) { mouseScript = argv[++i]; sf2 = true; }
+            else if (a == "--mouse" && i + 1 < argc) mouseScript = argv[++i];
             else if (a == "--mouse-interface" && i + 1 < argc) mouseInterface = argv[++i];   // amx, kempston, multiplay-a, multiplay-b
             else if (a == "--v9990-shot" && i + 1 < argc) { v9990Shot = argv[++i]; gfx9000 = true; }
             else if (a == "--hdmi-shot" && i + 1 < argc) hdmiShot = argv[++i];
@@ -434,6 +434,8 @@ int main(int argc, char** argv) {
             host.ultraboostStore = homeDir() + "ultraboost_flash.bin";   // the card's flash, kept
             if (ultraboostOn) { host.ultraboostEnabled = true; host.ultraboostRoms = ultraboostRomDir; }   // (its own V9990: --gfx9000 is the GFX9000)
             if (!mouseInterface.empty()) host.mouseInterface = mouseInterface;
+            // a --mouse script with no mouse asked for: a SYMBiFACE II's
+            if (!mouseScript.empty() && !sf3 && mouseInterface.empty() && albireoUsbArg[0] != "mouse" && albireoUsbArg[1] != "mouse") sf2 = true;
             if (sf2) host.symbifaceModule = "sf2";
             if (sf3) host.symbifaceModule = "sf3";
             if (xmass) host.symbifaceModule = "xmass";
@@ -641,14 +643,14 @@ int main(int argc, char** argv) {
                 k = e + 1;
             }
             // --mouse "w120;m-400,-400;m100,50;c;d;kEnter;s<file.bmp>": after everything else, a
-            // script for the Symbiface mouse -- wait frames, move (relative, in mouse counts),
+            // script for the mouse fitted (a SYMBiFACE's, a mouse interface's or an Albireo's; with
+            // none asked for, a SYMBiFACE II's): wait frames, move (relative, in mouse counts),
             // click, double-click, tap a key, save a screenshot -- so a desktop like SymbOS
             // can be driven with no window.
-            for (size_t k = 0; k < mouseScript.size() && host.emu && host.emu->symbifaceMouse; ) {
+            for (size_t k = 0; k < mouseScript.size() && host.emu; ) {
                 size_t e = mouseScript.find(';', k);
                 const std::string tok = mouseScript.substr(k, e == std::string::npos ? std::string::npos : e - k);
-                SymbifaceMouse* mouse = host.emu->symbifaceMouse;
-                auto click = [&]() { mouse->button(0, true); run(3); mouse->button(0, false); run(3); };
+                auto click = [&]() { host.mouseButton(0, true); run(3); host.mouseButton(0, false); run(3); };
                 if (!tok.empty()) switch (tok[0]) {
                     case 'w': run(std::atoi(tok.c_str() + 1)); break;
                     case 'm': {
@@ -656,7 +658,7 @@ int main(int argc, char** argv) {
                         std::sscanf(tok.c_str() + 1, "%d,%d", &dx, &dy);
                         // in steps a mouse would report, a frame apart
                         const int steps = std::max(1, std::max(std::abs(dx), std::abs(dy)) / 20);
-                        for (int s = 0; s < steps; s++) { mouse->move((double)dx / steps, (double)dy / steps); run(1); }
+                        for (int s = 0; s < steps; s++) { host.mouseMove((float)dx / steps, (float)dy / steps); run(1); }
                         run(2);
                         break;
                     }
@@ -672,7 +674,7 @@ int main(int argc, char** argv) {
                         break;
                     }
                     case 'c': click(); break;
-                    case 'd': mouse->button(0, true); run(1); mouse->button(0, false); run(2); mouse->button(0, true); run(1); mouse->button(0, false); run(3); break;
+                    case 'd': host.mouseButton(0, true); run(1); host.mouseButton(0, false); run(2); host.mouseButton(0, true); run(1); host.mouseButton(0, false); run(3); break;
                     case 't': typeText(tok.substr(1)); break;   // t<text>: typed (then kEnter)
                     case 'k': if (kb) {            // k<key>[+<key>...]: tap a key, or held together (kControl+kShift+kEscape)
                         std::vector<std::string> ks; std::string all = tok.substr(1);
@@ -1177,7 +1179,7 @@ int main(int argc, char** argv) {
     host.beamRenderer   = geti("beam", 0) != 0;
     {
         const std::string rf = gets("recordformat", "mjpeg");
-        host.recordFormat = rf == "h264" ? rf : "mjpeg";   // ZMBV left the menu: an old setting is MJPEG
+        host.recordFormat = rf == "h264" || rf == "gif" ? rf : "mjpeg";   // ZMBV left the menu: an old setting is MJPEG
     }
     host.ffmpegPath     = gets("ffmpeg", "");
     {

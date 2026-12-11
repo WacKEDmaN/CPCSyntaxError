@@ -700,7 +700,8 @@ public:
     void setMouseInterface(const std::string& kind);
     void applyMouseInterface();
     bool mouseInterfaceActive() const;
-    bool emulatedMouseActive() const { return symbifaceMouseActive() || mouseInterfaceActive(); }   // the host mouse is the CPC's
+    bool albireoMouseActive() const;           // an Albireo is fitted with a mouse in its USB port
+    bool emulatedMouseActive() const { return symbifaceMouseActive() || mouseInterfaceActive() || albireoMouseActive(); }   // the host mouse is the CPC's
     float mouseFracX = 0, mouseFracY = 0;      // the interfaces' fractions of a count
     void mouseMove(float dx, float dy);
     void mouseButton(int index, bool pressed);

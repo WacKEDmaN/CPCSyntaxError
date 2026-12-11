@@ -359,7 +359,8 @@ struct DevServer::Impl {
     struct GifCapture {
         bool active = false, ok = true;
         std::string path, error;
-        int remaining = 0, step = 1, seen = 0;
+        uint64_t from = 0, until = 0, next = 0;   // CPC frames (host.framesRun): first, last, the next one taken
+        int step = 1;
         GifWriter writer;
     } gifCap;
     struct ApiClient {
@@ -1306,9 +1307,9 @@ struct DevServer::Impl {
             gifCap.ok = true;
             gifCap.path = std::filesystem::absolute(path).string();
             gifCap.error.clear();
-            gifCap.remaining = gf;
             gifCap.step = st;
-            gifCap.seen = 0;
+            gifCap.from = gifCap.next = host.framesRun;
+            gifCap.until = host.framesRun + (uint64_t)gf;
             return defer("gif", 0, (long)parseCount(req, "timeout", 600000));
         }
         if (cmd == "record") {
@@ -1849,9 +1850,15 @@ struct DevServer::Impl {
 
     void tickGif() {
         if (!gifCap.active || paused() || !host.video) return;
-        if ((gifCap.seen++ % gifCap.step) == 0) {
+        // By CPC frames, not by passes of the main loop: a 60 Hz display makes more passes than
+        // the CPC makes frames, and a fast machine runs several frames in a pass (the picture
+        // then stays for all of them).
+        const uint64_t f = host.framesRun;
+        if (f >= gifCap.next && f < gifCap.until) {
+            uint64_t steps = 0;
+            while (gifCap.next <= f) { gifCap.next += (uint64_t)gifCap.step; steps++; }
             host.render();
-            if (!gifCap.writer.addFrame(host.video->pixels.data(), host.video->width, host.video->height)) {
+            if (!gifCap.writer.addFrame(host.video->pixels.data(), host.video->width, host.video->height, (int)std::min<uint64_t>(60000, steps * 2 * (uint64_t)gifCap.step))) {
                 gifCap.ok = false;
                 gifCap.error = gifCap.writer.error;
                 gifCap.writer.close();
@@ -1859,7 +1866,7 @@ struct DevServer::Impl {
                 return;
             }
         }
-        if (--gifCap.remaining <= 0) {
+        if (f >= gifCap.until) {
             if (!gifCap.writer.close()) { gifCap.ok = false; gifCap.error = gifCap.writer.error; }
             gifCap.active = false;
         }

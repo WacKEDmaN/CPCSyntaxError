@@ -1,4 +1,4 @@
-// CPCSyntaxError — self-contained animated GIF (GIF89a) writer.
+// CPCSyntaxError: self-contained animated GIF (GIF89a) writer. From Julien Cegarra (PR #6).
 // Lossless palette when a frame has <= 256 colours (every classic CPC frame);
 // 256-colour median-cut quantiser when a frame has more (Plus rasters, CRT).
 // Reuses the Global Color Table when possible, crops each frame to its changed

@@ -921,6 +921,11 @@ bool EmuHost::symbifaceMouseActive() const {
     return false;
 }
 
+bool EmuHost::albireoMouseActive() const {
+    if (emu) for (const Ch376* a : emu->albireo) if (a && a->enabled && a->usbKind() == Ch376::Usb::Mouse) return true;
+    return false;
+}
+
 void EmuHost::mouseMove(float dx, float dy) {
     if (liveInputBlocked()) return;
     if (!applyingInput) { InputEvent e; e.kind = InputEvent::MouseMove; e.x = dx; e.y = dy; timelineLog(e); }
@@ -938,7 +943,7 @@ void EmuHost::mouseMove(float dx, float dy) {
         }
     }
     // An Albireo with a USB mouse: whole counts, the fractions kept for the next move.
-    if (emu && ((albireo[0].enabled && albireo[0].usb == "mouse") || (albireo[1].enabled && albireo[1].usb == "mouse"))) {
+    if (albireoMouseActive()) {
         albireoMouseX += dx * mouseSensitivity;
         albireoMouseY += dy * mouseSensitivity;
         const int ix = (int)albireoMouseX, iy = (int)albireoMouseY;
@@ -2912,8 +2917,10 @@ bool EmuHost::startRecording(const std::string& path, std::string& why) {
     std::string ext = std::filesystem::u8path(path).extension().u8string();
     for (char& c : ext) c = (char)std::tolower((unsigned char)c);
     const MediaRecorder::Format f = ext == ".wav" ? MediaRecorder::Format::Wav
-                                  : ext == ".gif" || recordFormat == "gif" ? MediaRecorder::Format::Gif
-                                  : ext == ".mp4" || recordFormat == "h264" ? MediaRecorder::Format::H264
+                                  : ext == ".gif" ? MediaRecorder::Format::Gif
+                                  : ext == ".mp4" ? MediaRecorder::Format::H264
+                                  : recordFormat == "gif" && ext != ".avi" ? MediaRecorder::Format::Gif
+                                  : recordFormat == "h264" ? MediaRecorder::Format::H264
                                   : recordFormat == "zmbv" ? MediaRecorder::Format::Zmbv : MediaRecorder::Format::Mjpeg;
     recorder.ffmpeg = ffmpegPath.empty() ? "ffmpeg" : ffmpegPath;
     // two pictures side by side: "both", or as shown when both are on the screen: the

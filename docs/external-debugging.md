@@ -147,6 +147,8 @@ Options go before the command:
 | `type` | `text` | Typed as a person would, one key at a time (8 frames a key). `wait=1` answers when it's done. |
 | `key` | `key` | One key code: `Space`, `Enter`, `KeyA`, `Digit1`, `F1`, `ControlLeft`. Add `shift=1` for SHIFT. |
 | `screenshot` | `path` | `.png`, or `.bmp`. |
+| `gif` | `path frames step` | An animated GIF of the next `frames` CPC frames (100), one of each `step` (1). It answers when the file is complete. |
+| `record` | `action path step` | `start` records to `path` (`.gif`, `.avi`, `.mp4` or `.wav`; `step` is for a GIF); `stop` ends it. |
 | `bp` | `action addr condition` | `add`, `remove`, `clear` or `list`. `remove` and `clear` leave a GDB client's breakpoints alone. |
 | `wp` | `action start end mode` | `add`, `remove`, `clear` or `list`. `mode` is `r`, `w` or `rw` (default `w`). Use `len` instead of `end` for a length. A range stops at `&FFFF`. |
 | `disasm` | `addr count` | Each line has `addr`, `bytes`, `text` and `label`. |

@@ -518,7 +518,7 @@ void GuiShell::sectionInput(bool asMenu) {
         choiceRow(menu, mice, host.mouseInterface, [this](const char* v) { host.setMouseInterface(v); });
         ImGui::EndDisabled();
         if (sfMouse) ImGui::TextDisabled("Off: the Symbiface %s has its own mouse", host.symbifaceModule == "sf2" ? "II" : "III");
-        else if (host.mouseInterfaceActive()) ImGui::TextDisabled("Click the picture to use the mouse; F12 or the middle button lets it go.");
+        else if (host.emulatedMouseActive()) ImGui::TextDisabled("Click the picture to use the mouse; F12 or the middle button lets it go.");
     };
     if (asMenu) {
         ImGui::Separator();
@@ -780,9 +780,11 @@ void GuiShell::sectionExpansions(bool asMenu) {
     // THE ALBIREO: a CH376 with an SD card and a USB port; a second board at &FE40.
     static const Choice albUsb[2][3] = {
         { { "No USB##alb0", "none", nullptr }, { "USB stick##alb0", "stick", "A USB stick: a folder, as one FAT16 disc" },
-          { "USB mouse##alb0", "mouse", "A USB mouse: the PC's mouse (SymbOS, FutureOS)" } },
+          { "USB mouse##alb0", "mouse", "A USB mouse: the PC's mouse. SymbOS uses it: with an Albireo at &FE80\n"
+                                        "fitted, SymbOS takes this mouse and not a SYMBiFACE II's." } },
         { { "No USB##alb1", "none", nullptr }, { "USB stick##alb1", "stick", "A USB stick: a folder, as one FAT16 disc" },
-          { "USB mouse##alb1", "mouse", "A USB mouse: the PC's mouse (SymbOS, FutureOS)" } } };
+          { "USB mouse##alb1", "mouse", "A USB mouse: the PC's mouse. SymbOS 4.0 does not read this board:\n"
+                                        "for SymbOS put the mouse in Albireo 1 (&FE80)." } } };
     auto albireoBoard = [&](int b) {
         EmuHost::AlbireoBoard s = host.albireo[b];
         const char* title = b == 0 ? "Albireo 1 (&FE80)" : "Albireo 2 (&FE40)";
@@ -829,6 +831,7 @@ void GuiShell::sectionExpansions(bool asMenu) {
             if (after().smallButton("Folder...##stick")) pickStick();
             if (!s.usbFolder.empty()) ImGui::TextDisabled("  %s", s.usbFolder.c_str());
         }
+        if (s.enabled && s.usb == "mouse") ImGui::TextDisabled("  Click the picture to use the mouse; F12 or the middle button lets it go.");
         if (b == 0) {
             // the Albireo 1.1: an SC16C650B UART at &FEB0 with a USB serial link to a PC, and
             // the board's interrupts (core/albireo_serial.h)

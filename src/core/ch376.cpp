@@ -1086,6 +1086,7 @@ void Ch376::setupPacket() {
     const uint8_t* s = hostData;
     if (hostLen < 8) { complete(USB_STALL); return; }
     const int type = s[0], request = s[1], value = s[2] | s[3] << 8, length = s[6] | s[7] << 8;
+    if (traceCh376) std::printf("[ch376 %04X] setup %02X %02X %02X %02X %02X %02X %02X %02X\n", base, s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]);
     controlIn.clear();
     controlPos = 0;
     bool ok = true;

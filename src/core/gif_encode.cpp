@@ -1,4 +1,4 @@
-// CPCSyntaxError — animated GIF (GIF89a) writer (see gif_encode.h).
+// CPCSyntaxError: animated GIF (GIF89a) writer (see gif_encode.h). From Julien Cegarra (PR #6).
 #include "gif_encode.h"
 
 #include <algorithm>
@@ -278,6 +278,8 @@ void GifWriter::writeLzw(const uint8_t* indices, size_t count, int colorBits) {
             }
         }
         emit(prefix, codeBits);
+        // a decoder adds an entry for that code too: its width goes up here as in the loop
+        if (nextCode == (1 << codeBits) && codeBits < 12) codeBits++;
     }
 
     emit(eoiCode, codeBits);

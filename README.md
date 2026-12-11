@@ -9,6 +9,9 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.23.0:** the **Albireo's USB mouse** takes your PC's mouse as the other mouse interfaces do
+> (for SymbOS, put it in Albireo 1, `&FE80`), and recording to an **animated GIF**.
+
 > **New in 0.22.0:** the Ultraboost preview runs the card's new firmware (a start-up screen, fractals)
 > and has new programs: **DARK BASE** (a first-person shooter) and **SPEEDWAY** (`speedway.dsk`). The
 > program finds its `roms` folder from any start folder (a macOS app started from the Finder too).
@@ -202,7 +205,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   alone, at `&FD08`.
 - **Albireo** (one or two boards, at `&FE80` and `&FE40`): the CH376 chip with an **SD card**
   and a **USB port**. The SD card is a folder on your PC, as one FAT16 disc. The USB port
-  takes a USB stick (a folder) or a USB mouse (your PC's mouse, for SymbOS and FutureOS).
+  takes a USB stick (a folder) or a USB mouse (your PC's mouse, for SymbOS and FutureOS;
+  for SymbOS put it in the board at `&FE80`).
   UniDOS with its Albireo node finds the board, and SAVE and LOAD work on the card.
   Board 1 can be an **Albireo 1.1** with its **serial link**: an SC16C650B UART at `&FEB0`
   with a USB serial link to another computer (up to 1.5 Mbaud). The far end is the same as
@@ -307,7 +311,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   shows them as pictures. **File → Undo the last load** gives back the machine as it was.
 - **Recording** (File → Record): video and sound into an AVI as **MJPEG** (most players,
   Windows' own player too), into an MP4 as **H.264** with [ffmpeg](https://ffmpeg.org) (small
-  files: 90 seconds is about 3.5 MB), or the sound only into a WAV. The picture can be the one
+  files: 90 seconds is about 3.5 MB), into an **animated GIF** (no sound), or the sound only into a
+  WAV. The picture can be the one
   shown, the CPC, the GFX9000, both side by side, or the screen with its CRT effects. Every
   frame is recorded, also at unlimited speed.
 - **The timeline** (Machine window, on by default): a snapshot of the machine every second
@@ -533,8 +538,9 @@ cpcse.exe --shot out.bmp --model cpc6128 --frames 200 [--disk game.dsk] [--type 
           [--serial tcp:<host>:<port>|listen:<port>|com:<port>|loopback]
           [--gfx9000] [--v9990-shot gfx.bmp] [--video9000-shot mixed.bmp]
           [--opl4] [--playcity] [--speech ssa1|dktronics|lambdaspeak3] [--mp3card <folder>]
-          [--dac digiblaster|amdrum] [--wav out.wav] [--record out.avi|out.mp4|out.wav]
-          [--record-format mjpeg|h264] [--record-source shown|cpc|gfx|both]
+          [--dac digiblaster|amdrum] [--wav out.wav] [--record out.avi|out.mp4|out.gif|out.wav]
+          [--gif out.gif] [--gif-frames <n>] [--gif-step <n>]
+          [--record-format mjpeg|h264|gif] [--record-source shown|cpc|gfx|both]
           [--sf3-usb <folder>] [--sf3-sd <folder>] [--z88dk <folder>] [--sccz80]
           [--gfx9000-monitor beside|window|switch|video9000]
           [--mouse "w120;j5,60;j16,2;tDIR;kEnter;s<file.bmp>"]
@@ -549,8 +555,10 @@ cpcse.exe --shot out.bmp --model cpc6128 --frames 200 [--disk game.dsk] [--type 
   emulator saves the tape in that file.
 - `--raster-overlay` draws the raster timing overlay on the picture.
 - `--record` records the whole run: an `.avi` with picture and sound (`--record-format`
-  `mjpeg`, the default), an `.mp4` (`h264`, with ffmpeg), or a `.wav` with the sound only.
+  `mjpeg`, the default), an `.mp4` (`h264`, with ffmpeg), a `.gif`, or a `.wav` with the sound only.
   `--record-source` picks the picture.
+- `--gif out.gif` captures an animated GIF at the end of the run, with or without `--shot`:
+  `--gif-frames` CPC frames (100), one of each `--gif-step` (1).
 - `--sf3-usb` and `--sf3-sd` fit a SYMBiFACE III with that folder as its USB stick or SD card.
 - `--albireo <folder>` fits an Albireo at `&FE80` with that folder as its SD card (`-` for
   none). `--albireo-usb` gives its USB port: a folder (a USB stick), `mouse` or `none`.
@@ -821,6 +829,8 @@ licence does not cover the Amstrad firmware and the system cartridge in `roms/` 
 The CRTC data comes from the **"Amstrad CPC CRTC Compendium" by Longshot** (CC BY-NC-ND 4.0).
 His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 
+- **Renaud Guérin**: the ROM folder found from any start folder (pull request 5).
+- **Julien Cegarra**: the animated GIF recorder (pull request 6).
 - **TRONIC GPA**: the sound drop-out fix, the Plus's sound output, CRO groups on the cartridge
   bus, the virtual 256-page ROM board and the CRO loading options.
 - The assembler is **RASM by Edouard BERGE**.
