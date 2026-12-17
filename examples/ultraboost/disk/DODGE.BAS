@@ -1,7 +1,7 @@
 10 ' Game: dodge the falling blocks, on the V9990 (the blocks and you are the card's moving objects)
 20 MODE 1:PRINT "DODGE":PRINT:PRINT "Cursor keys or joystick: left, right."
 30 PRINT "Dodge the falling red blocks. More"
-40 PRINT "come, and faster, as the score goes up.":PRINT:PRINT "Press a key to start":CALL &BB18
+40 PRINT "come, and faster, as the score goes up.":PRINT:PRINT "Press a key to start":|WAITKEY
 50 DEFINT A-Z:DIM X(10),Y(10):HI=0
 55 |SMAP,1,&1C:|SMAP,2,&FC:|SDEF,0,12,8:FOR R=0 TO 7:|SROW,0,R,"111111111111":NEXT:|SDEF,1,16,8:FOR R=0 TO 7:|SROW,1,R,"2222222222222222":NEXT
 60 FOR I=0 TO 10:|OBJ,I,-1,0,0:NEXT:|GOBJS:|GFX:|GCLS,0:|GBOX,0,198,256,2,&92:|GBUF,1:P=120:SC=0:N=3:S=4

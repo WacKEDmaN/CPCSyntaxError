@@ -43,7 +43,9 @@ void hal_spi_cs(int cs, bool level);    // cs 0: GP41, 1: GP46
 // n bytes each way: w 0 sends `fill` each time; r 0 drops what comes back
 void hal_spi_xfer(const uint8_t *w, uint8_t fill, uint8_t *r, uint32_t n);
 
-// A DMA channel for card memory (PSRAM), core 0. Each call starts a transfer and returns; the
+// A DMA channel for SRAM, core 0; to or from card memory (PSRAM) the CPU does it at once instead: a
+// DMA waiting for the PSRAM held up the HDMI's channel, and the picture broke up (hal_pico.c).
+// Each call starts a transfer and returns; the
 // next call, or hal_dma_wait, waits for the last one first. Low priority: the CPC bus engine's
 // channels go first. Addresses and counts in 32-bit words (dst and src 4-aligned).
 // The emulator: done at once (memset / memcpy).

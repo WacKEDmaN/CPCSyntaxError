@@ -436,11 +436,11 @@ void GuiShell::windowGraphicsFinder() {
     {
         FlowRow row;
         row.item(field * 0.9f);
-        ImGui::SliderInt("##gfxw", &gfx.widthBytes, 1, 96, "width %d bytes");
+        ImGui::SliderInt("##gfxw", &gfx.widthBytes, 1, 96, "width %d bytes"); sliderDefault(gfx.widthBytes, GfxFinder().widthBytes);
         row.item(field * 0.9f);
-        ImGui::SliderInt("##gfxh", &gfx.height, 1, 256, "height %d lines");
+        ImGui::SliderInt("##gfxh", &gfx.height, 1, 256, "height %d lines"); sliderDefault(gfx.height, GfxFinder().height);
         row.item(field * 0.6f);
-        ImGui::SliderInt("##gfxz", &gfx.zoom, 1, 8, "zoom %dx");
+        ImGui::SliderInt("##gfxz", &gfx.zoom, 1, 8, "zoom %dx"); sliderDefault(gfx.zoom, GfxFinder().zoom);
         row.checkbox("CPC screen layout", &gfx.screenLayout);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lines &800 apart, a character row every eight, as the CRTC lays out the screen.\nOff: a tile's lines one after the other, as sprites are kept.");
         row.checkbox("CPC pixel shape", &gfx.cpcShape);

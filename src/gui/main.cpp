@@ -1241,6 +1241,9 @@ int main(int argc, char** argv) {
             host.status += "  (its folders not taken: --machine-folders takes them)";
     }
 
+    // The last disc dropped, back where it was dropped (drive A or the DSK editor).
+    shell.restoreLastDrop();
+
     // External development (devserver.h): the servers the settings ask for, then the
     // command line's --gdb/--api/--load/--watch for this session.
     DevServer& dev = shell.devServer();
@@ -1362,7 +1365,17 @@ int main(int argc, char** argv) {
             if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_CLOSE &&
                 ev.window.windowID == SDL_GetWindowID(window)) running = false;
             // a source file into its editor window, any other file as media
-            if (ev.type == SDL_DROPFILE && ev.drop.file) { if (!shell.openSourceFile(ev.drop.file)) host.loadByExtension(ev.drop.file); SDL_free(ev.drop.file); }
+            // (a disc on the DSK editor into the editor; a .zip gives up the medium in it). The
+            // drop point: the mouse now, in ImGui's coordinates (the screen's with OS windows on,
+            // else the main window's). Then the window takes the keyboard, so the CPC can be typed to.
+            if (ev.type == SDL_DROPFILE && ev.drop.file) {
+                int mx = 0, my = 0, wx = 0, wy = 0;
+                SDL_GetGlobalMouseState(&mx, &my);
+                if (!(io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)) { SDL_GetWindowPosition(window, &wx, &wy); mx -= wx; my -= wy; }
+                shell.dropFile(ev.drop.file, (float)mx, (float)my);
+                SDL_RaiseWindow(window);
+                SDL_free(ev.drop.file);
+            }
             // While grabbed, the host mouse is the CPC's mouse (a Symbiface or a mouse interface).
             if (host.mouseCaptured && !host.emulatedMouseActive()) releaseMouse();
             if (host.mouseCaptured && mouseEvent) {

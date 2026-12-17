@@ -87,6 +87,7 @@ void LogicAnalyserWindow::draw(bool* open) {
         char zl[32];
         std::snprintf(zl, sizeof zl, usPerPixel >= 1 ? "%.0f us a pixel" : "%.2f us a pixel", usPerPixel);
         if (ImGui::SliderFloat("##zoom", &zoom, -4.0f, 9.0f, zl)) usPerPixel = std::pow(2.0, (double)zoom);
+        sliderDefault(usPerPixel, 1.0);
     }
     {
         FlowRow trig;

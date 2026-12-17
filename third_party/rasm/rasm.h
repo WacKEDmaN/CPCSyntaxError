@@ -77,7 +77,14 @@ struct s_debug_error {
 struct s_debug_symbol {
         char *name;
         int v;
+        int kind; /* CPCSyntaxError: RASM_SYMBOL_LABEL, _LOCAL, _EQU, _VARIABLE or _BUILTIN */
 };
+/* CPCSyntaxError: what each exported symbol is (s_debug_symbol.kind) */
+#define RASM_SYMBOL_LABEL    0
+#define RASM_SYMBOL_LOCAL    1
+#define RASM_SYMBOL_EQU      2
+#define RASM_SYMBOL_VARIABLE 3
+#define RASM_SYMBOL_BUILTIN  4
 struct s_rasm_info {
         struct s_debug_error *error;
         int nberror,maxerror,warnerr;

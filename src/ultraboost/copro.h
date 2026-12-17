@@ -281,8 +281,19 @@ UB_EXTERN_C_BEGIN
 #define CMD_VMATH           0x18    // fn d n(2), then the inputs -> the results
 #define CMD_HELP            0x16    // part(1) width(1) n(1), then n characters of an RSX name (none: the
                                     // list) -> len(2), then len bytes of its help, wrapped to width (from 512 x part)
+#define CMD_HDMI            0x2B    // shape(1) keep(1): the picture's shape on the output: 0 4:3, 1 16:9, 2 exact
+                                    // dots (dvi.h), &FF as it is; keep 1: this shape and the output now are
+                                    // kept in flash, for every start from now on (OVF: not written)
+// The card's settings: item 0 the HDMI output (0-7), 1 the picture's shape (0-2), 2 what it shows after
+// power-on and a reset (0 the V9990, 1 the CPC's screen, 2 the CPC's but the V9990 while its display is on), 3 the start-up logo (0 off, 1 on),
+// 5 the output's rate (50 or 60: the same picture at that rate, where there is one: |GFX,60)
+#define CMD_CONFIG          0x2C    // item(1) value(1): set now; item &FF: all of them kept in flash (OVF: no such setting; not written)
+#define CMD_CONFIG_GET      0x2D    // item(1) -> value(1); item 4: 1 when the settings now are the ones kept
+#define CMD_GFX_GET         0x2E    // x(2) y(2) -> the V9990's dot there (2; 0 outside the picture)
+#define CMD_RT_PROGRESS     0x2F    // -> rows done (2, signed: -1 finished), seconds so far (a BASIC real, 5)
 #define CMD_SCREEN          0x15    // screen(1) output(1): the HDMI output shows 0 the V9990, 1 the CPC's
-                                    // own screen; output 0 720x576 50 Hz, 1 640x480 60 Hz (cpcvid.h)
+                                    // own screen; output 0-7 (dvi.h: 0 720x576 50 Hz ... 3 1280x720),
+                                    // &FF the one in use (a game leaves the monitor's choice alone)
 #define VM_VADD     1               // a b -> d: a + b
 #define VM_VSUB     2               // a b -> d: a - b
 #define VM_VMUL     3               // a b -> d: each by each
@@ -471,6 +482,10 @@ void copro_write(uint8_t p, uint8_t data);      // core 1, OUT to &FF4p
 void copro_after_read(uint8_t p);               // core 1, after IN from &FF4p
 void copro_poll(void);                          // core 1, often: results and status to the bus
 void copro_task(void);                          // core 0: runs the queued commands
+bool copro_setting_set(int item, uint8_t v);   // CMD_CONFIG's items -> false: no such item or value
+int copro_setting_get(int item);
+void copro_settings_load(void);         // power-on: the HDMI output and shape kept in flash
+bool copro_settings_save(void);         // those now into flash (core 0; CMD_HDMI, the console)
 void copro_init(void);                          // core 1 at power-on: fonts from flash
 
 // For the USB console (core 0)

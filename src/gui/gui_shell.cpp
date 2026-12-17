@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <SDL.h>              // SDL_OpenURL: the machine profiles folder
 
 #include "gui_assembler.h"
@@ -27,6 +28,9 @@
 // The logo, run-length coded (tools/make_logo.py, tools/embed_image.py)
 #include "logo_png.h"    // the logo (tools/make_logo_png.py)
 #include "png_decode.h"
+#include "zip_read.h"
+#include "rar_read.h"
+#include "core/file_write.h"
 #include "core/emulator.h"
 #include "core/memory.h"
 #include "core/video.h"
@@ -168,6 +172,7 @@ void GuiShell::loadSettings(const std::map<std::string, std::string>& ini) {
     }
     auto str = [&](const char* k, std::string& v) { auto i = ini.find(k); if (i != ini.end()) v = i->second; };
     str("csl_script", cslScript); str("csl_out", cslOut); str("csl_diskdir", cslDiskDir);
+    str("lastdrop", lastDropPath); str("lastdrop_to", lastDropTarget);
     auto ci = ini.find("csl_crtc"); if (ci != ini.end()) cslCrtc = std::atoi(ci->second.c_str());
     assembler->loadSettings(ini);
     cWindow->loadSettings(ini);
@@ -181,6 +186,7 @@ void GuiShell::saveSettings(std::ostream& out) const {
     for (const auto& p : panels) out << p.iniKey << "=" << (p.open ? 1 : 0) << "\n";
     out << "statusbar=" << (showStatusBar ? 1 : 0) << "\n";
     out << "fullscreenpicture=" << (fullscreenPictureOnly ? 1 : 0) << "\n";
+    out << "lastdrop=" << lastDropPath << "\nlastdrop_to=" << lastDropTarget << "\n";
     out << "timing_nops=" << (timingNops ? 1 : 0) << "\n";
     out << "gfx_window_scale=" << gfxWindowScale << "\n";
     out << "gfx_source=" << gfx.source << "\ngfx_format=" << gfx.format << "\ngfx_palette=" << gfx.palette
@@ -569,7 +575,10 @@ void GuiShell::screenPicture(const ShellFrameInfo& info) {
             mouseCaptureRequested = true;
         if (host.lightgunActive() && !gfxOnMain) lightgunFromScreen(ox, oy, drawW, drawH, info.textureWidth, info.textureHeight);
         if (screenHovered && ImGui::IsMouseDoubleClicked(0) && !host.emulatedMouseActive() && !host.lightgunActive()
-            && toggleFullscreen) toggleFullscreen();
+            && toggleFullscreen) {
+            toggleFullscreen();
+            if (!host.fullscreen) focusCpcScreen();   // back in the window: the keys still go to the CPC
+        }
     }
 }
 
@@ -849,7 +858,9 @@ void GuiShell::monitorSetItems(bool asMenu) {
 void GuiShell::monitorSyncItems() {
     int hhold = host.monitorHHold, vhold = host.monitorVHold;
     fitNextItemWidth(160, "H. Hold");
-    if (ImGui::SliderInt("H. Hold", &hhold, -79, 79)) host.setMonitorHolds(hhold, vhold);
+    bool hMoved = ImGui::SliderInt("H. Hold", &hhold, -79, 79);
+    hMoved |= sliderDefault(hhold, 0);
+    if (hMoved) host.setMonitorHolds(hhold, vhold);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("The horizontal oscillator's free-running period against\n"
                           "the CPC's 64 usec line, in Pixel-M2 per line. 0 is a set\n"
@@ -857,7 +868,9 @@ void GuiShell::monitorSyncItems() {
                           "of the control is 14500 Hz (+79). Turned too far, the\n"
                           "set can no longer hold the line.");
     fitNextItemWidth(160, "V. Hold");
-    if (ImGui::SliderInt("V. Hold", &vhold, -50, 50)) host.setMonitorHolds(hhold, vhold);
+    bool vMoved = ImGui::SliderInt("V. Hold", &vhold, -50, 50);
+    vMoved |= sliderDefault(vhold, 0);
+    if (vMoved) host.setMonitorHolds(hhold, vhold);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("The vertical oscillator's free-running period, in lines.\n"
                           "0 is the set as calibrated. Turned too far, it no longer\n"
@@ -873,6 +886,7 @@ void GuiShell::monitorFrontItems() {
     bool changed = false;
     fitNextItemWidth(160, "Brightness");
     changed |= ImGui::SliderInt("Brightness", &k.brightness, 0, 100);
+    changed |= sliderDefault(k.brightness, TubeKnobs().brightness);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip(set && set->hasContrast
                           ? "The knob on the front of the set: it moves the black level.\n"
@@ -885,6 +899,7 @@ void GuiShell::monitorFrontItems() {
     if (set && set->hasContrast) {
         fitNextItemWidth(160, "Contrast");
         changed |= ImGui::SliderInt("Contrast", &k.contrast, 0, 100);
+        changed |= sliderDefault(k.contrast, TubeKnobs().contrast);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("The monochrome sets' second knob: the picture's gain.\n"
                               "100 is full. With brightness and contrast both at 0 the\n"
@@ -903,6 +918,7 @@ void GuiShell::monitorFrontItems() {
         for (size_t c = 0; c < 3; c++) {
             fitNextItemWidth(160, names[c]);
             moved |= ImGui::SliderInt(names[c], &rgb[c], 0, 200, "%d %%");
+            moved |= sliderDefault(rgb[c], (int)MONITOR_INTENSITY_DEFAULT);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("This channel's intensity on the output, kept for this\n"
                                   "monitor set only. 100 %% is unchanged. Ctrl+click to type.");
@@ -1073,6 +1089,7 @@ void GuiShell::machineProfileFolderQuestion() {
     const char* title = "Machine profile: folders###profilefolders";
     if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
     ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Appearing);
+    centreNextModal(title);
     if (!ImGui::BeginPopupModal(title, nullptr)) return;
     {
     WrapText wrapText;                         // (ends with this block, before the popup does)
@@ -1552,6 +1569,7 @@ void GuiShell::windowMachine() {
             float pct = host.speed * 100.0f;
             ImGui::SetNextItemWidth(-1);
             if (ImGui::SliderFloat("##speed", &pct, 25.0f, 400.0f, "speed %.0f%%", ImGuiSliderFlags_Logarithmic)) host.speed = pct / 100.0f;
+            sliderDefault(host.speed, 1.0f);
             // the timeline: rewind (Ctrl+Left) and the debugger's way back
             checkboxWrapped("Timeline: rewind (Ctrl+Left) and step back", &host.timelineEnabled);
             if (ImGui::IsItemHovered())
@@ -1565,6 +1583,7 @@ void GuiShell::windowMachine() {
                 FlowRow row;
                 row.field(150.0f, "##tlbudget");
                 ImGui::SliderInt("##tlbudget", &host.timelineBudgetMB, 32, 1024, "up to %d MB", ImGuiSliderFlags_Logarithmic);
+                sliderDefault(host.timelineBudgetMB, EmuHost::DEFAULT_TIMELINE_BUDGET_MB);
                 char rec[96];
                 std::snprintf(rec, sizeof rec, "%zu s held, %.0f MB", t.snapshots * (size_t)host.timelineInterval / 50, (double)t.bytes / (1024.0 * 1024.0));
                 row.textDisabled(rec);
@@ -1618,6 +1637,7 @@ void GuiShell::windowMedia() {
                 fitNextItemWidth(160, "##discturbo");
                 const char* shown = host.discTurbo <= 1 ? "off (real speed)" : host.discTurbo >= EmuHost::TAPE_TURBO_UNLIMITED ? "unlimited" : "%dx";
                 ImGui::SliderInt("##discturbo", &host.discTurbo, 1, EmuHost::TAPE_TURBO_UNLIMITED, shown, ImGuiSliderFlags_AlwaysClamp);
+                sliderDefault(host.discTurbo, 1);
             }
             textWrappedDisabled("Turbo: the whole machine runs faster while the disc drive works. Every loader works with it.");
             if (checkboxWrapped("Instant loading", &host.discInstantLoad)) host.applyTapeOptions();
@@ -1743,6 +1763,110 @@ bool GuiShell::openSourceFile(const std::string& path) {
     return true;
 }
 
+namespace {
+std::string lowerExtension(const std::string& path) {
+    std::string ext = std::filesystem::u8path(path).extension().u8string();
+    for (char& c : ext) c = (char)std::tolower((unsigned char)c);
+    return ext;
+}
+bool isDiscFile(const std::string& ext) { return ext == ".dsk" || ext == ".edsk" || ext == ".hfe" || ext == ".ipf"; }
+bool isMediumFile(const std::string& ext) {
+    return isDiscFile(ext) || ext == ".cpr" || ext == ".cro" || ext == ".xpr" || ext == ".sna" ||
+           ext == ".cdt" || ext == ".tzx" || ext == ".tap" || ext == ".wav";
+}
+} // namespace
+
+std::string GuiShell::mediumFromDrop(const std::string& path, std::string& why) {
+    namespace fs = std::filesystem;
+    const std::string kind = lowerExtension(path);
+    if (kind != ".zip" && kind != ".rar") return path;
+    const std::string shown = fs::u8path(path).filename().u8string();
+    // the archive's first medium: its name in the archive, and its bytes (a zip's only when
+    // they are needed; a RAR's come with its name)
+    std::string inside;
+    std::vector<uint8_t> data;
+    bool haveData = false;
+    int media = 0;
+    std::vector<uint8_t> zip;
+    std::vector<ZipEntry> entries;
+    const ZipEntry* pick = nullptr;
+    if (kind == ".zip") {
+        std::error_code ec;
+        const auto size = fs::file_size(fs::u8path(path), ec);
+        if (ec || size > 512u * 1024u * 1024u) { why = "Cannot read " + path; return ""; }
+        std::ifstream f(fs::u8path(path), std::ios::binary);
+        zip.resize((size_t)size);
+        if (!f || !f.read((char*)zip.data(), (std::streamsize)zip.size())) { why = "Cannot read " + path; return ""; }
+        if (!zipList(zip, entries, why)) { why = shown + ": " + why; return ""; }
+        for (const ZipEntry& e : entries) {
+            if (e.name.empty() || e.name.back() == '/' || !isMediumFile(lowerExtension(e.name))) continue;
+            media += 1;
+            if (!pick) pick = &e;
+        }
+        if (pick) inside = pick->name;
+    } else {
+        std::string reason;
+        if (rarFirstFile(path, [](const std::string& n) { return isMediumFile(lowerExtension(n)); }, inside, data, media,
+                         ZIP_ENTRY_LIMIT, reason)) haveData = true;
+        else if (media > 0) { why = shown + ": " + reason; return ""; }
+        else if (reason != "nothing in it to load") { why = shown + ": " + reason; return ""; }
+    }
+    if (inside.empty()) { why = shown + " has no disc, cartridge, snapshot or tape in it"; return ""; }
+    // Only the file's own name, so no "../" in the archive can write outside the folder.
+    std::string name = inside.substr(inside.find_last_of('/') + 1);
+    for (char& c : name) if (c == ':' || c == '\\' || (unsigned char)c < 32) c = '_';
+    const fs::path folder = fs::u8path(homeDir()) / "unzipped" / fs::u8path(path).stem();
+    const fs::path out = folder / fs::u8path(name);
+    // An unpacked disc keeps what the CPC wrote to it: unpacked again only when the archive is newer.
+    std::error_code ec;
+    const bool fresh = fs::exists(out, ec) && fs::last_write_time(out, ec) >= fs::last_write_time(fs::u8path(path), ec) && !ec;
+    if (!fresh) {
+        if (!haveData && !zipExtract(zip, *pick, data, why)) return "";
+        fs::create_directories(folder, ec);
+        std::string err;
+        if (!writeFileSafely(out.u8string(), data.data(), data.size(), &err)) { why = "Cannot unpack " + name + ": " + err; return ""; }
+    }
+    if (media > 1) host.status = name + " (the first of " + std::to_string(media) + " media in the " + kind.substr(1) + ")";
+    return out.u8string();
+}
+
+bool GuiShell::dropFile(const std::string& path, float x, float y) {
+    if (openSourceFile(path)) return true;
+    std::string why;
+    const std::string medium = mediumFromDrop(path, why);
+    if (medium.empty()) { host.status = why; return false; }
+    const std::string ext = lowerExtension(medium);
+    // a disc dropped on the DSK editor (shown, not a hidden tab) goes into the editor
+    ImGuiWindow* editor = ImGui::FindWindowByName("DSK editor");
+    const bool onEditor = editor && editor->WasActive && !editor->Hidden && editor->Rect().Contains(ImVec2(x, y));
+    if (isDiscFile(ext) && onEditor && dskEditor) {
+        if (!dskEditor->openFile(medium)) { host.status = dskEditor->status; return false; }
+        focusWindowNextFrame = "DSK editor";
+        lastDropPath = path; lastDropTarget = "editor";
+        return true;
+    }
+    const std::string note = host.status;
+    if (!host.loadByExtension(medium)) return false;
+    if (note.find("the first of") != std::string::npos) host.status += "  (" + note + ")";
+    if (isDiscFile(ext)) { lastDropPath = path; lastDropTarget = "screen"; }
+    focusCpcScreen();
+    return true;
+}
+
+void GuiShell::restoreLastDrop() {
+    if (lastDropPath.empty()) return;
+    std::error_code ec;
+    if (!std::filesystem::exists(std::filesystem::u8path(lastDropPath), ec)) return;
+    std::string why;
+    const std::string medium = mediumFromDrop(lastDropPath, why);
+    if (medium.empty()) return;
+    if (lastDropTarget == "editor") {
+        if (dskEditor && dskEditor->openFile(medium)) panelOpen("DSK editor") = true;
+    } else if (host.diskPath[0].empty()) {     // a disc from the command line or the settings comes first
+        host.loadDiskFile(medium, 0);
+    }
+}
+
 void GuiShell::windowAbout() {
     if (!showAbout) return;
     // 640 wide, and as tall as its text on every frame (a height of 0 fits the content), so
@@ -1776,6 +1900,7 @@ void GuiShell::windowAbout() {
         ImGui::TextWrapped("Thanks to Fran Gallego for cpctelera and Arnaud6128 for cpctelera_next");
         ImGui::Separator();
         ImGui::TextWrapped("User interface: Dear ImGui (MIT) on SDL2.");
+        ImGui::TextWrapped("RAR archives: UnRAR by Alexander Roshal (RARLAB, freeware).");
     }
     ImGui::End();
 }

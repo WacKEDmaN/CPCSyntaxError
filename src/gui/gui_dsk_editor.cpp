@@ -513,7 +513,7 @@ void DskEditorWindow::tabTracks() {
     { char l[48]; std::snprintf(l, sizeof l, "(N %d is %d)", s.n, 128 << std::min(7, s.n & 7)); copies.textDisabled(l); }
     copies.spacing = 18.0f;
     selCopy = std::clamp(selCopy, 0, std::max(0, (int)s.data.size() - 1));
-    if (s.data.size() > 1) { copies.field(80, "copy"); ImGui::SliderInt("copy", &selCopy, 0, (int)s.data.size() - 1); }
+    if (s.data.size() > 1) { copies.field(80, "copy"); ImGui::SliderInt("copy", &selCopy, 0, (int)s.data.size() - 1); sliderDefault(selCopy, 0); }
     copies.spacing = -1.0f;
     if (copies.button("Add a copy (weak)")) { s.data.push_back(s.data.empty() ? Bytes() : s.data[(size_t)selCopy]); selCopy = (int)s.data.size() - 1; disk->modified = true; }
     ImGui::BeginDisabled(s.data.size() < 2);
@@ -681,6 +681,7 @@ void DskEditorWindow::popups() {
     if (openFormatPopup) { ImGui::OpenPopup("Format track"); openFormatPopup = false; }
     if (openRenamePopup) { ImGui::OpenPopup("Rename file"); openRenamePopup = false; }
 
+    centreNextModal("New disc", true);
     if (ImGui::BeginPopupModal("New disc", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         fitNextItemWidth(320, "format");
         if (ImGui::BeginCombo("format", newPreset < (int)presets.size() ? presets[(size_t)newPreset].name.c_str() : "custom")) {
@@ -713,6 +714,7 @@ void DskEditorWindow::popups() {
         ImGui::EndPopup();
     }
 
+    centreNextModal("Format track", true);
     if (ImGui::BeginPopupModal("Format track", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("Cylinder %d, side %d: every sector it has now is lost.", selCyl, selSide);
         geometryFields(formatGeometry, formatInterleave, sizeof formatInterleave, false);
@@ -733,6 +735,7 @@ void DskEditorWindow::popups() {
         ImGui::EndPopup();
     }
 
+    centreNextModal("Rename file", true);
     if (ImGui::BeginPopupModal("Rename file", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         fitNextItemWidth(160, "name.ext");
         const bool enter = ImGui::InputText("name.ext", renameBuf, sizeof renameBuf, ImGuiInputTextFlags_EnterReturnsTrue);

@@ -122,6 +122,7 @@ void v9990_task(void) {
     long long target = at + SLICE_CYCLES < now ? at + SLICE_CYCLES : now;
     if (chip->commandStatus & 1) changes++;      // a command (LMMV ...) running: VRAM changing
     chip->advanceTo(target);
+    if (chip->pictureMoved) { chip->pictureMoved = false; changes++; }   // (a still picture drawn while it was moved: draw it again)
     hal_v9990_unlock();
     dirty = true;
 #endif
@@ -174,25 +175,34 @@ uint32_t v9990_field(void) { return chip ? chip->fieldsDone : 0; }
 // stop. Not in an interlaced mode, whose two fields differ.
 bool v9990_picture_still(uint32_t since) {
     static bool was_splash = true;      // (the start-up screen moves, and when it ends the V9990's picture is drawn)
-    if (splash_on || was_splash) { was_splash = splash_on; return false; }
+    if (splash_on) { was_splash = true; return changes == since && splash_still(); }
+    if (was_splash) { was_splash = false; return false; }
     return changes == since && !(chip && (chip->reg(7) & 0x02));
 }
 
-static uint32_t line[2048];             // (renderLine's colours: both row drawers')
+#define LINE_DOTS 1152                  // (the most a mode shows: B7's 1024 and its borders)
+static uint32_t *const line = UB_V9990_NS::v9990LineWork;   // LINE_DOTS of them (renderLine's colours; the core's own row work too)
+void v9990_new_picture(void) {          // a new picture: the scroll it shows, taken now
+    if (!chip) return;
+    hal_v9990_lock();
+    chip->externalScrollLatch = true;
+    chip->applyQueuedScroll();
+    chip->scrollAYHigh = chip->reg(18);
+    chip->scrollBYHigh = chip->reg(22);
+    hal_v9990_unlock();
+    render_frames++;
+}
 void v9990_render_row(uint8_t *dst, int width, int row, int rows) {
-    if (splash_on) { splash_row(dst, width, row, rows); return; }   // the start-up screen (splash.c)
-    if (chip && row == 0) {             // a new picture: the scroll it shows, taken now
-        hal_v9990_lock();
-        chip->externalScrollLatch = true;
-        chip->applyQueuedScroll();
-        chip->scrollAYHigh = chip->reg(18);
-        chip->scrollBYHigh = chip->reg(22);
-        hal_v9990_unlock();
-        render_frames++;
+    if (splash_on) {                    // the start-up screen (splash.c): the row made apart, then put
+        uint8_t *const b = (uint8_t *)line;   // in the frame buffer whole (painted there, the scan-out
+        splash_row(b, width, row, rows);      // caught rows with the background but no logo yet: flicker)
+        if (dst != b) for (int x = 0; x < width; x++) dst[x] = b[x];
+        return;
     }
-    if (!chip || !chip->displaying()) { for (int x = 0; x < width; x++) dst[x] = 0; return; }
+    if (row == 0) v9990_new_picture();
+    if (!chip || !chip->displaying() || chip->rasterStale()) { for (int x = 0; x < width; x++) dst[x] = 0; return; }
     const int lines = chip->raster.visibleLines(), dots = chip->raster.visibleDots();
-    if (dots <= 0 || dots > 2048 || lines <= 0) return;
+    if (dots <= 0 || dots > LINE_DOTS || lines <= 0) return;
     const int vline = lines > rows ? row + (lines - rows) / 2 : row * lines / rows;
     if (chip->renderLine332(vline, dst, width)) return;      // the bit-map modes: the fast way
     // NTSC is 240 lines (14 + 212 + 14) to the output's 240 rows; PAL's 290 (41 + 212 + 37)
@@ -210,35 +220,110 @@ bool v9990_narrow(void) {               // (RGB332 shows BD8's and the palettes'
     const int dots = chip->raster.visibleDots(), bpp = chip->bitsPerDot(), plan = chip->reg(13) >> 6;
     return dots > 0 && dots <= 320 && (bpp == 16 || (bpp == 8 && plan >= 2));
 }
+static int depth_now(void);
+int v9990_depth(void) {
+    static int was;
+    if (!chip || splash_on || !chip->displaying()) return was = 0;
+    if (chip->rasterStale()) return was;        // (the new mode's from the next field on)
+    return was = depth_now();
+}
+static int depth_now(void) {
+    const int dots = chip->raster.visibleDots(), bpp = chip->bitsPerDot(), plan = chip->reg(13) >> 6;
+    if (dots <= 0 || dots > LINE_DOTS) return 0;
+    if (chip->reg(6) >> 6 < 2 || bpp < 8 || (bpp == 8 && plan == 0)) return 2;
+    if (bpp == 8 && plan == 1) return 0;
+    return dots <= 320 ? 1 : 3;
+}
+uint32_t v9990_depth_key(void) {
+    return chip ? (uint32_t)chip->reg(6) | (uint32_t)chip->reg(7) << 8 | (uint32_t)chip->reg(13) << 16 | (uint32_t)chip->reg(8) << 24 : 0;
+}
+void v9990_palette15(uint16_t *lut) {
+    for (int i = 0; i < 64; i++) {
+        const uint8_t *p = chip ? chip->palette.data() + 4 * i : nullptr;
+        const unsigned r = p ? p[0] & 31 : 0, g = p ? p[1] & 31 : 0, b = p ? p[2] & 31 : 0;
+        lut[i] = (uint16_t)(g << 10 | r << 5 | b);
+    }
+}
+void v9990_render_index(uint8_t *dst, int width, int row, int rows) {
+    if (row == 0) v9990_new_picture();
+    const int lines = chip ? chip->raster.visibleLines() : 0, dots = chip ? chip->raster.visibleDots() : 0;
+    if (splash_on || !chip || !chip->displaying() || chip->rasterStale() || dots <= 0 || dots > LINE_DOTS || lines <= 0) {
+        for (int x = 0; x < width; x++) dst[x] = 64;
+        return;
+    }
+    const int vline = lines > rows ? row + (lines - rows) / 2 : row * lines / rows;
+    if (chip->renderLine332(vline, dst, width, true)) return;
+    // the pattern modes, cursors: the whole colours, each then found in the palette (by a hash of it:
+    // 64 colours in 128 places; a colour that comes again at once, straight)
+    static uint16_t pal[64];
+    static uint8_t at[128];                     // an entry + 1, 0 none
+    #define HASH(c) (((c) ^ (c) >> 6 ^ (c) >> 11) & 127u)
+    if (row == 0) {
+        v9990_palette15(pal);
+        for (int i = 0; i < 128; i++) at[i] = 0;
+        for (int i = 0; i < 64; i++) {
+            unsigned h = HASH(pal[i]);
+            while (at[h] && pal[at[h] - 1] != pal[i]) h = (h + 1) & 127;
+            if (!at[h]) at[h] = (uint8_t)(i + 1);
+        }
+    }
+    chip->renderLine(vline, line);
+    uint32_t last = 0xFFFFFFFFu;
+    uint8_t v = 64;
+    for (int x = 0; x < width; x++) {
+        const uint32_t c = line[x * dots / width] & 0xFFFFFFu;
+        if (c != last) {
+            const unsigned d = (c >> 8 & 0xF8) << 7 | (c & 0xF8) << 2 | c >> 19;
+            unsigned h = HASH(d);
+            while (at[h] && pal[at[h] - 1] != d) h = (h + 1) & 127;
+            v = at[h] ? (uint8_t)(at[h] - 1) : 64;
+            last = c;
+        }
+        dst[x] = v;
+    }
+}
 void v9990_render_row16(uint16_t *dst, int width, int row, int rows) {
     uint8_t *const b8 = (uint8_t *)line;        // (1024 of the shared line's bytes)
-    if (splash_on || !chip || !chip->displaying()) {    // the start-up screen, black: from the 8-bit row
+    if (splash_on || !chip || !chip->displaying() || chip->rasterStale()) {    // the start-up screen, black: from the 8-bit row
         if (width > 1024) width = 1024;
         v9990_render_row(b8, width, row, rows);
         for (int x = 0; x < width; x++) {
             const unsigned c = b8[x], r = c >> 5, g = c >> 2 & 7, b = c & 3;
-            dst[x] = (uint16_t)((r * 31 / 7) << 11 | (g * 63 / 7) << 5 | b * 31 / 3);
+            dst[x] = (uint16_t)((g * 31 / 7) << 10 | (r * 31 / 7) << 5 | b * 31 / 3);
         }
         return;
     }
-    if (row == 0) {                     // a new picture: the scroll it shows, taken now
-        hal_v9990_lock();
-        chip->externalScrollLatch = true;
-        chip->applyQueuedScroll();
-        chip->scrollAYHigh = chip->reg(18);
-        chip->scrollBYHigh = chip->reg(22);
-        hal_v9990_unlock();
-        render_frames++;
-    }
+    if (row == 0) v9990_new_picture();
+    v9990_live_row(dst, width, row, rows);
+}
+static int vline_of(int row, int rows) {
+    const int lines = chip->raster.visibleLines();
+    return lines > rows ? row + (lines - rows) / 2 : row * lines / rows;
+}
+// where row's image row is in VRAM, when that is the slow (PSRAM) part: dvi.c fetches it ahead by DMA
+bool v9990_live_source(int row, int rows, const uint8_t **even, const uint8_t **odd, int *bytes, int *base) {
+    if (!chip || !chip->displaying() || chip->rasterStale()) return false;
+    int n = 0;
+    const int b = chip->rowBase(vline_of(row, rows), &n);
+    if (b < 0 || n > 1024) return false;
+    *even = &chip->vram[(size_t)(b >> 1)]; *odd = &chip->vram[(size_t)(0x40000 + (b >> 1))];
+    *bytes = n / 2; *base = b;
+    uint8_t *fast, *slow;
+    v9990_vram_regions(&fast, &slow);
+    return !(fast && *even >= fast && *even < fast + 0x20000);
+}
+void v9990_live_row(uint16_t *dst, int width, int row, int rows) { v9990_live_row_from(dst, width, row, rows, nullptr, nullptr, -1); }
+void v9990_live_row_from(uint16_t *dst, int width, int row, int rows, const uint8_t *s0, const uint8_t *s1, int sbase) {
+    if (!chip || !chip->displaying() || chip->rasterStale()) { for (int x = 0; x < width; x++) dst[x] = 0; return; }
     const int lines = chip->raster.visibleLines(), dots = chip->raster.visibleDots();
-    if (dots <= 0 || dots > 2048 || lines <= 0) return;
+    if (dots <= 0 || dots > LINE_DOTS || lines <= 0) return;
     const int vline = lines > rows ? row + (lines - rows) / 2 : row * lines / rows;
-    if (chip->renderLine565(vline, dst, width)) return;
-    chip->renderLine(vline, line);      // YJK, the pattern modes, cursors: the whole colour, then RGB565
+    if (chip->renderLine15(vline, dst, width, s0, s1, sbase)) return;
+    chip->renderLine(vline, line);      // YJK, the pattern modes, cursors: the whole colour, then 5 bits each
     for (int x = 0; x < width; x++) {
         const uint32_t c = line[x * dots / width];
         const uint32_t r = c & 0xff, g = c >> 8 & 0xff, b = c >> 16 & 0xff;
-        dst[x] = (uint16_t)((r & 0xf8) << 8 | (g & 0xfc) << 3 | b >> 3);
+        dst[x] = (uint16_t)((g & 0xf8) << 7 | (r & 0xf8) << 2 | b >> 3);
     }
 }
 uint8_t *v9990_vram_at(uint32_t phys) { return chip ? &chip->vram[phys & 0x7FFFF] : nullptr; }

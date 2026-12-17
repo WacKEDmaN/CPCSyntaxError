@@ -102,9 +102,11 @@ public:
     // head steps and insert, and the keyboard's clicks. Not the CPC's sound chip.
     bool driveSounds = true;
     bool keySounds = false;
-    float mechanicsVolume = 0.5f;
+    static constexpr float DEFAULT_MECHANICS_VOLUME = 0.5f;
+    float mechanicsVolume = DEFAULT_MECHANICS_VOLUME;
     std::array<bool, 512> keyHeld{};   // SDL scancodes down, so a key repeat does not click
-    float masterVolume = 0.6f;
+    static constexpr float DEFAULT_MASTER_VOLUME = 0.6f;
+    float masterVolume = DEFAULT_MASTER_VOLUME;
     // Each sound source's own level under the master volume, 0..2 (1 = as the device puts it
     // out): the CPC's AY, the printer-port DAC, the speech synthesisers, LambdaSpeak 3's MP3
     // module, the SYMBiFACE III's sound card, the PlayCity and the OPL4.
@@ -181,24 +183,25 @@ public:
     // Fast loading (CPCTapeDrive::fastLoad): the blocks only the firmware reads play at
     // tapeFastBaud; the others (custom and protected loaders) at their own speed.
     bool tapeFastLoad = true;
-    int tapeFastBaud = 3000;
+    static constexpr int DEFAULT_TAPE_FAST_BAUD = 3000;
+    int tapeFastBaud = DEFAULT_TAPE_FAST_BAUD;
     // Instant loading (CPCTapeDrive::instantLoad): the firmware's records straight into memory.
     bool tapeInstantLoad = false;
 
     // speed / display preferences (read by the shell)
-    float speed = 1.0f;                     // 0.25 .. 4.0
+    float speed = 1.0f;                     // 0.25 .. 4.0 (1 = the default, a real CPC)
     bool turbo = false;                      // run uncapped
     // Tape turbo: while the tape is moving (PLAY or REC down, the motor on) the whole machine
     // runs this many times faster -- the loader sees nothing different, only the clock on the
     // wall does. 1 = off; TAPE_TURBO_UNLIMITED = as fast as this computer goes.
     static constexpr int TAPE_TURBO_UNLIMITED = 21;
-    int tapeTurbo = 1;
+    int tapeTurbo = 1;                      // 1 = off, the default
     bool tapeTurboActive() const;
     // Disc turbo: while the disc controller works (a command or a seek now, or in the last
     // 0.3 s), and for 1.5 s after the motor starts (AMSDOS waits for the disc to come up to
     // speed), the whole machine runs this many times faster. Every loader sees nothing
     // different, protected ones too. 1 = off; TAPE_TURBO_UNLIMITED = as fast as it goes.
-    int discTurbo = 1;
+    int discTurbo = 1;                      // 1 = off, the default
     bool discTurboActive() const;
     int discTurboFactor() const;           // discTurbo, or unlimited when only instant loading is on
     // Instant disc loading (GX4000::discInstant): a file the firmware loads in one piece
@@ -333,7 +336,7 @@ public:
     void applyHd20();
     void setSf3Folder(bool usb, const std::string& folder);   // the USB stick (true) or the SD card
     void rescanIde();
-    float mouseSensitivity = 1.0f;
+    float mouseSensitivity = 1.0f;          // the default
 
     // last operation status line for the UI
     std::string status = "No machine booted.";
@@ -539,7 +542,8 @@ public:
     // machine's setup (model, RAM, chips, cards, media) or a reset starts it again.
     bool timelineEnabled = false;          // off by default: it holds up to timelineBudgetMB of snapshots
     int timelineInterval = 50;            // frames between snapshots (a second)
-    int timelineBudgetMB = 256;
+    static constexpr int DEFAULT_TIMELINE_BUDGET_MB = 256;
+    int timelineBudgetMB = DEFAULT_TIMELINE_BUDGET_MB;
     struct TimelineInfo { uint64_t oldest = 0, now = 0, liveEnd = 0; size_t snapshots = 0, inputs = 0, bytes = 0; };
     TimelineInfo timelineInfo() const;
     void timelineClear();

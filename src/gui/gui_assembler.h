@@ -61,6 +61,8 @@ public:
     void setSyntax(int s) { syntax = s; }        // RASM_SYNTAX_*
     int syntaxMode() const { return syntax; }
     const std::string& resultSummary() const { return summary; }
+    // The Symbols tab's Kind of a name ("label", "local", "EQU", "variable", "RASM"; "" unknown).
+    const char* symbolKindOf(const std::string& name) const { return symbolKindName(symbolKind(name)); }
     float& zoom() { return editorZoom; }        // the editor's text size (Ctrl+wheel)
     bool assembledOk() const { return lastOk; }
     int errorCount() const { return (int)messages.size(); }
@@ -109,6 +111,7 @@ private:
         struct Error { int line = 0; std::string file, text; };
         std::vector<Error> errors;
         std::vector<std::pair<std::string, int>> symbols;
+        std::unordered_map<std::string, int> symbolKinds;   // name -> RASM_SYMBOL_* (the built-in RASM only)
         // file empty: memory, through the RAM configuration; else WinAPE's WRITE / SAVE file,
         // on drive A's disc (direct) or in the source's folder
         ~AsmRun() { if (worker.joinable()) worker.join(); }
@@ -198,6 +201,14 @@ private:
     std::vector<Message> messages;
     std::set<int> errorLines;
     std::vector<std::pair<std::string, int>> symbols;
+    // What each symbol is, for the Symbols tab's Kind column: label, local, EQU, variable, or
+    // RASM's own (PI, ASSEMBLER_RASM). Empty after a C build or a separate rasm program.
+    std::unordered_map<std::string, int> symbolKinds;
+    int symbolKind(const std::string& name) const { const auto k = symbolKinds.find(name); return k == symbolKinds.end() ? -1 : k->second; }
+    static const char* symbolKindName(int kind) {
+        static const char* const names[] = { "label", "local", "EQU", "variable", "RASM" };
+        return kind >= 0 && kind < 5 ? names[kind] : "";
+    }
     std::string summary = "Nothing assembled yet.";
     bool lastOk = false;
     char symbolFilter[64] = {0};

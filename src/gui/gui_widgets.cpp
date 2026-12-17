@@ -1,5 +1,6 @@
 // CPCSyntaxError GUI — shared widgets. See gui_widgets.h.
 #include "gui_widgets.h"
+#include "imgui_internal.h"   // centreNextModal: the window being drawn and its viewport
 
 #include <algorithm>
 #include <cmath>
@@ -534,10 +535,24 @@ void FileBrowser::openDir(const std::string& t, const std::string& startDir, std
     nameBuf[0] = 0; visible = true; requestOpen = true;
     view.relist();
 }
+void centreNextModal(const char* title, bool ofThisWindow) {
+    if (!ImGui::IsPopupOpen(title)) return;
+    const ImGuiWindow* here = ImGui::GetCurrentWindowRead();
+    const ImGuiViewport* vp = ofThisWindow && here && here->WasActive && here->Viewport ? here->Viewport : ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    const ImGuiWindow* modal = ImGui::FindWindowByName(title);
+    if (!modal || !modal->WasActive) {            // opening: in that desktop window, not larger than it
+        ImGui::SetNextWindowViewport(vp->ID);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(std::max(200.0f, vp->WorkSize.x), std::max(150.0f, vp->WorkSize.y)));
+    }
+}
+
 void FileBrowser::draw() {
     if (requestOpen) { ImGui::OpenPopup(title.c_str()); requestOpen = false; }
     if (!visible) return;
     ImGui::SetNextWindowSize(ImVec2(640, 460), ImGuiCond_FirstUseEver);
+    centreNextModal(title.c_str());
     if (!ImGui::BeginPopupModal(title.c_str(), &visible)) return;
     namespace fs = std::filesystem;
     std::string clicked;
@@ -588,6 +603,7 @@ void SaveDialog::draw() {
     if (requestOpen) { ImGui::OpenPopup(title.c_str()); requestOpen = false; }
     if (!visible) return;
     ImGui::SetNextWindowSize(ImVec2(640, 420), ImGuiCond_FirstUseEver);
+    centreNextModal(title.c_str());
     if (!ImGui::BeginPopupModal(title.c_str(), &visible)) return;
     namespace fs = std::filesystem;
     // the folder to save in, browsed as the Open dialog's; a file clicked takes its name

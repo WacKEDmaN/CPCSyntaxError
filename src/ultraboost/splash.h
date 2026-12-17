@@ -9,9 +9,13 @@ extern "C" {
 #endif
 
 extern volatile bool splash_on;
+extern volatile bool splash_wanted;      // the start-up screen plays (CMD_CONFIG: can be turned off)
 void splash_restart(void);                                  // the CPC's /RESET: again from the start
 void splash_end(void);                                      // the CPC has started using the card
-void splash_row(uint8_t *dst, int width, int row, int rows); // a row of the frame buffer (RGB332)
+// a row of the frame buffer (RGB332). Painted in layers (the background, then the logo): not
+// straight into a buffer being shown, whose picture would flicker
+void splash_row(uint8_t *dst, int width, int row, int rows);
+bool splash_still(void);                                    // the last picture drawn was the finished logo
 
 extern const uint8_t splash_key;
 extern const int splash_logo_w, splash_logo_h;

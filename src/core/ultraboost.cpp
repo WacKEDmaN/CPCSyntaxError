@@ -20,6 +20,7 @@
 #include "roms_builtin.h"
 #include "v9990_port.h"
 #include "cpcvid.h"
+#include "dvi.h"            // (the picture's size on the output: dvi_picture)
 
 // ---------------------------------------------------------------- the host's bus + HAL
 // What bus.c and hal_pico.c are on the card.
@@ -39,7 +40,7 @@ constexpr uint8_t kEepromAddr = 0x50;
 std::vector<uint8_t> eeprom(256, 0xFF);
 uint8_t eepromPtr = 0;
 // The frame store dvi.c lends cpcvid on the card (the frame buffer less the CPC's line buffers)
-std::vector<uint8_t> cpcStore(153600 - 2 * (8 + 2 + 1 + 720 + 2) * 4);
+std::vector<uint8_t> cpcStore(153600 - 2 * (8 + 2 + 1 + 1280 + 2) * 4);
 }
 
 // An event's time as the card's clock would give it (CPCVID_TICK_HZ): the hardware's microseconds,
@@ -294,51 +295,99 @@ bool UltraboostCard::hdmiShowsCpc() const { return enabled && cpcvid_screen != 0
 bool UltraboostCard::hdmiShowsSplash() const { return enabled && splash_on; }
 const uint8_t* UltraboostCard::cpcCopy() const { return cardMemory.data() + CPCVID_MEM; }
 
-// As dvi.c sends it: 720x576, 640x480 or 800x600 (|SCREEN's o): the CPC's 720 x 288 lines, each
-// twice (centred in a black border at 800x600, the middle 640 x 240 at 640x480), or the V9990's
+// As dvi.c sends it: 720x576, 640x480 or 800x600 (|SCREEN's o): the CPC's 768 x 288 lines, each
+// twice (centred in a black border at 800x600, the middle 720 x 288 or 640 x 240 at the smaller two,
+// or all of it made to fit: dvi_cpc_fit), or the V9990's
 // 640x240 frame buffer, each line twice, centred with a black border
 void UltraboostCard::hdmiPicture(std::vector<uint32_t>& px, int& w, int& h, bool cpc) const {
-    static const int ow[3] = { 720, 640, 800 }, oh[3] = { 576, 480, 600 };
-    const int o = cpcvid_output < 3 ? cpcvid_output : 0;
-    w = ow[o]; h = oh[o];
+    static const int ow[4] = { 720, 640, 800, 1280 }, oh[4] = { 576, 480, 600, 720 };
+    const int o = cpcvid_output < DVI_OUTPUTS ? cpcvid_output : 0;
+    w = ow[dvi_size(o)]; h = oh[dvi_size(o)];
     px.assign((size_t)w * (size_t)h, 0);
-    if (cpc || cpcvid_screen) {
-        const int cw = std::min(w, (int)CPCVID_W), x0 = (CPCVID_W - cw) / 2, bx = (w - cw) / 2;
-        const int y0 = (CPCVID_H - h / 2) / 2;
-        std::vector<uint32_t> line((size_t)cw);
-        for (int y = 0; y < h / 2; y++) {
-            const int cy = y + y0;
+    const int shape = cpcvid_shape < 3 ? cpcvid_shape : 0;
+    auto mean = [](uint32_t a, uint32_t b, uint32_t m) { return (a & b) + (((a ^ b) & m) >> 1); };
+    if (cpc || cpcvid_screen) {         // (at 1280x720 all of it, border and all, as high as the output: 960 or 1280 across)
+        const bool fit = dvi_cpc_fit(o, shape, cpcvid_edges);
+        const int wide = fit && o == 1 ? w : dvi_cpc_width(o, shape);
+        const int cw = wide || fit ? (int)CPCVID_W : std::min(w, (int)CPCVID_W), x0 = (CPCVID_W - cw) / 2, pw = wide ? wide : std::min(w, cw), bx = (w - pw) / 2;
+        const int y0 = wide ? 0 : (CPCVID_H - h / 2) / 2;
+        std::vector<uint32_t> line((size_t)cw), full((size_t)pw);
+        int was = -1;
+        for (int y = 0; y < h; y++) {
+            const int cy = (wide ? y * CPCVID_H / h : y / 2) + y0;
             if (cy < 0 || cy >= CPCVID_H) continue;     // (the border above and below)
-            cpcvid_render_line(cy, line.data(), x0, cw);
-            for (int k = 0; k < 2; k++) std::copy(line.begin(), line.end(), px.begin() + (size_t)(2 * y + k) * (size_t)w + (size_t)bx);
+            if (cy != was) {
+                was = cy;
+                cpcvid_render_line(cy, line.data(), x0, cw);
+                const uint32_t m = 0xFEFEFE;            // (the dots as dvi.c's prepare_pair makes them)
+                size_t at = 0;
+                if (pw == cw) full = line;
+                else if (fit) {                         // two dots made one in every 16 (720) or six (640)
+                    const size_t g = w == 720 ? 16 : 6, j = w == 720 ? 6 : 2;
+                    for (size_t x = 0; x < line.size(); x++) {
+                        if (x % g == j) { full[at++] = mean(line[x], line[x + 1], m); x++; }
+                        else full[at++] = line[x];
+                    }
+                } else if (pw == 1280) for (size_t x = 0; x < line.size(); x += 3) {   // five for three
+                    const uint32_t a = line[x], b = line[x + 1], c = line[x + 2];
+                    full[at++] = a; full[at++] = mean(a, mean(a, b, m), m); full[at++] = b; full[at++] = mean(mean(b, c, m), c, m); full[at++] = c;
+                } else for (size_t x = 0; x < line.size(); x += 4) {                   // five for four
+                    full[at++] = line[x]; full[at++] = line[x + 1]; full[at++] = mean(line[x + 1], line[x + 2], m); full[at++] = line[x + 2]; full[at++] = line[x + 3];
+                }
+            }
+            std::copy(full.begin(), full.end(), px.begin() + (size_t)y * (size_t)w + (size_t)bx);
         }
         return;
     }
     std::vector<uint8_t> row(640);
-    const int ox = (w - 640) / 2, oy = (h - 480) / 2;
-    if (v9990_narrow()) {               // a narrow picture: 320 x 240 at 16 bits (RGB565), each dot twice across (dvi.c)
-        std::vector<uint16_t> r16(320);
+    int pw, ph;
+    dvi_picture(o, shape, &pw, &ph);    // (its size there: dvi.h)
+    const int ox = (w - pw) / 2, oy = (h - ph) / 2;
+    // a row of 640 dots as dvi.c widens it: the raw dots (15 bits or RGB332: `low` without each gun's lowest
+    // bit), then their colours, on every output line that shows the row
+    auto put = [&](int r, const auto& dots, uint32_t low, auto colour) {
+        std::vector<uint32_t> d;
+        const int g = pw == 960 ? 2 : pw == 800 ? 4 : pw == 720 ? 8 : 0;
+        for (int x = 0; x < 640; x++) {
+            const uint32_t a = dots[(size_t)x];
+            d.push_back(a);
+            if (pw == 1280) d.push_back(a);
+            else if (g == 2 && !(x & 1)) d.push_back(mean(a, dots[(size_t)x + 1], low));
+            else if (g > 2 && x % g == g - 1) d.push_back(x < 639 ? mean(a, dots[(size_t)x + 1], low) : a);
+        }
+        for (int y = 0; y < ph; y++)
+            if (y * 240 / ph == r) for (int x = 0; x < pw; x++) px[(size_t)(oy + y) * (size_t)w + (size_t)(ox + x)] = colour(d[(size_t)x]);
+    };
+    auto col15 = [](uint32_t c) { return (c >> 5 & 31) * 255 / 31 << 16 | (c >> 10 & 31) * 255 / 31 << 8 | (c & 31) * 255 / 31; };
+    std::vector<uint16_t> r16(640);
+    if (v9990_narrow()) {               // a narrow picture: 320 x 240 at 16 bits (G5 R5 B5), each dot twice across (dvi.c)
         for (int r = 0; r < 240; r++) {
             v9990_render_row16(r16.data(), 320, r, 240);
-            for (int x = 0; x < 640; x++) {
-                const uint16_t c = r16[(size_t)(x / 2)];
-                const uint32_t red = (uint32_t)((c >> 11) * 255 / 31), green = (uint32_t)((c >> 5 & 63) * 255 / 63), blue = (uint32_t)((c & 31) * 255 / 31);
-                const uint32_t rgb = red << 16 | green << 8 | blue;
-                for (int k = 0; k < 2; k++) px[(size_t)(oy + 2 * r + k) * (size_t)w + (size_t)(ox + x)] = rgb;
-            }
+            for (int x = 639; x >= 0; x--) r16[(size_t)x] = r16[(size_t)(x / 2)];
+            put(r, r16, 0x7BDE, col15);
         }
+        return;
+    }
+    const int depth = v9990_depth();
+    if (depth == 2) {                   // the palette modes: entries, their own colours looked up as a line goes out
+        uint16_t lut[256] = {};
+        v9990_palette15(lut);
+        for (int r = 0; r < 240; r++) {
+            v9990_render_index(row.data(), 640, r, 240);
+            for (int x = 0; x < 640; x++) r16[(size_t)x] = lut[row[(size_t)x]];
+            put(r, r16, 0x7BDE, col15);
+        }
+        return;
+    }
+    if (depth == 3) {                   // a wide picture at 16 bits (the card makes its lines live)
+        for (int r = 0; r < 240; r++) { v9990_render_row16(r16.data(), 640, r, 240); put(r, r16, 0x7BDE, col15); }
         return;
     }
     for (int r = 0; r < 240; r++) {
         v9990_render_row(row.data(), 640, r, 240);
-        for (int x = 0; x < 640; x++) {
-            // the card's DVI dot, as the HSTX sends it (dvi.c: lane 2 = TX2 = red takes bits 5-7):
-            // red in bits 5-7, green in bits 2-4, blue in bits 0-1
-            const uint8_t c = row[(size_t)x];
-            const uint32_t red = (uint32_t)((c >> 5) * 255 / 7), green = (uint32_t)((c >> 2 & 7) * 255 / 7), blue = (uint32_t)((c & 3) * 255 / 3);
-            const uint32_t rgb = red << 16 | green << 8 | blue;   // 0x00RRGGBB
-            for (int k = 0; k < 2; k++) px[(size_t)(oy + 2 * r + k) * (size_t)w + (size_t)(ox + x)] = rgb;
-        }
+        // the card's DVI dot, as the HSTX sends it (dvi.c: lane 2 = TX2 = red takes bits 5-7):
+        // red in bits 5-7, green in bits 2-4, blue in bits 0-1 -> 0x00RRGGBB
+        put(r, row, 0xDA, [](uint32_t c) { return (c >> 5) * 255 / 7 << 16 | (c >> 2 & 7) * 255 / 7 << 8 | (c & 3) * 255 / 3; });
     }
 }
 

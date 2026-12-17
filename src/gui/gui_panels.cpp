@@ -4,6 +4,7 @@
 // Each section is drawn both inside the Settings window and as a menu of its own on the
 // menu bar: plain widgets work in either, only the widths differ.
 #include "gui_shell.h"
+#include "core/asic.h"
 #include "core/machine_sounds.h"
 
 #include "imgui.h"
@@ -211,15 +212,15 @@ void GuiShell::sectionVideo(bool asMenu) {
         { "Scanlines", "scanlines", "Dark lines between the CPC's lines" },
         { "None", "none", nullptr } };
     choiceRow(asMenu, patterns, look.crtPattern, [&look](const char* v) { look.crtPattern = v; });
-    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderFloat("##mask", &look.crtMask, 0.0f, 1.0f, "slot mask %.2f");
-    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderInt("##masksize", &look.crtMaskSize, 1, 4, "stripe %d px");
+    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderFloat("##mask", &look.crtMask, 0.0f, 1.0f, "slot mask %.2f"); sliderDefault(look.crtMask, ScreenLook().crtMask);
+    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderInt("##masksize", &look.crtMaskSize, 1, 4, "stripe %d px"); sliderDefault(look.crtMaskSize, ScreenLook().crtMaskSize);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The width of one phosphor stripe on your screen: a triad is three.");
     if (asMenu) ImGui::MenuItem("Turn the mask 90 degrees", nullptr, &look.crtMaskTurned);
     else checkboxWrapped("Turn the mask 90 degrees", &look.crtMaskTurned);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The stripes across the screen and the slots in rows,\nnot the stripes up and down.");
-    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderFloat("##scan", &look.crtScanline, 0.0f, 1.0f, "scanlines %.2f");
-    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderFloat("##bloom", &look.crtBloom, 0.0f, 1.0f, "bloom %.2f");
-    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderFloat("##blur", &look.crtBlur, 0.0f, 1.0f, "blur %.2f");
+    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderFloat("##scan", &look.crtScanline, 0.0f, 1.0f, "scanlines %.2f"); sliderDefault(look.crtScanline, ScreenLook().crtScanline);
+    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderFloat("##bloom", &look.crtBloom, 0.0f, 1.0f, "bloom %.2f"); sliderDefault(look.crtBloom, ScreenLook().crtBloom);
+    ImGui::SetNextItemWidth(itemWidth(asMenu)); ImGui::SliderFloat("##blur", &look.crtBlur, 0.0f, 1.0f, "blur %.2f"); sliderDefault(look.crtBlur, ScreenLook().crtBlur);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The beam's spot is round and soft: the pixels' edges soften, as on a tube.\n0 = sharp.");
     ImGui::EndDisabled();
 
@@ -293,6 +294,7 @@ void GuiShell::crtFilterItems(bool asMenu) {
         ImGui::SetNextItemWidth(itemWidth(asMenu));
         ImGui::SliderInt((std::string("##crtfilter.") + s.key).c_str(), &(f.*s.field), s.min, s.max, format.c_str(),
                          ImGuiSliderFlags_AlwaysClamp);
+        sliderDefault(f.*s.field, CrtFilterSettings().*s.field);
     };
     auto stage = [&](bool signal) {
         for (int i = 0; i < CRT_FILTER_SLIDER_COUNT; i++) {
@@ -335,6 +337,7 @@ void GuiShell::sectionAudio(bool asMenu) {
     float volPct = host.masterVolume * 100.0f;
     ImGui::SetNextItemWidth(itemWidth(asMenu));
     if (ImGui::SliderFloat("##vol", &volPct, 0.0f, 100.0f, "volume %.0f%%")) host.masterVolume = volPct / 100.0f;
+    sliderDefault(host.masterVolume, EmuHost::DEFAULT_MASTER_VOLUME);
     // Each source under the master volume, up to twice its own level; a right click sets 100%.
     if (asMenu) ImGui::Separator(); else sectionHeading("Sound sources");
     for (const auto& s : EmuHost::soundLevels()) {
@@ -344,7 +347,7 @@ void GuiShell::sectionAudio(bool asMenu) {
         const std::string format = std::string(s.name) + (fitted ? " %.0f%%" : " %.0f%% (off)");
         ImGui::SetNextItemWidth(itemWidth(asMenu));
         if (ImGui::SliderFloat((std::string("##vol_") + s.key).c_str(), &pct, 0.0f, 200.0f, format.c_str())) v = pct / 100.0f;
-        if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) v = 1.0f;
+        sliderDefault(v, 1.0f);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s: 0 to 200%% of its own level (right click: 100%%)%s", s.name, fitted ? "" : "\nNot fitted now: the level is kept for when it is.");
     }
     // The machine's own noises, not its sound chip: synthesised, mixed beside the AY.
@@ -358,6 +361,7 @@ void GuiShell::sectionAudio(bool asMenu) {
     float mechPct = host.mechanicsVolume * 100.0f;
     ImGui::SetNextItemWidth(itemWidth(asMenu));
     if (ImGui::SliderFloat("##mechvol", &mechPct, 0.0f, 100.0f, "noises %.0f%%")) host.mechanicsVolume = mechPct / 100.0f;
+    sliderDefault(host.mechanicsVolume, EmuHost::DEFAULT_MECHANICS_VOLUME);
     // The DACs sit on the printer port, so they share its one socket with the printers.
     if (asMenu) ImGui::Separator(); else sectionHeading("Printer-port DAC");
     static const Choice dacs[] = {
@@ -502,7 +506,9 @@ void GuiShell::sectionInput(bool asMenu) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The arrow keys, Ctrl and Alt are CPC joystick 1 (and not keys)");
     float sens = host.mouseSensitivity;
     ImGui::SetNextItemWidth(itemWidth(asMenu));
-    if (ImGui::SliderFloat("##sens", &sens, 0.1f, 4.0f, "mouse sensitivity %.2f")) host.setMouseSensitivity(sens);
+    bool sensMoved = ImGui::SliderFloat("##sens", &sens, 0.1f, 4.0f, "mouse sensitivity %.2f");
+    sensMoved |= sliderDefault(sens, 1.0f);
+    if (sensMoved) host.setMouseSensitivity(sens);
 
     // THE MOUSE INTERFACE: one at a time, and none while a Symbiface II/III brings its own.
     static const Choice mice[] = {
@@ -541,7 +547,9 @@ void GuiShell::sectionInput(bool asMenu) {
             char id[16]; std::snprintf(id, sizeof id, "##adc%d", ch);
             char fmt[24]; std::snprintf(fmt, sizeof fmt, "ADC%d  %%d", ch);
             ImGui::SetNextItemWidth(asMenu ? 220.0f : -1.0f);
-            if (ImGui::SliderInt(id, &v, 0, 63, fmt)) host.setAnalogue(ch, v);
+            bool moved = ImGui::SliderInt(id, &v, 0, 63, fmt);
+            moved |= sliderDefault(v, (int)PlusAsic::ANALOGUE_IDLE[(size_t)ch]);
+            if (moved) host.setAnalogue(ch, v);
         }
         if (ImGui::Button("Centre all")) for (int ch = 0; ch < 8; ch++) host.setAnalogue(ch, 32);
         ImGui::EndDisabled();
@@ -1058,6 +1066,7 @@ void GuiShell::sectionTape(bool asMenu) {
         row.place(200.0f);
         ImGui::SetNextItemWidth(-1);
         changed |= ImGui::SliderInt("##tapefastbaud", &baud, CPCTapeDrive::FAST_BAUD_MIN, CPCTapeDrive::FAST_BAUD_MAX, shown, ImGuiSliderFlags_AlwaysClamp);
+        changed |= sliderDefault(baud, EmuHost::DEFAULT_TAPE_FAST_BAUD);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("The speed of the fast blocks. Each tape has its own speed: a block at\n"
                               "1000 baud plays 3x faster at 3000, a block at 2000 baud 1.5x.\n"
@@ -1177,6 +1186,7 @@ void GuiShell::tapeDeckControls(bool asMenu) {
         ImGui::SetNextItemWidth(-1);
         const char* shown = host.tapeTurbo <= 1 ? "off (real speed)" : host.tapeTurbo >= EmuHost::TAPE_TURBO_UNLIMITED ? "unlimited" : "%dx";
         ImGui::SliderInt("##tapeturbo", &host.tapeTurbo, 1, EmuHost::TAPE_TURBO_UNLIMITED, shown, ImGuiSliderFlags_AlwaysClamp);
+        sliderDefault(host.tapeTurbo, 1);
     }
     // any block
     if (in && blocks > 0) {
@@ -1363,6 +1373,7 @@ void GuiShell::romPrompt() {
         ImGui::CloseCurrentPopup();
     };
     ImGui::SetNextWindowSize(ImVec2(560, 0), ImGuiCond_Appearing);
+    centreNextModal(title);
     if (ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextWrapped("%s", need->blurb);
         ImGui::Spacing();
@@ -1457,10 +1468,11 @@ const V9990Picture* GuiShell::gfxPictureTexture() {
 // does (PAL 288 lines across 52 us of each line, NTSC 240 across 52.66 us), so the shape
 // is the picture's visible time against the lines it shows, from the V9990's own timing (a
 // B1 PAL picture, 290 lines in 52.9 us, is 1.35:1; B0/B2/B4, 53.6 us, are a little wider).
-// B5 and B6 (24 and 31 kHz) go to a monitor that fills its 4:3 screen with them.
+// B5 and B6 (24 and 31 kHz) go to a monitor that fills its 4:3 screen with them. The
+// Ultraboost's HDMI does too, but its 1280x720 outputs go to a 16:9 one.
 float GuiShell::gfxPictureAspect(const V9990Picture& pic) {
     if (pic.lines <= 0 || pic.spanUs <= 0) return 4.0f / 3.0f;
-    if (pic.spanUs < 40.0) return 4.0f / 3.0f;
+    if (pic.spanUs < 40.0) return pic.width * 9 == pic.height * 16 ? 16.0f / 9.0f : 4.0f / 3.0f;
     const bool pal = pic.lines > 260;
     const double tvLines = pal ? 288.0 : 240.0, tvUs = pal ? 52.0 : 52.66;
     return (float)(4.0 / 3.0 * (pic.spanUs / tvUs) * (tvLines / pic.lines));
@@ -1715,7 +1727,8 @@ void GuiShell::windowUltraboost() {
         else {
             const ImVec2 avail = ImGui::GetContentRegionAvail();
             const float textH = ImGui::GetTextLineHeightWithSpacing();
-            const float h = std::max(1.0f, std::min(avail.y - textH, avail.x * 0.75f)), w = h * 4.0f / 3.0f;
+            const float shape = gfxPictureAspect(*pic);
+            const float h = std::max(1.0f, std::min(avail.y - textH, avail.x / shape)), w = h * shape;
             const ImVec2 at = ImGui::GetCursorScreenPos();
             if (host.videoMonitorIsUltraboost()) {
                 drawGfxMonitor(ImGui::GetWindowDrawList(), at.x + (avail.x - w) * 0.5f, at.y, w, h);   // the monitor's look

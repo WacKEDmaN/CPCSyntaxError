@@ -121,7 +121,9 @@ static int fixed_len(uint8_t op) {
     case CMD_NOP: case CMD_VERSION: case CMD_ZBUF_CLEAR: case CMD_MAT_IDENTITY: return 0;
     case CMD_SET_VIEWPORT: return 8;
     case CMD_TEX_SIZE: return 2;
-    case CMD_SCREEN: return 2;
+    case CMD_SCREEN: case CMD_HDMI: case CMD_CONFIG: return 2;
+    case CMD_CONFIG_GET: return 1;
+    case CMD_GFX_GET: return 4;
     case CMD_HELP: return 3;                            // header (variable): part width n, then n name bytes
     case CMD_SET_VGA_MODE: return 1;
     case CMD_CPC_POKE: return 3;
@@ -345,8 +347,8 @@ static uint32_t var_total(int op, const uint8_t *h) {
 // same three. Measured on the card (2026-11-29). Every command takes longer by the difference.
 #define TM_DVI_SHARE_BENCH  0.012
 static double tm_dvi_share(void) {
-    static const double cpc[3] = { 0.385, 0.358, 0.472 }, v9990[3] = { 0.012, 0.022, 0.025 };
-    const unsigned o = cpcvid_output < 3 ? cpcvid_output : 0;
+    static const double cpc[DVI_OUTPUTS] = { 0.387, 0.366, 0.506, 0.571, 0.571, 0.688, 0.477, 0.688 }, v9990[DVI_OUTPUTS] = { 0.012, 0.022, 0.025, 0.087, 0.087, 0.10, 0.02, 0.10 };   // (2026-12-12)
+    const unsigned o = cpcvid_output < DVI_OUTPUTS ? cpcvid_output : 0;
     return cpcvid_screen ? cpc[o] : v9990[o];
 }
 // The bench (copro_timing.h) ran at 384 MHz (2026-12-06); the firmware runs at SYS_CLOCK_KHZ
@@ -1820,7 +1822,53 @@ static void font_save(int n) {
     if (!hal_store_write(FONT_STORE + (uint32_t)n * 4096u, rec, 4096)) flags |= COPRO_ST_OVF;
 }
 
+// The card's settings (CMD_CONFIG) kept in flash: "UBH1", output, shape, what starts, the logo
+// (&FF, as in a record from before there were those: the usual)
+#define SET_STORE (8u * 4096u)                  // (after the fonts' eight)
+void copro_settings_load(void) {                // power-on (the card: main.c, before the DVI starts)
+    const uint8_t *r = hal_store_read(SET_STORE);
+    if (!r || memcmp(r, "UBH1", 4) != 0) return;
+    cpcvid_output = r[4] < DVI_OUTPUTS ? r[4] : 0;
+    cpcvid_shape = r[5] < 3 ? r[5] : 0;
+    cpcvid_start = r[6] < 3 ? r[6] : 0;
+    splash_wanted = r[7] != 0;
+    if (!splash_wanted) splash_on = false;
+}
+bool copro_setting_set(int item, uint8_t v) {
+    switch (item) {
+    case 0: if (v >= DVI_OUTPUTS) return false; cpcvid_output = v; return true;
+    case 1: if (v > 2) return false; cpcvid_shape = v; return true;
+    case 2: if (v > 2) return false; cpcvid_start = v; return true;
+    case 3: if (v > 1) return false; splash_wanted = v != 0; return true;
+    case 5: if (v != 50 && v != 60) return false; cpcvid_output = (uint8_t)dvi_at_rate(cpcvid_output, v); return true;
+    default: return false;
+    }
+}
+int copro_setting_get(int item) {
+    switch (item) {
+    case 0: return cpcvid_output;
+    case 1: return cpcvid_shape;
+    case 2: return cpcvid_start;
+    case 3: return splash_wanted;
+    case 5: return dvi_rate(cpcvid_output);
+    case 4: {
+        const uint8_t *r = hal_store_read(SET_STORE);
+        if (!r || memcmp(r, "UBH1", 4) != 0) return !cpcvid_output && !cpcvid_shape && !cpcvid_start && splash_wanted;
+        return r[4] == cpcvid_output && r[5] == cpcvid_shape && (r[6] < 3 ? r[6] : 0) == cpcvid_start && (r[7] != 0) == splash_wanted;
+    }
+    default: return -1;
+    }
+}
+bool copro_settings_save(void) {
+    uint8_t *rec = copro_scratch();
+    memset(rec, 0xFF, 4096);
+    memcpy(rec, "UBH1", 4);
+    rec[4] = cpcvid_output; rec[5] = cpcvid_shape; rec[6] = cpcvid_start; rec[7] = splash_wanted;
+    return hal_store_write(SET_STORE, rec, 4096);
+}
+
 void copro_init(void) {                        // power-on: the fonts saved in flash
+    copro_settings_load();
     font_have = 0;
     for (int n = 1; n <= 7; n++) {
         const uint8_t *r = hal_store_read(FONT_STORE + (uint32_t)n * 4096u);
@@ -4063,7 +4111,31 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         break;
     }
     case CMD_SET_VGA_MODE: (void)a8(); break;
-    case CMD_SCREEN: { const uint8_t s = a8(), o = a8(); cpcvid_screen = s ? 1 : 0; cpcvid_output = o < DVI_OUTPUTS ? o : 0; break; }
+    case CMD_SCREEN: { const uint8_t s = a8(), o = a8(); cpcvid_auto = 0; cpcvid_screen = s ? 1 : 0; if (o != 0xFF) cpcvid_output = o < DVI_OUTPUTS ? o : 0; break; }
+
+    case CMD_HDMI: {
+        const uint8_t s = a8(), keep = a8();
+        if (s < 3) cpcvid_shape = s;
+        if (keep == 1 && !copro_settings_save()) flags |= COPRO_ST_OVF;
+        break;
+    }
+
+    case CMD_CONFIG: {
+        const uint8_t item = a8(), v = a8();
+        if (item == 0xFF ? !copro_settings_save() : !copro_setting_set(item, v)) flags |= COPRO_ST_OVF;
+        break;
+    }
+    case CMD_CONFIG_GET: {
+        const int v = copro_setting_get(a8());
+        if (v < 0) flags |= COPRO_ST_OVF;
+        out_int(v < 0 ? 0 : v, 1, false);
+        break;
+    }
+    case CMD_GFX_GET: {
+        const int x = s16(), y = s16();
+        out_int(x >= 0 && y >= 0 && x < v9990_image_width() && y < v9990_image_height() ? (int64_t)v9990_get_dot(x, y) : 0, 2, false);
+        break;
+    }
 
     // ---- CPC canvas
     case CMD_CPC_POKE: { const uint16_t a = a16(); const uint8_t v = a8(); canvas_put(a, v); break; }
@@ -4966,6 +5038,7 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         rt_start(x, y, w, h, rays, step);
         break;
     }
+    case CMD_RT_PROGRESS: res16((uint16_t)(rt_y >= 0 ? rt_rows_done : 65535)); vout_real((double)rt_elapsed_us() / 1e6); break;
     case CMD_RT_STATUS: out_int(rt_y >= 0 ? rt_rows_done : 65535, 2, false); out_int(rt_elapsed_us(), 4, false); break;
 
     case CMD_GFX_SCROLL_XY: {
@@ -5209,7 +5282,18 @@ uint32_t copro_fractal_iters(void) { return m_iters; }
 int copro_tex_log2w(int slot) { return slot >= 0 && slot < TEXS_MAX ? texs_wl[slot] : -1; }
 void copro_bench_canvas(uint8_t rom) { canvas = rom_canvas(rom); canvas_r1 = 40; canvas_new = true; }
 
+// The HDMI by itself (cpcvid_auto): the V9990's picture once its display has been on for 40 ms, the CPC's
+// once it has been off that long (a program setting a mode turns it off and on)
+static void auto_screen(void) {
+    static uint32_t since;
+    const uint32_t now = (uint32_t)(hal_now_cycles() / 4);
+    const bool cpc = !(v9990_get_reg(8) & 0x80);
+    if (cpc == (cpcvid_screen != 0)) since = now;
+    else if (now - since > 40000u) cpcvid_screen = cpc;
+}
+
 void UB_HOT(copro_task)(void) {
+    if (cpcvid_auto) auto_screen();
     if (flip_wait) {                            // GFX_FLIP: nothing more until the picture has it
         // shown (the display has started a picture since) and paced by the chip's own
         // fields: 50 or 60 a second whatever rate the card's DVI output runs at
@@ -5245,7 +5329,7 @@ void UB_HOT(copro_task)(void) {
         if (!tm_due(at)) break;                 // (the timing model: the card has not got to it yet)
         const uint8_t op = cmdq[at & (CMDQ_SIZE - 1)];
         const uint32_t len = (uint32_t)(cmdq[(at + 1) & (CMDQ_SIZE - 1)] | cmdq[(at + 2) & (CMDQ_SIZE - 1)] << 8);
-        if (rt_only && op != CMD_RT_STATUS && op != CMD_RT_STOP) break;
+        if (rt_only && op != CMD_RT_STATUS && op != CMD_RT_PROGRESS && op != CMD_RT_STOP) break;
         arg_at = at + 3;
         if (list_rec >= 0 && op != CMD_LIST_END) {   // LIST_BEGIN: kept in the list, not run
             uint8_t *lm = mem_ptr(LIST_MEM + (uint32_t)list_rec * LIST_SIZE);

@@ -3285,6 +3285,24 @@ void RasmFreeInfoStruct(struct s_rasm_info *debug)
 	MemFree(debug);
 }
 
+/* CPCSyntaxError: every variable of the dictionary into the debug symbols (see FreeAssenv) */
+void DebugDicoTreeRecurse(struct s_assenv *ae, struct s_crcdico_tree *lt)
+{
+	struct s_debug_symbol debug_symbol={0};
+	int i;
+
+	for (i=0;i<256;i++) {
+		if (lt->radix[i]) DebugDicoTreeRecurse(ae,lt->radix[i]);
+	}
+	for (i=0;i<lt->ndico;i++) {
+		if (!lt->dico[i].name) continue;
+		debug_symbol.name=TxtStrDup(lt->dico[i].name);
+		debug_symbol.v=(int)floor(lt->dico[i].v+0.5);
+		debug_symbol.kind=(strcmp(lt->dico[i].name,"PI")==0 || strcmp(lt->dico[i].name,"ASSEMBLER_RASM")==0)?RASM_SYMBOL_BUILTIN:RASM_SYMBOL_VARIABLE;
+		ObjectArrayAddDynamicValueConcat((void**)&ae->debug.symbol,&ae->debug.nbsymbol,&ae->debug.maxsymbol,&debug_symbol,sizeof(struct s_debug_symbol));
+	}
+}
+
 void FreeAssenv(struct s_assenv *ae)
 {
 	#undef FUNC
@@ -3311,12 +3329,19 @@ void FreeAssenv(struct s_assenv *ae)
 			debug_symbol.name=TxtStrDup(ae->label[i].name);
 			if (ae->label[i].localsize) debug_symbol.name[ae->label[i].localsize]=0;
 			debug_symbol.v=ae->label[i].ptr;
+			debug_symbol.kind=ae->label[i].local?RASM_SYMBOL_LOCAL:RASM_SYMBOL_LABEL;
 			ObjectArrayAddDynamicValueConcat((void**)&ae->debug.symbol,&ae->debug.nbsymbol,&ae->debug.maxsymbol,&debug_symbol,sizeof(struct s_debug_symbol));
 		}
 		for (i=0;i<ae->ialias;i++) {
 			debug_symbol.name=TxtStrDup(ae->alias[i].alias);
 			debug_symbol.v=RoundComputeExpression(ae,ae->alias[i].translation,0,0,0);
+			debug_symbol.kind=RASM_SYMBOL_EQU;
 			ObjectArrayAddDynamicValueConcat((void**)&ae->debug.symbol,&ae->debug.nbsymbol,&ae->debug.maxsymbol,&debug_symbol,sizeof(struct s_debug_symbol));
+		}
+		/* CPCSyntaxError: the variables too (the dictionary: "=" and RASM's own PI and
+		   ASSEMBLER_RASM), as -sv exports them, but with the built-in ones kept */
+		for (i=0;i<65536;i++) {
+			if (ae->dicotree[i]) DebugDicoTreeRecurse(ae,ae->dicotree[i]);
 		}
 
 		/* export struct */

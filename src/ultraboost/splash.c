@@ -10,13 +10,13 @@
 #include "hal.h"
 #include "v9990_port.h"
 
-volatile bool splash_on = true;
+volatile bool splash_on = true, splash_wanted = true;
 
 static volatile uint32_t t0;                            // us (the card's clock) the screen started at: power-on or the last CPC reset
 
 void splash_restart(void) {                     // the CPC's reset: the start-up screen again, from the start
     t0 = (uint32_t)(hal_now_cycles() / 4);
-    splash_on = true;
+    splash_on = splash_wanted;
     v9990_touch();
 }
 
@@ -44,6 +44,9 @@ static uint8_t back(int row, int x) {           // the background: navy, lighter
     const int level = (row - 90) * 16 / 60;
     return bayer[(row & 3) * 4 + (x & 3)] < level ? 0x05 : 0x01;
 }
+
+// the last picture drawn is the logo alone, at rest: no need to draw it again
+bool splash_still(void) { return frame_t >= T_START + T_RUN; }
 
 void splash_row(uint8_t *dst, int width, int row, int rows) {
     (void)rows;

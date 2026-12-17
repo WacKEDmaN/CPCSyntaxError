@@ -1,6 +1,6 @@
 10 ' Game: bricks on the V9990. The bat and the ball are the card's moving objects
 20 MODE 1:PRINT "BRICKS":PRINT:PRINT "Cursor keys or joystick move the bat."
-30 PRINT "SPACE or fire serves. Break every":PRINT "brick; the next wall is faster.":PRINT:PRINT "Press a key to start":CALL &BB18
+30 PRINT "SPACE or fire serves. Break every":PRINT "brick; the next wall is faster.":PRINT:PRINT "Press a key to start":|WAITKEY
 40 DEFINT A-Z:DIM B(95),C(5):FOR I=0 TO 5:READ C(I):NEXT:HI=0
 50 |SMAP,1,&FC:|SMAP,2,&FF:|SDEF,0,32,6:FOR R=0 TO 5:|SROW,0,R,STRING$(32,"2"):NEXT:|SDEF,1,4,4:|SROW,1,0,".11.":|SROW,1,1,"1111":|SROW,1,2,"1111":|SROW,1,3,".11."
 60 |GFX:|GBUF,1:SC=0:LV=1:LI=3:|TSTYLE,0,1,0

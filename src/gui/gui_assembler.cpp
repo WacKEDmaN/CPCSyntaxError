@@ -5,6 +5,7 @@
 #include "imgui_internal.h"   // the editor's child window, for the line-number gutter
 
 #include <algorithm>
+#include <tuple>
 #include <cctype>
 #include <cstdio>
 #include <filesystem>
@@ -26,7 +27,12 @@
 extern "C" {
 // Only the two result structures are needed from rasm.h; its s_parameter stays in C.
 struct s_debug_error { char* filename; int line; char* msg; int lenmsg, lenfilename; };
-struct s_debug_symbol { char* name; int v; };
+struct s_debug_symbol { char* name; int v; int kind; };   // kind: RASM_SYMBOL_* (third_party/rasm/rasm.h)
+#define RASM_SYMBOL_LABEL    0
+#define RASM_SYMBOL_LOCAL    1
+#define RASM_SYMBOL_EQU      2
+#define RASM_SYMBOL_VARIABLE 3
+#define RASM_SYMBOL_BUILTIN  4
 struct s_rasm_info {
     struct s_debug_error* error; int nberror, maxerror, warnerr;
     struct s_debug_symbol* symbol; int nbsymbol, maxsymbol;
@@ -912,6 +918,7 @@ void AssemblerWindow::finishCBuild() {
         return;
     }
     symbols = res.symbols;
+    symbolKinds.clear();
     lastOk = res.ok;
     lastStart = res.loadAddress; lastRun = res.runAddress; lastLength = (int)res.bytes.size();
     lastBytes = res.bytes;
@@ -1140,7 +1147,10 @@ void AssemblerWindow::assemble(bool thenRun) {
                 r->errors.push_back(e);
             }
             for (int i = 0; i < info->nbsymbol; i++)
-                if (info->symbol[i].name) r->symbols.emplace_back(info->symbol[i].name, info->symbol[i].v);
+                if (info->symbol[i].name) {
+                    r->symbols.emplace_back(info->symbol[i].name, info->symbol[i].v);
+                    r->symbolKinds[info->symbol[i].name] = info->symbol[i].kind;
+                }
             r->run = info->run;
             r->start = info->start;
         }
@@ -1164,7 +1174,7 @@ void AssemblerWindow::finishAsm() {
     const int main = mainOfProgram(program);
     if (main >= 0 && main == mainTab()) openLinked(res->source, res->path, 0);   // a file linked since it was opened
 
-    messages.clear(); errorLines.clear(); symbols.clear();
+    messages.clear(); errorLines.clear(); symbols.clear(); symbolKinds.clear();
     lastOk = false; lastStart = res->start; lastRun = res->run; lastLength = 0;
     for (const AsmRun::Error& e : res->errors) {
         Message m;
@@ -1178,6 +1188,7 @@ void AssemblerWindow::finishAsm() {
         messages.push_back(m);
     }
     symbols = res->symbols;
+    symbolKinds = res->symbolKinds;
     if (res->fatal) {
         Message m; m.text = "rasm stopped (fatal error " + std::to_string(res->fatal) + ")"; messages.push_back(m);
     }
@@ -1202,7 +1213,14 @@ void AssemblerWindow::finishAsm() {
             std::snprintf(b, sizeof(b), "Assembled; no binary output (snapshot/cartridge builds write their files)");
         }
         summary = b;
-        debugger.setSymbols(symbols);
+        {   // RASM's own names (PI = 3, ASSEMBLER_RASM = 1) are not addresses: not in the debugger
+            std::vector<std::pair<std::string, int>> addresses;
+            for (const auto& s : symbols) {
+                const auto k = symbolKinds.find(s.first);
+                if (k == symbolKinds.end() || k->second != RASM_SYMBOL_BUILTIN) addresses.push_back(s);
+            }
+            debugger.setSymbols(addresses);
+        }
         setCLines({});                              // an assembled program has no C lines
         symbolSizes.clear();
         debugger.clearAssemblerBreakpoints();
@@ -1521,6 +1539,7 @@ void AssemblerWindow::draw(bool* open) {
         if (edited) { closeRequest = t.uid; ImGui::OpenPopup("Close without saving?##asmclose"); }
         else closeTab(closeAt);
     }
+    centreNextModal("Close without saving?##asmclose", true);
     if (ImGui::BeginPopupModal("Close without saving?##asmclose", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         int at = -1;
         for (int i = 0; i < (int)tabs.size(); i++) if (tabs[(size_t)i].uid == closeRequest) at = i;
@@ -1785,18 +1804,23 @@ void AssemblerWindow::draw(bool* open) {
             ImGui::InputTextWithHint("##symfilter", "filter", symbolFilter, sizeof(symbolFilter));
             after().textDisabled("click a symbol to show it in the disassembly");
             // Resizable: drag the line between Name and Value (ImGui keeps the width in imgui.ini).
-            if (ImGui::BeginTable("##symbols", 2, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
+            if (ImGui::BeginTable("##symbols", 3,ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
                                                   ImGuiTableFlags_Sortable | ImGuiTableFlags_Resizable, ImVec2(0, 0))) {
                 ImGui::TableSetupScrollFreeze(0, 1);
                 ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthStretch);
+                ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("variable  ").x);
                 ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthFixed, ImGui::CalcTextSize("Value  &FFFF (65535)").x);
                 ImGui::TableHeadersRow();
                 if (ImGuiTableSortSpecs* sort = ImGui::TableGetSortSpecs()) {
                     if (sort->SpecsDirty && sort->SpecsCount > 0) {
                         const auto spec = sort->Specs[0];
                         std::sort(symbols.begin(), symbols.end(), [&](const auto& a, const auto& b) {
-                            bool lt = spec.ColumnIndex == 0 ? a.first < b.first : a.second < b.second;
-                            bool gt = spec.ColumnIndex == 0 ? b.first < a.first : b.second < a.second;
+                            const auto key = [&](const auto& s) {
+                                return std::make_tuple(spec.ColumnIndex == 1 ? symbolKind(s.first) : 0,
+                                                       spec.ColumnIndex == 2 ? s.second : 0, s.first);
+                            };
+                            bool lt = key(a) < key(b);
+                            bool gt = key(b) < key(a);
                             return spec.SortDirection == ImGuiSortDirection_Ascending ? lt : gt; });
                         sort->SpecsDirty = false;
                     }
@@ -1815,6 +1839,8 @@ void AssemblerWindow::draw(bool* open) {
                     if (ImGui::Selectable(s.first.c_str(), false, ImGuiSelectableFlags_SpanAllColumns) && showInDisassembly)
                         showInDisassembly(s.second & 0xffff);
                     ImGui::PopID();
+                    ImGui::TableNextColumn();
+                    ImGui::TextDisabled("%s", symbolKindName(symbolKind(s.first)));
                     ImGui::TableNextColumn();
                     ImGui::Text("&%04X (%d)", s.second & 0xffff, s.second & 0xffff);
                 }

@@ -11,9 +11,9 @@ Everything needed to wire the card:
 
 The firmware (`firmware/src/pins.h`) and this document must agree. If a pin moves, change both.
 
-> **Status:** the firmware builds, and the device code runs in the emulator. **Nothing has
-> been tried on real hardware yet.** These can only be checked on a board: the PIO/DMA bus
-> timing, the PSRAM start-up, the DVI output, and core 0's speed. See "Bring-up" at the end.
+> **Status (2026-12-11):** the module runs on its own: PSRAM, the coprocessor and HDMI (every output,
+> checked with a capture stick). **The CPC's bus has never been connected:** its PIO/DMA timing is
+> still untried. Wire it in two stages: "Bring-up" at the end.
 
 ## What the card is
 
@@ -36,7 +36,7 @@ RP2350's PIO state machines.
 |---|---|---|
 | 1 | Waveshare **Core2350B2** (RP2350B, 8 MB PSRAM) | 64 pins at 2.54 mm. The B0 (no PSRAM) and B1 (2 MB) will not do: the V9990's VRAM and the coprocessor's memory are in the 8 MB PSRAM |
 | 1 | Waveshare **RP-Tiny-Adapter-B** and its 6-pin FFC cable (or buy the "-Kit") | USB-C for flashing the firmware, through the module's 0.5 mm 6-pin FPC connector |
-| 1 | CPC expansion connector | 464: a 50-way (2 x 25) 0.1 in card-edge socket. 6128: the 50-way Centronics-type ("Delta range") plug, or a cable to one. Same pin numbers on both |
+| 1 | CPC expansion connector | 464, 664 and most 6128s (this project's too): a 50-way (2 x 25) 0.1 in card-edge socket, or an MX4 board. Some 6128s and the Plus machines: a 50-way Centronics-type plug. Its moulded contact numbers (1-25, 26-50) are not the CPC's: go by the signals |
 | 1 | **Adafruit DVI Breakout Board** (product 4984) | HDMI socket with 220 ohm series resistors on board. Any monitor or TV that takes 640x480 at 60 Hz |
 | 1 | 11-pin and 3-pin 2.54 mm headers (come with the breakout) | The breakout plugs into the card on these |
 | 1 | Schottky diode 1N5817 (1 A, DO-41, through-hole) | CPC +5 V into the module's VBUS: stops USB power from flowing into the CPC |
@@ -51,7 +51,7 @@ RP2350's PIO state machines.
 
 ## The CPC expansion port (50 way)
 
-The numbering is the same on the 464 (PCB edge) and the 6128 (Centronics-type). Odd pins are on
+The numbers are the PCB edge connector's (464, 664, 6128) and an MX4 slot's. Odd pins are on
 one row and even pins on the other, with pin 1 (SOUND) and pin 2 (GND) at the same end. Before
 wiring, check against the computer itself with a meter: pins 2 and 49 are GND, and pin 27 is +5 V.
 (Pin list: the CPC 464 and 6128 manuals, as quoted in the CPC documentation library; three
@@ -173,8 +173,8 @@ Several of those are outputs of the CPC, and some module pins are already taken.
   while flashing would push power back into the CPC's 5 V rail. With it, USB powers only the
   module. About 0.3 V is lost, which the regulator does not mind.
 - **Decoupling:** 10 uF and 100 nF from VBUS to GND, right by the module.
-- **Current:** not measured yet. The RP2350 runs at 252 MHz (above its rated 150 MHz, with the
-  core at 1.15 V: the firmware sets it), with the PSRAM and HSTX, so expect a couple of hundred
+- **Current:** not measured yet. The RP2350 runs at 384 MHz (above its rated 150 MHz, with the
+  core at 1.30 V: the firmware sets it), with the PSRAM and HSTX, so expect a couple of hundred
   mA. Measure it at bring-up.
 - **Ground:** both CPC GND pins (2 and 49) and every module GND pad go to one ground plane.
 
@@ -437,6 +437,7 @@ hardware\tools\ubcon.ps1 -List            # the serial ports, and the RP2350 dri
 |---|---|
 | `info` | firmware build, clock, PSRAM size, uptime, temperature, the heap (size, in use) |
 | `pins` | every CPC signal's level now (and the I2C/SPI pins) |
+| `wires` | the wiring test's levels (`wiretest.ps1`): every line pulled up; `wires 1` finds shorts (the CPC's end loose), `wires 0` off |
 | `watch [ms]` | how often each signal changed in that time: a line that never changes while the CPC runs is open or shorted |
 | `stats` | bus records, ROM selects, card port reads and writes, resets, and the rates since the last `stats` |
 | `log [n]` | the last n bus records (port, data, what it is: PPI, ROM select, the card's ports ...) |
@@ -447,10 +448,16 @@ hardware\tools\ubcon.ps1 -List            # the serial ports, and the RP2350 dri
 | `v9990` | the V9990's registers |
 | `i2cscan` | what answers on J4 |
 | `psram` | tests the top 1 MB of the PSRAM (put back afterwards) |
-| `screen n [o]` | what the HDMI output shows: 0 the V9990, 1 the CPC's screen; o: 0 720x576 at 50 Hz, 1 640x480 at 60 Hz, 2 800x600 at 60 Hz |
-| `cpctest` | draws a test picture through the CPC screen copy, as a CPC's writes would (inks, mode 1, four bars and a grid), for a bare module; ignores /RESET from then |
+| `screen n [o]` | what the HDMI output shows: 0 the V9990, 1 the CPC's screen; o: 0 720x576 at 50 Hz, 1 640x480 at 60 Hz, 2 800x600 at 60 Hz, 3 1280x720 at 50 Hz, 4 the same with a short blanking (267 MHz, not 372), 5 1280x720 at 60 Hz, 6 720x576 at 60 Hz, 7 is 4 at 60 Hz; no o: as it is |
+| `aspect s [save]` | the picture's shape: 0 4:3 at the full height, 1 16:9 at the full width, 2 exact dots; `save` keeps it and the output in flash for every start |
+| `cfg [n v]` / `cfg save` | the card's settings (`\|CFG`): 0 output, 1 shape, 2 starts as, 3 the logo; `save` keeps them |
+| `gfxtest n` | the V9990 with a colour picture, 1-6 (`hardware/test_screens/test_screens.png`) |
+| `dviwatch` | since the last `dviwatch`: how low the HDMI's queue got (under 3 words: the picture is about to break up) and the pictures' times |
+| `cpctest` | draws a test picture through the CPC screen copy, as a CPC's writes would (inks, mode 1, four bars and a grid), for a bare module; ignores /RESET from then. `cpctest 2`: a full overscan screen (48 x 34 characters) with a red frame on its outermost dots. `cpctest 3` (after `cpctest`): a bar that moves a byte each CPC frame |
 | `cpctime` | how long the CPC picture's lines take to draw, in each mode (and how much of it is reading the copy in PSRAM) |
 | `dvistat` | the HDMI scan-out over a second: pictures a second, the last one's time, restarts after losing step, the interrupt's share of core 0 and the CPC lines drawn in it |
+| `dvitest [n]` | a still test picture written once that nothing redraws: 1 bars, steps and fine stripes, 2 plain grey, 0 off. What still flickers or sparkles in it is the signal (wiring, cable, power), not the firmware |
+| `dvidrive m [f]` | the eight HDMI pads' drive (2, 4, 8 or 12 mA) and edges (f 1 = fast), until the next reset; 4 mA slow at start-up |
 | `bench` | times every kind of coprocessor command on the card, with the work each did (the emulator's timing model is fitted from it: `emulator-tests/fit_timing.py`); the last column is the flash cache's misses a call |
 | `load [ms]` | how core 0 shares its time: V9990, coprocessor, DVI lines |
 | `dvitime` | one whole B1 picture drawn now (the V9990 set up as `\|GFX` does), and its time |
@@ -483,16 +490,27 @@ the card hears the bus, even before any card port is used.
    - `ubcon.ps1 info psram` shows the firmware, 8192 KB PSRAM, and no bad words in the PSRAM
      test.
    - Plug in a monitor: a picture (the V9990 starts in stand-by, so expect black or the back
-     drop) shows that DVI and the 252 MHz clock work.
-3. **The card in the CPC, CPC off, USB unplugged.** Switch the CPC on:
-   - It should start as normal.
-   - (With USB plugged in as well, VBUS comes from both: the diode keeps USB power out of the
-     CPC. Then `ubcon.ps1 watch` should show A0-A15, D0-D7, /RD, /WR, /ROMEN and /IORQ all
-     changing and /RESET always 1; `stats` should count hundreds of records a second; `log`
-     should show the keyboard scan's PPI writes.)
-   - The banner shows the Ultraboost line ("Ultraboost v0.1 (2 free ROM slots)").
-   - If the CPC hangs at start-up, switch off and look at ROMDIS and D0-D7 first.
-4. **From BASIC:**
+     drop) shows that DVI works.
+3. **The bus, stage 1: listening.** CPC off. Wire everything in the table except **/ROMEN (CPC 42)** and
+   **ROMDIS (CPC 43)**. Without /ROMEN the card never drives ROM data (`bus.pio`, rom_addr): it drives
+   D0-D7 only when a program reads &FF40-&FF7F. Meter first: no short between neighbouring pins, nor
+   from any to GND or +5 V, and the diode the right way round.
+   - A hand-wired MX4 card: `hardware/mx4/wiring_top.png` and `wiring_back.png` show both ends, the module and the header (the back is
+     mirrored). Find +5 V on the MX4 socket with a meter before the card goes in: it must be at pin 27.
+   - Wired by hand: `hardware/tools/wiretest.ps1 -Stage 1 -Say` first, the Pico on USB and the CPC's connector
+     **not plugged in**. It finds shorts, then names each contact to touch with a GND wire and says whether it is
+     the right signal.
+   - USB in first, then the CPC on. It must start as it does without the card (no Ultraboost line yet).
+   - `ubcon.ps1 "watch 500"`: A0-A15, D0-D7, /IORQ, /RD, /WR and /INT changing, /RESET always 1. (/ROMEN isn't
+     wired: always 1.) One that never changes is open or shorted.
+   - `ubcon.ps1 stats log`: hundreds of records a second, the keyboard scan's PPI writes (&F4xx-&F7xx).
+   - `ubcon.ps1 "screen 1 0"`: the CPC's own screen on HDMI, rebuilt from its writes alone. Right letters
+     and colours mean the address and data lines are all in order.
+   - From BASIC: the first three lines of step 4. They are the first time the card drives the bus.
+4. **Stage 2: the ROM.** CPC off, then USB out. Add /ROMEN and ROMDIS, **both together**: with /ROMEN alone the
+   card and the CPC's own ROM would drive the data lines against each other. USB in, CPC on: the banner shows
+   "Ultraboost v0.1 (2 free ROM slots)". If the CPC hangs, switch off and look at those two and D0-D7.
+   From BASIC:
 
    ```
    OUT &FF7E,170:PRINT INP(&FF7E)     ' 170 = I/O writes and reads work
@@ -500,14 +518,13 @@ the card hears the bus, even before any card port is used.
    PRINT INP(&FF57)                   ' 3   = ROM slots
    |UB                                ' the card's ROM answers
    |COPRO                             ' the coprocessor: version 2.7
-   |GFX:|GBOX,20,20,100,60,&FC        ' the V9990 on, a yellow box on the DVI monitor
-   |I2CSCAN                           ' the addresses of what is plugged into J4
+   |SCREEN,0:|GFX:|GBOX,20,20,100,60,&FC   ' the V9990 on HDMI, a yellow box
    ```
 
-5. **The test disc:** `RUN"DISC"`, then SELFTEST (81 checks, each read back), then the demos and
+5. **The test disc:** `RUN"DISC"`, then SELFTEST (83 checks, each read back), then the demos and
    games. SELFTEST's six I2C/SPI checks expect what the emulator has: a 24C02 EEPROM at
    address &50 on J4 (a 24C02 module, A0-A2 low), and J5's MOSI wired to MISO. Without those
-   they fail, and only they.
+   they say SKIP.
 6. **Measure:**
    - the card's current;
    - ROMDIS and D0-D7 on a scope during ROM reads (levels and timing against /ROMEN and /RD);

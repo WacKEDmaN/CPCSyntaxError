@@ -20,7 +20,8 @@
 ;;   |GFLIP              show the page just drawn (double buffered), and wait until it is on
 ;;                       screen: once a frame, after |GOBJS / |GMODEL. One page: just the wait
 ;;   |GCLS,c             clear to colour c
-;;   |SCREEN,n[,o]       the HDMI output shows n: 0 the V9990 (from power-on and each reset), 1 the CPC's screen; o: 0 720x576 50 Hz, 1 640x480 60 Hz, 2 800x600 60 Hz
+;;   |SCREEN,n[,o]       the HDMI output shows n: 0 the V9990 (from power-on and each reset), 1 the CPC's screen; o: 0 720x576 50 Hz, 1 640x480 60 Hz, 2 800x600 60 Hz, 3 1280x720 50 Hz, 4 the same, a slower signal
+;;   |ASPECT,s[,1]       the HDMI picture's shape: 0 4:3 (all the height), 1 16:9, 2 exact dots; ,1: kept in flash, with the output
 ;;   |GPLOT,x,y,c        |GLINE,x1,y1,x2,y2,c
 ;;   |GBOX,x,y,w,h,c     filled box          |GRECT,x,y,w,h,c   outline
 ;;   |GCIRCLE,x,y,r,c    |GDISC,x,y,r,c (filled)
@@ -128,6 +129,11 @@ IND_MODE_CLEAR    equ &BDEB     ;   SCR MODE CLEAR
 KL_ROM_SELECT     equ &B90F     ; C = ROM: select and enable it; out C = old ROM, B = old state
 KL_ROM_DESELECT   equ &B918     ; C, B as KL ROM SELECT returned them
 SCR_GET_LOCATION  equ &BC0B     ; out A = screen base (high byte), HL = screen offset
+KM_WAIT_KEY       equ &BB18     ; out A = the key
+SCR_RESET         equ &BC02     ; the default colours, mode 1's
+CAS_IN_OPEN       equ &BC77
+CAS_IN_CLOSE      equ &BC7A
+CAS_IN_DIRECT     equ &BC83
 SCR_GET_MODE      equ &BC11     ; out A = screen mode
 
 WS_SIZE     equ 362
@@ -177,6 +183,7 @@ MC_WAIT_FLYBACK equ &BD19
 TXT_GET_MATRIX  equ &BBA5       ; A = character -> HL = its 8 bytes (maybe in the lower ROM)
 KL_L_ROM_ENABLE equ &B906       ; out A = the ROM state before
 KL_ROM_RESTORE  equ &B90C       ; A = a ROM state
+KL_FAR_PCHL     equ &001B       ; calls HL with the ROMs as C says (&FF: both off), then as they were
 
 P_ROM_NUM   equ &FF50
 P_ROM_LO    equ &FF51
@@ -195,6 +202,8 @@ P_COPRO_DATA equ &FF41
 P_COPRO_RES  equ &FF42
 P_COPRO_STAT equ &FF43
 P_V9990_DATA equ &FF63
+P_V9990_VRAM equ &FF60
+P_V9990_STAT equ &FF65
 P_V9990_PAL  equ &FF61
 P_V9990_SEL  equ &FF64
 P_V9990_SYS  equ &FF67
@@ -282,6 +291,14 @@ C_GFX_RECT  equ &56
 C_GFX_CIRCLE equ &57
 C_GFX_DISC  equ &58
 C_VMATH     equ &18             ; the maths engine
+C_CONFIG    equ &2C             ; the card's settings
+C_CONFIG_GET equ &2D
+C_GFX_GET   equ &2E
+C_RT_PROG   equ &2F             ; the raytracer
+C_RT_TARGET equ &29
+C_RT_SCENE  equ &1D
+C_RT_DRAW   equ &1E
+C_HDMI      equ &2B             ; shape keep: the HDMI picture's shape
 C_SCREEN    equ &15             ; screen output: what the HDMI output shows
 C_MEM_WRITE equ &80
 C_TEX_DEF   equ &B4             ; textures
@@ -306,12 +323,15 @@ C_TRI_PERSP equ &48
         jp rsx_keys
         jp rsx_gflip
         jp rsx_gwait
+        jp rsx_waitkey
+        jp rsx_vsync
         jp rsx_hit
         jp rsx_hhit
         jp rsx_hmove
         jp rsx_hspr
         jp rsx_hvel
         jp rsx_gplot
+        jp rsx_gtest
         jp rsx_cplot
         jp rsx_gline
         jp rsx_cline
@@ -425,6 +445,23 @@ C_TRI_PERSP equ &48
         jp rsx_gint
         jp rsx_gcon
         jp rsx_screen
+        jp rsx_aspect
+        jp rsx_cfg
+        jp rsx_cfgget
+        jp rsx_cfgsave
+        jp rsx_vreg
+        jp rsx_vget
+        jp rsx_vpal
+        jp rsx_vpoke
+        jp rsx_vpeek
+        jp rsx_romnew
+        jp rsx_rompoke
+        jp rsx_rompeek
+        jp rsx_rtrace
+        jp rsx_rtstat
+        jp rsx_inks
+        jp rsx_reset
+        jp rsx_mcrun
         jp rsx_texload
         jp rsx_fontget
         jp rsx_fontsave
@@ -463,12 +500,15 @@ name_table:
         str "KEYS"
         str "GFLIP"
         str "GWAIT"
+        str "WAITKEY"
+        str "VSYNC"
         str "HIT"
         str "HHIT"
         str "HMOVE"
         str "HSPR"
         str "HVEL"
         str "GPLOT"
+        str "GTEST"
         str "CPLOT"
         str "GLINE"
         str "CLINE"
@@ -582,6 +622,23 @@ name_table:
         str "GINT"
         str "GCON"
         str "SCREEN"
+        str "ASPECT"
+        str "CFG"
+        str "CFGGET"
+        str "CFGSAVE"
+        str "VREG"
+        str "VGET"
+        str "VPAL"
+        str "VPOKE"
+        str "VPEEK"
+        str "ROMNEW"
+        str "ROMPOKE"
+        str "ROMPEEK"
+        str "RTRACE"
+        str "RTSTAT"
+        str "INKS"
+        str "RESET"
+        str "MCRUN"
         str "TEXLOAD"
         str "FONTGET"
         str "FONTSAVE"
@@ -957,9 +1014,11 @@ rsx_gtri:    ld de,C_TRI_FLAT*256+7
 ;; ---------------------------------------------------------------- |SCREEN,n[,o]
 ;; What the card's HDMI output shows: n = 0 the V9990's picture, 1 the CPC's own screen (rebuilt
 ;; from the CPC's writes: modes 0-2, overscan, the Plus's 4096 colours). o = 0 720x576 at 50 Hz
-;; (the default), 1 640x480 at 60 Hz (for a monitor that won't take 576 lines), 2 800x600 at 60 Hz.
+;; (the default), 1 640x480 at 60 Hz (for a monitor that won't take 576 lines), 2 800x600 at 60 Hz,
+;; 3 1280x720 at 50 Hz (the V9990's picture fills it), 4 the same with a short blanking,
+;; 5 1280x720 and 6 720x576 at 60 Hz (for a monitor that won't take 50), 7 is 4 at 60 Hz.
 rsx_screen:
-        ld e,0                  ; o: none given
+        ld e,&FF                ; o: none given, the one in use stays
         cp 2
         jr z,scr_two
         cp 1
@@ -980,14 +1039,429 @@ scr_n:  ld a,(ix+1)
         cp 2
         jp nc,err_arg
         ld a,e
-        cp 3                    ; o: 0-2
+        inc a
+        jr z,scr_send
+        cp 9                    ; o: 0-7
         jp nc,err_arg
+scr_send:
         ld a,C_SCREEN
+hd_send:
         call command
         ld a,d
         call operand
         ld a,e
         jp operand
+
+;; ---------------------------------------------------------------- |ASPECT,s[,1]
+;; The picture's shape on the HDMI output: s = 0 4:3, all the height (black at the sides of a wide
+;; screen), 1 16:9, all the width (a band across a 4:3 output), 2 every dot the same size.
+;; With ,1 the shape and the output now (|SCREEN's o) are kept in the card's flash, for every start.
+rsx_aspect:
+        ld e,0
+        cp 2
+        jr z,asp_two
+        cp 1
+        jp nz,err_params
+        jr asp_s
+asp_two:
+        ld a,(ix+1)
+        or a
+        jp nz,err_arg
+        ld e,(ix+0)
+        ld a,e
+        cp 2
+        jp nc,err_arg
+        inc ix
+        inc ix
+asp_s:  ld a,(ix+1)
+        or a
+        jp nz,err_arg
+        ld d,(ix+0)
+        ld a,d
+        cp 3
+        jp nc,err_arg
+        ld a,C_HDMI
+        jr hd_send
+
+;; ---------------------------------------------------------------- the card's settings
+;; |CFG,n,v: setting n now v: 0 the HDMI output (0-7), 1 its shape (|ASPECT), 2 what it shows after
+;; power-on and a reset (0 the V9990, 1 the CPC, 2 the CPC but the V9990 while it is on), 3 the start-up logo (0, 1)
+;; |CFGGET,n,@v%: what it is (n = 4: 1 when all are as kept). |CFGSAVE: keep them all in flash
+rsx_cfg:
+        cp 2
+        jp nz,err_params
+        ld a,(ix+1)
+        or (ix+3)
+        jp nz,err_arg
+        ld d,(ix+2)
+        ld a,d
+        cp 4
+        jp nc,err_arg
+        ld e,(ix+0)
+        ld a,C_CONFIG
+        call hd_send
+        jp ovf_check
+rsx_cfgget:
+        ld de,C_CONFIG_GET*256+1
+        ld c,0
+        jp math_rsx
+rsx_cfgsave:
+        or a
+        jp nz,err_params
+        ld de,&FF00
+        ld a,C_CONFIG
+        call hd_send
+        call wait_idle
+        ld bc,P_COPRO_STAT
+        in a,(c)
+        and ST_OVF
+        ret z
+        ld hl,msg_err_save
+        jp print_str
+
+;; ---------------------------------------------------------------- what took CALLs and OUTs
+;; store_int: HL -> a parameter (@v%), DE = the value for it
+store_int:
+        push de
+        ld a,(hl)
+        inc hl
+        ld h,(hl)
+        ld l,a
+        call num_target
+        pop de
+        ret nc
+        cp FMT_INT
+        jp nz,err_intvar
+        ld (hl),e
+        inc hl
+        ld (hl),d
+        ret
+;; param_ix: HL = IX
+param_ix:
+        push ix
+        pop hl
+        ret
+
+;; |WAITKEY[,@k%]: wait for a key (k% = its code)
+rsx_waitkey:
+        cp 2
+        jp nc,err_params
+        push af
+        call KM_WAIT_KEY
+        ld e,a
+        ld d,0
+        pop af
+        or a
+        ret z
+        call param_ix
+        jp store_int
+
+;; |VSYNC[,n]: wait for the CPC screen's flyback, n times (1)
+rsx_vsync:
+        ld e,1
+        or a
+        jr z,vs_lp
+        cp 2
+        jp nc,err_params
+        ld a,(ix+0)
+        or a
+        ret z
+        ld e,a
+vs_lp:  push de
+        call MC_WAIT_FLYBACK
+        pop de
+        dec e
+        ret z
+        halt                    ; (out of this flyback first: the next interrupt is 2 ms on or more)
+        halt
+        jr vs_lp
+
+;; |VREG,r,v[,v2...]: V9990 register r = v, the next ones v2 ... (32 on, its commands': waits for the
+;; one running).  |VGET,r,@v%: what it holds
+rsx_vreg:
+        cp 2
+        jp c,err_params
+        ld e,a
+        dec e                   ; the values
+        call first_param
+        ld a,(hl)
+        cp 32                   ; its commands' registers: once the last one is done
+        jr c,vr_go
+        ld bc,P_V9990_STAT
+vr_ce:  in a,(c)
+        rra
+        jr c,vr_ce
+vr_go:  ld bc,P_V9990_SEL
+        ld a,(hl)
+        and 63                  ; (b7 b6 0: on to the next register after each)
+        out (c),a
+        dec c
+vr_lp:  dec hl
+        dec hl
+        ld a,(hl)
+        out (c),a
+        dec e
+        jr nz,vr_lp
+        ret
+rsx_vget:
+        cp 2
+        jp nz,err_params
+        ld bc,P_V9990_SEL
+        ld a,(ix+2)
+        out (c),a
+        dec c
+        in e,(c)
+        ld d,0
+        call param_ix
+        jp store_int
+
+;; |VPOKE,bank,offset,v and |VPEEK,bank,offset,@v%: a byte of the V9990's memory, at bank x 65536 +
+;; offset (bank 0-7), once the drawing asked for is done
+v_at:   cp 3                    ; IX = the parameters, E = the write (0) or read (3) address register
+        jr nz,va_bad
+        push de
+        call wait_idle
+        pop de
+        ld bc,P_V9990_STAT
+va_ce:  in a,(c)
+        rra
+        jr c,va_ce
+        ld bc,P_V9990_SEL
+        out (c),e
+        dec c
+        ld a,(ix+2)
+        out (c),a
+        ld a,(ix+3)
+        out (c),a
+        ld a,(ix+4)
+        and 7
+        out (c),a
+        ld bc,P_V9990_VRAM
+        ret
+va_bad: pop hl
+        jp err_params
+rsx_vpoke:
+        ld e,0
+        call v_at
+        ld a,(ix+0)
+        out (c),a
+        ret
+rsx_vpeek:
+        ld e,3
+        call v_at
+        in e,(c)
+        ld d,0
+        call param_ix
+        jp store_int
+
+;; |VPAL,n,r,g,b: palette entry n (0-63), r g b 0-31
+rsx_vpal:
+        cp 4
+        jp nz,err_params
+        ld bc,P_V9990_SEL
+        ld a,14
+        out (c),a
+        dec c
+        ld a,(ix+6)
+        add a,a
+        add a,a
+        out (c),a
+        ld bc,P_V9990_PAL
+        ld a,(ix+4)
+        out (c),a
+        ld a,(ix+2)
+        out (c),a
+        ld a,(ix+0)
+        out (c),a
+        ret
+
+;; |GTEST,x,y,@c%: the V9990's dot at x,y, once all that was asked for is drawn
+rsx_gtest:
+        ld de,C_GFX_GET*256+2
+        ld c,1
+        push af
+        push de
+        push bc
+        call wait_idle
+        ld bc,P_V9990_STAT
+gt_ce:  in a,(c)                ; (and its own commands)
+        rra
+        jr c,gt_ce
+        pop bc
+        pop de
+        pop af
+        jp math_rsx
+
+;; |ROMNEW,n: card ROM n, empty, to be filled (|ROMLOAD fills one from memory).
+;; |ROMPOKE,n,offset,v and |ROMPEEK,n,offset,@v%: a byte of it
+rsx_romnew:
+        cp 1
+        jp nz,err_params
+        ld e,(ix+0)
+        call KL_CURR_SELECTION
+        cp e
+        jp z,err_self
+        ld bc,P_ROM_NUM
+        out (c),e
+        ld bc,P_ROM_CMD
+        ld a,CMD_MAP
+        out (c),a
+        ld bc,P_ROM_STAT
+        in a,(c)
+        bit 1,a
+        ret z
+        jp err_full
+rom_at: cp 3                    ; the ROM and the offset sent: BC = the data port after
+        jr nz,rom_bad
+        ld bc,P_ROM_NUM
+        ld a,(ix+4)
+        out (c),a
+        inc c
+        ld a,(ix+2)
+        out (c),a
+        inc c
+        ld a,(ix+3)
+        out (c),a
+        inc c
+        ret
+rom_bad:
+        pop hl
+        jp err_params
+rsx_rompoke:
+        call rom_at
+        ld a,(ix+0)
+        out (c),a
+        ret
+rsx_rompeek:
+        push af
+        call wait_idle          ; (it may be the canvas)
+        pop af
+        call rom_at
+        in e,(c)
+        ld d,0
+        call param_ix
+        jp store_int
+
+;; |INKS: the colours a CPC starts with.  |RESET: the CPC starts again
+rsx_inks:
+        jp SCR_RESET
+rsx_reset:
+        jp 0
+
+;; |MCRUN,"name": a machine code file loaded where it was saved from, and run; back here when it
+;; returns. MEMORY below it first
+rsx_mcrun:
+        cp 1
+        jp nz,err_params
+        ld l,(ix+0)
+        ld h,(ix+1)
+        ld b,(hl)               ; its length
+        inc hl
+        ld a,(hl)
+        inc hl
+        ld h,(hl)
+        ld l,a                  ; HL = its characters
+        push iy
+        ld de,&C000             ; (a 2K buffer: only a tape would use it, and that is the screen)
+        call CAS_IN_OPEN
+        jr nc,mc_bad            ; (the filing system has said why)
+        ex de,hl                ; HL = where it goes
+        push hl
+        call CAS_IN_DIRECT
+        push hl                 ; its entry
+        push af
+        call CAS_IN_CLOSE
+        pop af
+        pop hl
+        pop de
+        jr nc,mc_bad
+        ld a,h
+        or l
+        jr nz,mc_go
+        ex de,hl                ; (no entry: its start)
+mc_go:  ld c,&FF                ; both ROMs off while it runs, as BASIC's CALL has them: a program that
+        xor a                   ; reads the screen (XOR) must not find this ROM there
+        call KL_FAR_PCHL
+mc_bad: pop iy
+        ret
+
+;; |RTRACE,w,rays,step: the raytraced scene drawn on 1 the V9990, 2 the canvas, 3 both; rays a dot
+;; (1-8); step 1 each dot, 4 a quick look. It draws while the program goes on.
+;; |RTSTAT,@rows%,@t!: rows done (-1: finished) and the seconds it has taken
+rsx_rtrace:
+        cp 3
+        jp nz,err_params
+        ld a,(ix+4)
+        dec a
+        ld d,a                  ; 0 the V9990
+        jr z,rt_go
+        cp 3
+        jp nc,err_arg
+        push af
+        call screen_target      ; 1-3: the canvas in this mode
+        ld d,a
+        pop af
+        dec a
+        jr z,rt_go
+        ld a,d                  ; 4-6: both
+        add a,3
+        ld d,a
+rt_go:  ld a,C_RT_TARGET
+        call command
+        ld a,d
+        call operand
+        ld a,C_RT_SCENE
+        call command
+        ld a,C_RT_DRAW
+        call command
+        ld e,8
+rt_all: xor a                   ; x y w h: all of it
+        call operand
+        dec e
+        jr nz,rt_all
+        ld a,(ix+2)
+        call operand
+        ld a,(ix+0)
+        jp operand
+rsx_rtstat:
+        cp 2
+        jp nz,err_params
+        ld l,(ix+0)
+        ld h,(ix+1)
+        call num_target
+        ret nc
+        cp FMT_REAL
+        jp nz,err_real
+        push hl
+        ld l,(ix+2)
+        ld h,(ix+3)
+        call num_target
+        pop de                  ; DE = t!
+        ret nc
+        cp FMT_INT
+        jp nz,err_intvar
+        push de
+        push hl
+        call drain
+        ld a,C_RT_PROG
+        call command
+        pop hl
+        ld e,2
+        call rt_read
+        pop hl
+        ld e,5
+rt_read:                        ; E bytes to HL, each as it comes (the job keeps the card busy)
+        ld bc,P_COPRO_STAT
+        in a,(c)
+        and ST_DATA
+        jr z,rt_read
+        ld bc,P_COPRO_RES
+        in a,(c)
+        ld (hl),a
+        inc hl
+        dec e
+        jr nz,rt_read
+        ret
 
 ;; ---------------------------------------------------------------- |GFX[,0|50|60]
 ;; |GFX or |GFX,60: on at 60 pictures a second (R#7 NTSC: 240 lines, all on the screen);
@@ -1004,12 +1478,12 @@ rsx_gfx:
         jp nz,err_arg
         ld a,(ix+0)
         cp 60
-        jr z,gfx_on
+        jr z,gfx_rate
         cp 16                   ; |GFX,16: B1 at 16 bits a dot (BD16: 32768 colours)
         jr z,gfx_on16
         ld d,&08                ; |GFX,50: PAL
         cp 50
-        jr z,gfx_on
+        jr z,gfx_rate
         or a
         jp nz,err_arg
         ld hl,gfx_off_regs      ; |GFX,0: display off
@@ -1018,6 +1492,8 @@ gfx_on16:
         ld d,0
         ld hl,gfx16_regs
         jr gfx_on_hl
+gfx_rate:                       ; a rate asked for: the HDMI output's too
+        call set_rate
 gfx_on:                         ; D = R#7 (&08 50 Hz, 0 60 Hz)
         ld hl,gfx_on_regs
 gfx_on_hl:
@@ -1086,14 +1562,24 @@ hz_param:
         jr nz,hz_arg
         ld a,(ix+0)
         cp 60
-        ret z
+        jr z,set_rate
         ld d,&08                ; 50
         cp 50
-        ret z
+        jr z,set_rate
 hz_arg: pop hl
         jp err_arg
 hz_bad: pop hl
         jp err_params
+
+;; set_rate: the HDMI output at A = 50 or 60 pictures a second too, its size as it is. Keeps DE
+set_rate:
+        push de
+        ld d,5                  ; (the setting: the rate)
+        ld e,a
+        ld a,C_CONFIG
+        call hd_send
+        pop de
+        ret
 
 ;; |GFLIP: the hidden page shown, and wait (BUSY) until the picture has it. |GFLIP,0: the
 ;; same, but back at once (the card still holds what follows until the page is shown; for a
@@ -1533,9 +2019,15 @@ cs_mode:
         ld a,(iy+WS_CANVAS)
         cp &FF
         jp z,err_canvas
+        ld a,e
+        cp 3                    ; m = 3: all of it, as it is now (a job still drawing in it)
+        ld e,0
+        jr z,cs_now
+        ld e,a
         push de
         call wait_idle          ; every drawing command done
         pop de
+cs_now:
         ld a,(iy+WS_PAGE)
         ld (iy+WS_DEST),a       ; m = 0, 2: into the screen shown
         ld a,e
@@ -5269,6 +5761,7 @@ msg_err_full:   db "No free ROM slot",13,10,0
 msg_err_canvas: db "No canvas: use |CANVAS first",13,10,0
 msg_err_real:   db "Use real variables: @x!",13,10,0
 msg_err_font:   db "Font not saved (font 1-7, written?)",13,10,0
+msg_err_save:   db "Not saved: the card's flash",13,10,0
 msg_err_var:    db "Use a simple variable: @r% or @r!",13,10,0
 msg_err_intvar: db "Use integer variables: @x%",13,10,0
 msg_err_arg:    db "Improper argument",13,10,0

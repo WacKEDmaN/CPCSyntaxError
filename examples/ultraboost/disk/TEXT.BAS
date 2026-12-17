@@ -3,7 +3,7 @@
 30 PRINT "Font 0 is built into the card (UB8)."
 40 PRINT "|FONTGET,1 copies the CPC's own font"
 50 PRINT "into card font 1; |FONTSAVE,1 would"
-60 PRINT "keep it in the card's flash.":PRINT:PRINT "Press a key":CALL &BB18
+60 PRINT "keep it in the card's flash.":PRINT:PRINT "Press a key":|WAITKEY
 70 |FONTGET,1
 80 |GFX:|GCLS,0
 90 |TSTYLE,0,1:|GTEXT,4,4,&FF,"Font 0 (UB8): The quick brown fox"
@@ -20,6 +20,6 @@
 200 |TSTYLE,0,2:|CTEXT,0,30,3,"SIZE 2"
 210 |TSTYLE,1,3,2:|CTEXT,0,56,1,"SIZE 3"
 220 |TSTYLE,0,1:FOR I=0 TO 95:|CTEXT,(I MOD 40)*8,100+(I\40)*10,1+(I MOD 3),CHR$(32+I):NEXT
-230 |CSHOW:CALL &BB18
+230 |CSHOW:|WAITKEY
 240 |TSTYLE,0,1:|GFX,0:MODE 1:CLEAR:RUN"DISC"
-900 CALL &BB18:RETURN
+900 |WAITKEY:RETURN

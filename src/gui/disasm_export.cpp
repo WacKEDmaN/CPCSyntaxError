@@ -14,7 +14,7 @@
 extern "C" {
 // The same two result structures as gui_assembler.cpp takes from rasm.h.
 struct s_debug_error { char* filename; int line; char* msg; int lenmsg, lenfilename; };
-struct s_debug_symbol { char* name; int v; };
+struct s_debug_symbol { char* name; int v; int kind; };   // kind: RASM_SYMBOL_* (third_party/rasm/rasm.h)
 struct s_rasm_info {
     struct s_debug_error* error; int nberror, maxerror, warnerr;
     struct s_debug_symbol* symbol; int nbsymbol, maxsymbol;

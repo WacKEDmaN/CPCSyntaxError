@@ -1,7 +1,7 @@
 10 ' Game: shoot the aliens, on the V9990 (sprites, objects and |HIT from the card)
 20 MODE 1:PRINT "ASTRO":PRINT:PRINT "Cursor keys or joystick: left, right."
 30 PRINT "SPACE or fire shoots. Stop the aliens"
-40 PRINT "before they land.":PRINT:PRINT "Press a key to start":CALL &BB18
+40 PRINT "before they land.":PRINT:PRINT "Press a key to start":|WAITKEY
 50 DEFINT A-Z:DIM A(9),AX(9),AY(9),AU(9):HI=0
 60 |SMAP,1,&FC:|SMAP,2,&FF:|SMAP,3,&1C:|SMAP,4,&E0:|SMAP,5,&03
 70 |SDEF,10,16,8:RESTORE 1000:FOR R=0 TO 7:READ A$:|SROW,10,R,A$:NEXT

@@ -1,7 +1,7 @@
 """Headless tests of the Ultraboost card preview (no window opens).
 
 Each test types a BASIC program, runs it, dumps RAM and checks bytes the program POKEd.
-The program runs from the repository root, so it finds roms/ (and roms/ultraboost).
+The program gets the card ROM folder of the repository (roms/ultraboost).
 Usage: python -I tools/tests/ultraboost_ports.py [cpcse.exe] [out folder]
        (defaults: build/cpcse.exe, ultraboost_test_out in the current folder)
 """
@@ -13,6 +13,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "cpcse.exe" if os.name == "nt" else "cpcse"))
+ROMS = os.path.join(ROOT, "roms", "ultraboost")   # (given to the program: it looks beside itself)
+if not os.path.exists(os.path.join(ROMS, "05_ultraboost.rom")):
+    raise SystemExit("no card ROM in " + ROMS)
 OUT = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "ultraboost_test_out")
 os.makedirs(OUT, exist_ok=True)
 
@@ -39,7 +42,7 @@ def run(name, program, frames, extra=()):
     shot = os.path.join(OUT, name + ".bmp")
     ram = os.path.join(OUT, name + ".ram")
     cmd = [EXE, "--shot", shot, "--model", "cpc6128", "--frames", str(frames),
-           "--dumpram", ram, "--type", typed] + list(extra)
+           "--dumpram", ram, "--type", typed] + list(extra) + (["--ultraboost-roms", ROMS] if "--ultraboost" in extra else [])
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300,
                        cwd=ROOT)
     if r.returncode != 0:

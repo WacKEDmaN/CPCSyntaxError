@@ -1,7 +1,7 @@
 10 ' Game: snake on the V9990 (32 x 26 cells of 8 dots)
 20 MODE 1:PRINT "SNAKE":PRINT:PRINT "Cursor keys or joystick steer."
 30 PRINT "Eat the red food; each one makes you"
-40 PRINT "longer. Do not hit a wall or yourself.":PRINT:PRINT "Press a key to start":CALL &BB18
+40 PRINT "longer. Do not hit a wall or yourself.":PRINT:PRINT "Press a key to start":|WAITKEY
 50 DEFINT A-Z:DIM S(800),T(800),G(31,25):HI=0
 60 FOR X=0 TO 31:FOR Y=0 TO 25:G(X,Y)=0:NEXT:NEXT
 70 FOR X=0 TO 31:G(X,0)=1:G(X,25)=1:NEXT:FOR Y=0 TO 25:G(0,Y)=1:G(31,Y)=1:NEXT
@@ -17,7 +17,7 @@
 170 IF C=3 THEN GOSUB 500
 180 H=(H+1) MOD 800:S(H)=X:T(H)=Y:G(X,Y)=2:|GBOX,X*8,Y*8,8,8,&E0
 190 IF W>0 THEN W=W-1 ELSE G(S(B),T(B))=0:|GBOX,S(B)*8,T(B)*8,8,8,0:B=(B+1) MOD 800
-200 FOR I=1 TO SP:CALL &BD19:NEXT:GOTO 110
+200 |VSYNC,SP:GOTO 110
 400 ' crashed
 410 FOR I=1 TO 3:|GBOX,X*8-8,Y*8-8,24,24,&1C:|GBOX,X*8-8,Y*8-8,24,24,&FF:NEXT
 420 |GFX,0:IF SC>HI THEN HI=SC

@@ -6,6 +6,6 @@
 60 PRINT "it adds the command:  |HELLO":PRINT
 70 PRINT "The pseudo ROM stays until the card"
 80 PRINT "loses power. |ROMOFF,4 removes it.":PRINT
-90 PRINT "Press a key":CALL &BB18
+90 PRINT "Press a key":|WAITKEY
 100 MEMORY &3FFF:LOAD "HELLO.ROM",&4000:|ROMLOAD,4,&4000
-110 PRINT "Resetting...":FOR I=1 TO 600:NEXT:CALL 0
+110 PRINT "Resetting...":FOR I=1 TO 600:NEXT:|RESET

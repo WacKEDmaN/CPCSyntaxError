@@ -13,6 +13,10 @@
 
 namespace cpcse {
 
+// A raw deflate stream (RFC 1951: stored, fixed and dynamic Huffman) appended to out; false
+// (and why) for a bad stream or one that would grow past limit bytes.
+bool inflateRaw(const uint8_t* data, size_t size, std::vector<uint8_t>& out, size_t limit, std::string& why);
+
 // False (and `why`) for a file that is not a PNG this reader takes.
 bool decodePng(const std::vector<uint8_t>& file, int& width, int& height, std::vector<uint8_t>& rgba, std::string& why);
 

@@ -83,6 +83,14 @@ public:
     // the assembler, .c/.h into the C window, .bas into the BASIC window (text or tokenized),
     // each window opened. False for any other file (the host loads it as media).
     bool openSourceFile(const std::string& path);
+    // A file dropped on the window (main.cpp), (x, y) the drop point in ImGui's coordinates: a
+    // source file into its editor; a disc dropped on the DSK editor into the editor; any other
+    // medium into the machine, and the keys then go to the CPC. A .zip or .rar gives up the first
+    // medium inside it. The last disc dropped is kept and comes back at the next start.
+    bool dropFile(const std::string& path, float x, float y);
+    void restoreLastDrop();                    // main.cpp, once the machine is running
+    // The keys to the CPC screen from the next frame (after a drop, or leaving fullscreen).
+    void focusCpcScreen() { focusWindowNextFrame = "Screen"; toolFocused = false; }
 
     // The whole UI for one frame: menu bar, dockspace, every open window, status bar.
     void draw(const ShellFrameInfo& info);
@@ -124,6 +132,12 @@ public:
     long long timingZero = 0;
     bool timingNops = false;
     bool fullscreenPictureOnly = true;
+    // The last disc dropped (its own path: a .dsk, or the .zip it came in) and where it went:
+    // "screen" (drive A) or "editor" (the DSK editor). Kept in cpcse.ini (lastdrop, lastdrop_to).
+    std::string lastDropPath, lastDropTarget;
+    // The medium in a dropped file: the file itself, or the first one in a .zip or .rar, unpacked into
+    // the settings folder (unzipped/<zip name>/). "" and why when there is none.
+    std::string mediumFromDrop(const std::string& path, std::string& why);
     bool gfxScreenFull = false, gfxScreenFocused = false;
     void f11();
     // External development (devserver.h): the GDB server, the command API, file watching.
@@ -229,6 +243,8 @@ private:
     int memTop = 0, memSelected = -1, memEditing = -1;
     bool memFollow = false, memScrollTo = false;
     char memGoto[64] = {0};
+    int memGotoShown = -1;                 // the address the box shows (gui_debug_views.cpp)
+    int memGotoAddress(const std::string& text) const;
     char memEdit[8] = {0};
     char bpAddress[64] = {0}, bpCondition[128] = {0};
     char wpStart[64] = {0}, wpEnd[64] = {0};

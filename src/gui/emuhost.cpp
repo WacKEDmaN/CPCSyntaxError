@@ -1249,7 +1249,7 @@ const V9990Picture* EmuHost::ultraboostHdmi() const {
         for (size_t i = 0; i < px.size(); i++)              // 0x00RRGGBB -> the textures' 0xAABBGGRR
             p.pixels[i] = 0xff000000u | (px[i] & 0xff00u) | (px[i] >> 16 & 0xffu) | (px[i] & 0xffu) << 16;
         p.ys.assign(px.size(), 0);
-        p.spanUs = 26.0; p.lines = h / 2;                   // a 31 kHz picture: the monitor makes it 4:3
+        p.spanUs = 26.0; p.lines = h / 2;                   // not a 15 kHz picture: the monitor makes it 4:3 (1280x720: 16:9)
         p.fields = p.fields + 1;                            // a new texture
         hdmiFrame = card.frames;
     }

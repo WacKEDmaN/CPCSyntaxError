@@ -177,11 +177,11 @@ start:  push ix
         call gfx_on             ; |GFX: B1, 256 x 212, 8 bits a dot
         ld a,C_DRAW_RESET
         call cmd
-        ld a,C_SCREEN           ; the HDMI output: the V9990's picture, 720x576
+        ld a,C_SCREEN           ; the HDMI output: the V9990's picture, at the size in use (&FF)
         call cmd
         xor a
         call op
-        xor a
+        ld a,&FF
         call op
         ld a,C_VIEWPORT         ; the whole picture
         call cmd
@@ -3230,8 +3230,6 @@ cpc_heads:
         ld (ft_col),a
         ld a,14
         ld (ft_row),a
-        ld a,2
-        ld (ft_pen),a
         ld hl,txt_clast
         jp fprint
 ;; cpc_times: once a frame: a line of the last ten laps (when they changed), the race's time
@@ -3249,12 +3247,7 @@ cpc_times:
         ld (ft_col),a
         ld a,1
         ld (ft_pen),a
-        ld a,c
-        or a
-        jr nz,ctm0
-        ld a,3                          ; the newest in red
-        ld (ft_pen),a
-ctm0:   ld a,(hist_n)
+        ld a,(hist_n)
         cp c
         jr z,ctm_b
         jr c,ctm_b
@@ -3314,7 +3307,7 @@ ctm3:   ld hl,(best)                    ; the best lap, when it changes
         ld a,h
         or l
         ret z
-        ld a,2
+        ld a,1
         ld (ft_pen),a
         ld a,5
         ld (ft_col),a
@@ -3861,8 +3854,8 @@ pm1:    inc hl                          ; (past the length)
 ;; ---------------------------------------------------------------- the race's text on the CPC screen
 ;; The firmware's text costs a few ms a character here (a line of the order put 25-35 ms on a
 ;; frame); the race's text (the order, the frames a second) is drawn straight into the screen
-;; instead, from a copy of the font (characters 32-127, made at the start): 8 rows of two bytes a
-;; character in mode 1, pen ft_pen on paper 0, at text column ft_col (0-39), row ft_row (0-24).
+;; instead, from a copy of the font (characters 32-127, made at the start): 8 rows of a byte a
+;; character in mode 2 (ft_pen 1 plain, any other inverted), at text column ft_col (0-79), row ft_row (0-24).
 KL_L_ROM_ENABLE  equ &B906
 KL_ROM_RESTORE   equ &B90C
 TXT_GET_MATRIX   equ &BBA5

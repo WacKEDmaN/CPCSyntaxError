@@ -79,6 +79,20 @@ inline FlowRow after() { FlowRow r; r.first = false; return r; }
 // Text in this window wraps at its edge (Text, TextDisabled, TextColored...), from here
 // to the end of the scope -- which must close before the window's End(). Child windows
 // (lists, hex views, editors) keep their own unwrapped lines.
+// Before BeginPopupModal: the window opens in the middle, each time, and not where it was last.
+// A modal window blocks every other one, so one that came back on another screen made the program
+// look locked (user 2026-12-11). In the middle of the main window, or (ofThisWindow) of the window
+// on the desktop that holds the one being drawn: an assembler moved to another screen asks there.
+// It can be moved after it opens. One larger than that window is made to fit it.
+void centreNextModal(const char* title, bool ofThisWindow = false);
+// A right click on the slider just drawn puts back its default value. True when it changed
+// the value (the caller then applies it, as for a drag).
+template <class T> bool sliderDefault(T& value, T defaultValue) {
+    if (!ImGui::IsItemClicked(ImGuiMouseButton_Right) || value == defaultValue) return false;
+    value = defaultValue;
+    return true;
+}
+
 struct WrapText {
     WrapText() { ImGui::PushTextWrapPos(0.0f); }
     ~WrapText() { ImGui::PopTextWrapPos(); }

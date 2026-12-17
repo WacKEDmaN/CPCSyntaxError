@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "tools"))
 from make_dsk import amsdos, build_dsk  # noqa: E402
 
-ORDER = ["DISC", "SELFTEST", "SELFTST2", "INFO", "GFXTEST", "CANVAS", "MATHS", "V9990", "ROMDEMO",
+ORDER = ["DISC", "SELFTEST", "SELFTST2", "SETUP", "INFO", "GFXTEST", "CANVAS", "MATHS", "V9990", "ROMDEMO",
          "TEXT", "MANDEL", "CUBE", "CCUBE", "CUBEMC", "DUAL", "DUALMC", "SOLID", "SOLIDMC", "TEXCUBE", "VECTORS", "BOING", "BOINGMC", "QIX", "QIXMC", "DISCS", "DISCSMC",
          "TILES", "TILESMC", "SCROLL", "CONSOLE",
          "SPRITES", "BLOBS", "ASTRO", "ASTROMC", "SNAKE", "SNAKEMC", "DODGE", "DODGEMC",

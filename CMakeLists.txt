@@ -93,6 +93,28 @@ add_library(minimp3 STATIC third_party/minimp3/minimp3_impl.cpp)
 target_include_directories(minimp3 PUBLIC third_party/minimp3)
 target_compile_options(minimp3 PRIVATE -w)
 target_link_libraries(cpcse-core PUBLIC minimp3)
+# UnRAR 7.3.3 (Alexander Roshal, RARLAB; freeware, third_party/unrar/license.txt; from
+# www.rarlab.com/rar/unrarsrc-7.3.3.tar.gz) -- a dropped .rar's disc, cartridge, snapshot or
+# tape (src/gui/rar_read.cpp). Built as its library (RARDLL), as UnRAR.dll is.
+set(UNRAR_SOURCES rar strlist strfn pathfn smallfn global file filefn filcreat archive arcread unicode
+    system crypt crc rawread encname resource match timefn rdwrfn consio options errhnd rarvm
+    secpassword rijndael getbits sha1 sha256 blake2s hash extinfo extract volume list find unpack
+    headers threadpool rs16 cmddata ui largepage filestr scantree dll qopen)
+list(TRANSFORM UNRAR_SOURCES PREPEND third_party/unrar/)
+list(TRANSFORM UNRAR_SOURCES APPEND .cpp)
+if(WIN32)   # the Windows parts UnRARDll.vcxproj adds
+  list(APPEND UNRAR_SOURCES third_party/unrar/isnt.cpp third_party/unrar/motw.cpp)
+endif()
+add_library(unrar STATIC ${UNRAR_SOURCES})
+target_include_directories(unrar PUBLIC third_party/unrar)
+target_compile_definitions(unrar PRIVATE RARDLL UNRAR SILENT)
+target_compile_options(unrar PRIVATE -w)
+if(WIN32)
+  target_link_libraries(unrar PUBLIC advapi32 shell32)
+else()
+  target_compile_definitions(unrar PRIVATE _FILE_OFFSET_BITS=64 _LARGEFILE_SOURCE)
+endif()
+target_link_libraries(cpcse-core PUBLIC unrar)
 # The SPS decoder library 5.1 (CAPSImage; Istvan Fabian, KryoFlux Products & Services; its
 # licence, third_party/capsimage/LICENCE.txt, is for non-commercial use only) -- IPF disc images.
 file(GLOB CAPSIMAGE_SOURCES third_party/capsimage/src/Core/*.cpp third_party/capsimage/src/CAPSImg/*.cpp third_party/capsimage/src/Codec/*.cpp)
@@ -264,6 +286,8 @@ add_executable(cpcse
   src/gui/cpct_media.cpp
   src/gui/cpct_img.cpp
   src/gui/png_decode.cpp
+  src/gui/zip_read.cpp
+  src/gui/rar_read.cpp
   src/gui/zx_compress.cpp
   src/gui/gui_basic.cpp
   src/gui/asm_highlight.cpp

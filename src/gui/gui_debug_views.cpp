@@ -11,6 +11,8 @@
 #include "imgui.h"
 
 #include <algorithm>
+#include <cctype>
+#include "imgui_internal.h"   // GetActiveID: the address box being typed in
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -385,6 +387,23 @@ void GuiShell::disassemblyContent() {
 }
 
 // ============================================================== Memory
+// The memory editor's address box: a label first ("BEEF" may be one), then &/#/$/0x hex, and
+// plain digits are hex too ("4000" is &4000). -1 for anything else.
+int GuiShell::memGotoAddress(const std::string& text) const {
+    std::string t;
+    for (char c : text) if (!std::isspace((unsigned char)c)) t += c;
+    if (t.empty()) return -1;
+    for (const auto& s : debugger.symbols) {
+        if (s.first.size() != t.size()) continue;
+        bool same = true;
+        for (size_t i = 0; i < t.size() && same; i++) same = std::toupper((unsigned char)s.first[i]) == std::toupper((unsigned char)t[i]);
+        if (same) return s.second & 0xffff;
+    }
+    const bool plainHex = t.size() <= 8 && std::all_of(t.begin(), t.end(), [](char c) { return std::isxdigit((unsigned char)c) != 0; });
+    if (plainHex) return (int)(std::strtoul(t.c_str(), nullptr, 16) & 0x7fffffff);
+    return debugger.parseAddress(t);
+}
+
 void GuiShell::memoryHexContent() {
     {
         GX4000* e = host.emu;
@@ -441,10 +460,17 @@ void GuiShell::memoryHexContent() {
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Every 16K of RAM, mapped or not: the &7Fxx value (C4-C7) that puts it at &4000");
         }
+        // The address box: in hex, as the rest of the editor. A label, &/#/$/0x hex, or plain
+        // digits, which are hex here too ("4000" is &4000). It shows the selected byte's address.
         after().field(120, "##goto");
+        const bool typing = ImGui::GetActiveID() == ImGui::GetID("##goto");
+        if (!typing && memSelected >= 0 && memSelected != memGotoShown) {
+            std::snprintf(memGoto, sizeof memGoto, "&%04X", memSelected);
+            memGotoShown = memSelected;
+        }
         if (ImGui::InputTextWithHint("##goto", "address / label", memGoto, sizeof(memGoto), ImGuiInputTextFlags_EnterReturnsTrue)) {
-            int a = debugger.parseAddress(memGoto);
-            if (a >= 0) { memSelected = a; memTop = a & ~15; memScrollTo = true; memFollow = false; }
+            const int a = memGotoAddress(memGoto);
+            if (a >= 0) { memSelected = a; memTop = a & ~15; memScrollTo = true; memFollow = false; memGotoShown = -1; }
         }
         if (after().checkbox("Follow PC", &memFollow) && memFollow) memView = 0;
         if (memFollow) {

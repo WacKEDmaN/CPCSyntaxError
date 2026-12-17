@@ -3,7 +3,7 @@
 30 PRINT "Eight objects over a Mandelbrot. The"
 40 PRINT "card puts back what each one hides."
 50 PRINT "V9990 first; a key: the same on the"
-60 PRINT "CPC screen (double buffer); a key: menu":PRINT:PRINT "Press a key":CALL &BB18
+60 PRINT "CPC screen (double buffer); a key: menu":PRINT:PRINT "Press a key":|WAITKEY
 70 MEMORY &3FFF:DEFINT A-Z
 80 ' shape 0 for the V9990 (colours), shape 1 for the CPC (inks)
 90 |SMAP,1,&1C:|SMAP,2,&FC:|SMAP,3,&FF:|SDEF,0,12,12:RESTORE 1000:FOR R=0 TO 11:READ A$:|SROW,0,R,A$:NEXT

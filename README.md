@@ -138,6 +138,11 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   window. A CRO can combine cartridge pages and expansion ROMs. The first group in file
   order starts by default. **Media → Cartridge → CRO group** switches groups during execution.
   **Tools → CRO editor** edits groups, ROMs and target machine hints and imports CPR images.
+- **Drag and drop**: drop a disc, cartridge, snapshot or tape on the window, or a **.zip** or
+  **.rar** file that holds one. The emulator loads the first one in the archive and unpacks it
+  into the `unzipped` folder beside the program. After a drop, the keyboard goes to the CPC
+  screen, so you can type at once. A disc dropped on the DSK editor opens in the editor. The
+  last disc that you dropped comes back at the next start.
   [CRO loading and group selection](#cro-loading-and-group-selection)
   - **XPR** cartridges of up to 4 MB (256 banks) run in the cartridge slot: a program changes the
     512 KB block with a read of bank 0 at `&3FF8` to `&3FFF`. A snapshot keeps the block.
@@ -360,6 +365,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
     taken / not taken (DJNZ 4/3).
   - Ctrl + mouse wheel makes the text larger or smaller; Ctrl+0 gives the normal size.
   - Drag a `.asm`, `.c` or `.bas` file onto the window to open it.
+  - The **Symbols** tab shows each name's kind: label, local label, EQU, variable, or RASM's
+    own names (PI, ASSEMBLER_RASM).
   - `&` is a hex prefix, as on the CPC (`org &4000`), in the RASM, Maxam and WinAPE syntax
     choices; `#` and `$` are hex too, and AND is `and`. The **WinAPE** choice also makes
     expressions work as in Maxam. RASM knows `brk`, `list`, `nolist`, `let`, `charset` and the `relocate`
@@ -420,6 +427,7 @@ Select the expansions in the **Expansions** menu or in the Settings window.
 - **Help → Keyboard shortcuts** lists every key of the program. You can change the keys there and
   give a key to any command of the command palette. A key that is a shortcut does not go to the CPC.
 - Use **Window → Interface size** to make the interface larger (90% to 200%).
+- A **right-click on a slider** sets the slider back to its default value.
 - The file picker shows all the drives (C:, D: and more on Windows). You can type a folder
   name into it. The Save dialog works the same way. Files with all types of names open,
   for example accented, CJK and emoji names (Windows 10 1903 or later).
@@ -837,6 +845,16 @@ His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 - The M4 ROM is by **Duke**.
 - The **SPS decoder library** (KryoFlux Products & Services) reads IPF images.
 - The user interface uses **Dear ImGui** by Omar Cornut, and **SDL2**.
+- RAR archives open with **UnRAR by Alexander Roshal** (RARLAB, freeware). Its licence asks for
+  this paragraph:
+
+  > UnRAR source code may be used in any software to handle RAR archives without limitations
+  > free of charge, but cannot be used to develop RAR (WinRAR) compatible archiver and to
+  > re-create RAR compression algorithm, which is proprietary. Distribution of modified UnRAR
+  > source code in separate form or as a part of other software is permitted, provided that
+  > full text of this paragraph, starting from "UnRAR source code" words, is included in
+  > license, or in documentation if license is not available, and in source code comments of
+  > resulting package.
 
 Amstrad CPC, CPC Plus and GX4000 are trademarks of their owners. This project has no
 connection with Amstrad.

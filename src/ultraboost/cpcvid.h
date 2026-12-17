@@ -20,7 +20,7 @@
 // a microsecond, between interrupts.
 //
 // The lines are recorded in a frame store (three frames: one being recorded, the newest, and the
-// one on the HDMI output), lent by dvi.c while the CPC's screen is shown. A line is 46 characters
+// one on the HDMI output), lent by dvi.c while the CPC's screen is shown. A line is 48 characters
 // (the screen bytes or border or black, as the monitor sees it from its HSYNC) and the colour
 // and mode changes made in it, to the dot. cpcvid_render_line draws them.
 //
@@ -34,7 +34,7 @@
 UB_EXTERN_C_BEGIN
 
 #define CPCVID_MEM 0x580000u            // card memory: the copy of the CPC's 64K (base RAM)
-#define CPCVID_W   720                  // the picture: 720 x 288 CPC dots (mode 2 dots; a line
+#define CPCVID_W   768                  // the picture: 768 x 288 CPC dots (mode 2 dots; a line
 #define CPCVID_H   288                  // shown twice), the monitor's view around the screen
 #define CPCVID_TICK_HZ 12000000u        // the event times' clock (the card: TIMER1 from clk_ref)
 #define CPCVID_STORE_MIN 120000u        // the frame store: at least this (3 frames + events)
@@ -58,14 +58,23 @@ void cpcvid_render_line(int y, uint32_t *out, int x0, int w);
 // What the card's HDMI output shows (|SCREEN): 0 the V9990's picture, 1 the CPC's own screen.
 // Output: 0 720x576 at 50 Hz, 1 640x480 at 60 Hz. Set by the coprocessor (core 0).
 extern volatile uint8_t cpcvid_screen, cpcvid_output;
+// The picture's shape on the output (|ASPECT): 0 4:3, 1 16:9, 2 every dot the same whole size
+// (dvi.h, dvi_picture). Output and shape can be kept in flash (copro.c, CMD_HDMI)
+extern volatile uint8_t cpcvid_shape;
+// What it shows after power-on and each CPC reset (CMD_CONFIG): 0 the V9990 (its start-up screen first), 1 the CPC's screen,
+// 2 the CPC's, and the V9990's picture while that chip's display is on (until a |SCREEN: cpcvid_auto)
+extern volatile uint8_t cpcvid_start, cpcvid_auto;
 // Set by dvi.c while its output is the CPC's (the frame store is lent): lines are recorded.
 extern volatile uint8_t cpcvid_recording;
+// What the screen has been using of the picture's edge lately (overscan), beyond b0: the middle 720 dots; b1: the
+// middle 640 x 240. Set as each frame is recorded, cleared 100 frames after the last that did (dvi.h, dvi_cpc_fit)
+extern volatile uint8_t cpcvid_edges;
 // The CRTC fitted (0-2; 3 and 4, the Plus's, as 0): its HSYNC and VSYNC widths and start address
 // reload differ. The console's "crtc" sets it; 1 to start with (the UM6845R, the commonest 6128).
 extern uint8_t cpcvid_crtc;
-// The console's test picture ("cpctest"): core 1 writes it (cpcvid's calls are core 1's)
+// The console's test picture ("cpctest"; 2: an overscan one; 3: a bar that moves a byte each CPC frame, called over and over): core 1 writes it (cpcvid's calls are core 1's)
 extern volatile uint8_t cpcvid_test_req;
-void cpcvid_test_picture(uint32_t t);
+void cpcvid_test_picture(int which, uint32_t t);
 
 typedef struct {
     uint32_t frames;                    // frames recorded

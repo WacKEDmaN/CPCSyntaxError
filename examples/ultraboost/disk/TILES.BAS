@@ -1,6 +1,6 @@
 10 ' Demo: the V9990's P1 mode (|PMODE): two 64x64 tile layers scrolled by the chip itself at different speeds (|GSCROLL), its own hardware sprites, moved by the card (|HVEL, |HMOVE), paced by its frame interrupt (|GINT, |GWAIT)
 20 MODE 1:PRINT "TILES (BASIC)":PRINT:PRINT "The V9990's own tiles and sprites: two":PRINT "layers scrolled by the chip, 8 balls":PRINT "moved by the card, paced by the V9990's":PRINT "frame interrupt."
-30 PRINT:PRINT "Cursor keys move the ship. Q stops it.":PRINT:PRINT "Press a key":CALL &BB18:DEFINT A-Z
+30 PRINT:PRINT "Cursor keys move the ship. Q stops it.":PRINT:PRINT "Press a key":|WAITKEY:DEFINT A-Z
 40 |PMODE:|SDEF,1,8,8:|SROW,1,3,"...F....":|SROW,1,4,"..F.F...":|SDEF,2,8,8:RESTORE 1000:FOR R=0 TO 7:READ R$:|SROW,2,R,R$:NEXT
 50 |SDEF,3,16,16:FOR R=0 TO 15:READ R$:|SROW,3,R,R$:NEXT:|SDEF,4,16,16:FOR R=0 TO 15:READ R$:|SROW,4,R,R$:NEXT
 60 |PSHAPE,1,201,1:|PSHAPE,0,202,2:|HSHAPE,0,3:|HSHAPE,1,4:|PPAL,21,31,10,0:|PPAL,37,10,31,10:|PPAL,53,31,10,31

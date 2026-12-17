@@ -375,7 +375,7 @@ void GuiShell::gfxInternalsTabs() {
             const int w = v->imageViewWidth(), h = v->imageViewHeight();
             const bool layers = v->mode() == V9990Mode::P1;
             fitNextItemWidth(120, "Zoom");
-            ImGui::SliderInt("Zoom", &gfxVramZoom, 1, 4);
+            ImGui::SliderInt("Zoom", &gfxVramZoom, 1, 4); sliderDefault(gfxVramZoom, 1);
             {
                 char l[128];
                 if (layers) std::snprintf(l, sizeof l, "layer A | layer B, 256 x %d each, P1, as the display colours it", h);

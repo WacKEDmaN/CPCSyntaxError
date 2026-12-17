@@ -1,7 +1,7 @@
 10 ' ULTRABOOST TEST DISC - menu. RUN"DISC"
-20 CALL &BC02:MODE 2:DIM F$(42)
+20 MODE 2:DIM F$(42)
 30 IF INP(&FF7F)<>&55 THEN PRINT "No Ultraboost card answers at &FF7F.":PRINT "Fit the card, then RUN";CHR$(34);"DISC";CHR$(34):END
-35 |GFX:|GFX,0
+35 |INKS:|GFX:|GFX,0
 40 PRINT TAB(30);"ULTRABOOST TEST DISC":PRINT TAB(17);"BASIC and machine code (MC) versions side by side"
 50 RESTORE 200:N=0
 60 READ A$,B$:IF A$="*" THEN 80
@@ -9,6 +9,7 @@
 80 LOCATE 1,25:INPUT "Number";K:IF K<1 OR K>N THEN 80
 90 RUN F$(K)
 200 DATA SELFTEST,"Self test: every command"
+205 DATA SETUP,"Settings: HDMI, shape, start"
 210 DATA INFO,"Card info: |UB |ROMS |COPRO"
 220 DATA GFXTEST,"V9990 drawing commands"
 230 DATA CANVAS,"CPC canvas, modes 0 1 2"

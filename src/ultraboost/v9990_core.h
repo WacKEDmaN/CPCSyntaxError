@@ -80,6 +80,7 @@ const char* v9990ModeName(V9990Mode mode);
 
 // One line and one field of the raster (13.3.12 p.102, 13.3.13 p.103), in the master
 // clock that drives the mode. A line starts at the HSYNC; a field at the top border.
+extern uint32_t v9990LineWork[1152];   // (the card's row drawers: 4.5K, the most dots a line shows)
 struct V9990Raster {
     double clockMHz = 21.47727;
     int lineClocks = 1368, hsync = 100, leftErase = 100, leftBorder = 56, display = 1024, rightBorder = 56;
@@ -151,6 +152,9 @@ public:
     int reg(int r) const { return registers[r & 63]; }
     void setReg(int r, int v) { registers[r & 63] = (uint8_t)v; }
     int scrollALineBase = 0, scrollBLineBase = 0;
+    V9990Mode rasterMode = V9990Mode::Standby;   // the mode `raster` was made for (as the field started)
+    bool rasterStale() const { return mode() != rasterMode; }   // the mode changed since: its lines aren't laid out yet
+    bool pictureMoved = false;               // a field ended that a SCAY / SCBY write had moved: the next one is another picture (the card's drawer clears it)
     bool fieldDisplayOn = false;             // R#8 DISP as the field started
     // Powergraph notes: PSET / ADVN / LINE work on an internal X and Y, not on DX/DY.
     // X is taken from DX only by a command with AXE = AXM = 0; a write of R#38 or R#39
@@ -219,8 +223,12 @@ public:
     // 2, 4 or 8 bits a dot (not YJK/YUV) with the cursors off. Reads the image row once and
     // looks each dot up in a colour table kept between lines. false: not one it does (the
     // caller uses renderLine).
-    bool renderLine332(int visibleLine, uint8_t* dst, int width);
-    bool renderLine565(int visibleLine, uint16_t* dst, int width);   // the same at 16 bits (RGB565): BD16's colours kept
+    // index: the palette's entry (0-63) of each dot instead, for the palette modes (the DVI then
+    // looks the V9990's own 15-bit colour up as a line goes out); false for BD8 too then.
+    bool renderLine332(int visibleLine, uint8_t* dst, int width, bool index = false);
+    // the same at 16 bits, G5 R5 B5 as the V9990 has it: every colour kept (v9990_core.cpp)
+    bool renderLine15(int visibleLine, uint16_t* dst, int width, const uint8_t* s0 = nullptr, const uint8_t* s1 = nullptr, int sbase = -1);
+    int rowBase(int visibleLine, int* lineBytes) const;
     // The coprocessor's fast dots: a bit-map mode with all 512K of VRAM (so a dot is one place:
     // logical y * width * bpp / 8 + x * bpp / 8, VRAM0 the even bytes, VRAM1 the odd). Its bits
     // a dot and image size; false: go through putDotPlain / getDot.

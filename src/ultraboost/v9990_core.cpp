@@ -90,6 +90,7 @@ void V9990::reset() {
     lineStartUs = nowUs;
     hiFiredThisLine = false;
     raster = rasterFor(mode(), 0);
+    rasterMode = mode();
     latchFieldScroll();
 #if UB_V9990_PICTURE
     work.width = raster.visibleDots();
@@ -206,6 +207,7 @@ void V9990::beginLine() {
 void V9990::latchFieldScroll() {
     if (!externalScrollLatch) { applyQueuedScroll(); scrollAYHigh = registers[18]; }
     scrollBYHigh = registers[22];
+    if (scrollALineBase != raster.topBorder || scrollBLineBase != raster.topBorder) pictureMoved = true;
     scrollALineBase = scrollBLineBase = raster.topBorder;
     fieldDisplayOn = registers[8] & 0x80;
 }
@@ -227,7 +229,10 @@ void V9990::endField() {
     fieldsDone++;
     line = 0;
     const V9990Mode m = mode();
+    const int dotsWere = raster.visibleDots(), linesWere = raster.visibleLines();
     raster = rasterFor(m, field);
+    if (m != rasterMode || raster.visibleDots() != dotsWere || raster.visibleLines() != linesWere) pictureMoved = true;
+    rasterMode = m;
     latchFieldScroll();
 #if UB_V9990_PICTURE
     const int w = raster.visibleDots(), h = raster.visibleLines() * (interlace ? 2 : 1);
@@ -387,7 +392,9 @@ void V9990::writeRegister(int index, int value) {
     if (index >= 53 || (index >= 29 && index <= 31)) return;
     if (index < 29) value &= REG_MASK[index];
     registers[index] = (uint8_t)value;
-    if ((index == 17 || index == 21) && fieldDisplayOn) (index == 17 ? scrollALineBase : scrollBLineBase) = line;
+    // (not with externalScrollLatch: the card's HDMI picture isn't drawn in step with this raster, and took
+    // the shift, meant for the rest of one field, for a whole picture)
+    if ((index == 17 || index == 21) && fieldDisplayOn && !externalScrollLatch) (index == 17 ? scrollALineBase : scrollBLineBase) = line;
     if (index == 38 || index == 39) pointerY = destY();
     if (index == 5) {                      // p.75: prepared on R#5 (and the address moves on)
         const int address = vramAddress(3);
@@ -626,7 +633,9 @@ static inline UB_RAM uint8_t to332(uint32_t c) {
 }
 static UB_RAM UB_NOLIB void fill8(uint8_t* d, uint8_t v, int n) { for (int i = 0; i < n; i++) d[i] = v; }   // (not the library's: in flash)
 // the row drawers' work: the image row (2K) and each visible dot's first output dot (both drawers')
-static uint8_t lineRow[2048] __attribute__((aligned(4)));
+// (the same memory as v9990_port.cpp's line of renderLine's colours: a row is drawn the one way or the other)
+uint32_t v9990LineWork[1152];
+static uint8_t* const lineRow = (uint8_t*)v9990LineWork;
 static uint16_t lineFrom[1025];
 static int lineMapVis = -1, lineMapWidth = -1;
 static UB_RAM void lineMap(int vis, int width) {
@@ -638,25 +647,26 @@ static UB_RAM void lineMap(int vis, int width) {
         lineFrom[cd] = (uint16_t)x;
     }
 }
-UB_RAM UB_NOLIB bool V9990::renderLine332(int visibleLine, uint8_t* dst, int width) {
+UB_RAM UB_NOLIB bool V9990::renderLine332(int visibleLine, uint8_t* dst, int width, bool index) {
     const V9990Mode m = mode();
     const int vis = raster.visibleDots();
     if (vis <= 0 || vis > 1024 || width <= 0 || width > 2048) return false;
-    if (m == V9990Mode::Standby || systemReset) { fill8(dst, 0, width); return true; }
+    if (m == V9990Mode::Standby || systemReset) { fill8(dst, index ? 64 : 0, width); return true; }
     if (!(registers[8] & 0x80)) {                                // DISP 0: the back drop all over
-        fill8(dst, to332(paletteColour(registers[15])), width);
+        fill8(dst, index ? registers[15] & 63 : to332(paletteColour(registers[15])), width);
         return true;
     }
     if (m == V9990Mode::P1 || m == V9990Mode::P2) return false;
     const int bpp = bitsPerDot(), plan = registers[13] >> 6;
     if (bpp == 16 || (bpp == 8 && plan >= 2)) return false;      // BD16, YJK, YUV
+    if (index && bpp == 8 && plan == 1) return false;            // BD8: no palette
     if (!(registers[8] & 0x40)) return false;                    // cursors may show (SPD 0)
     const uint64_t t0 = LINE_T();
     // the colour table: rebuilt only when what it comes from changes
     static uint8_t lut[256];
     static uint32_t lutPalette[64];
     static int lutKey = -1;
-    const int key = bpp | registers[13] << 8;
+    const int key = bpp | registers[13] << 8 | (index ? 1 << 20 : 0);
     bool same = key == lutKey;
     uint32_t pw[64];
     for (int i = 0; i < 64; i++) std::memcpy(&pw[i], palette.data() + 4 * i, 4);   // (each inline: no library call)
@@ -667,6 +677,10 @@ UB_RAM UB_NOLIB bool V9990::renderLine332(int visibleLine, uint8_t* dst, int wid
         const int r13 = registers[13];
         for (int v = 0; v < 256; v++) {
             uint32_t col;
+            if (index) {
+                lut[v] = (uint8_t)(bpp == 8 ? v & 63 : bpp == 4 ? ((r13 & 0x0c) << 2) | (v & 15) : ((r13 & 0x0f) << 2) | (v & 3));
+                continue;
+            }
             if (bpp == 8 && plan == 1) {                         // BD8: G3 R3 B2 (as bitmapDot)
                 const int g = v >> 5 & 7, r = v >> 2 & 7, b = v & 3;
                 col = rgb5(r << 2 | r >> 1, g << 2 | g >> 1, b << 3 | b << 1 | (b >> 1 | (b & 1)));
@@ -676,7 +690,7 @@ UB_RAM UB_NOLIB bool V9990::renderLine332(int visibleLine, uint8_t* dst, int wid
             lut[v] = to332(col);
         }
     }
-    const uint8_t backdrop = to332(paletteColour(registers[15]));
+    const uint8_t backdrop = index ? registers[15] & 63 : to332(paletteColour(registers[15]));
     const bool interlace = registers[7] & 0x02;
     const int adjH = registers[16] & 15, adjV = registers[16] >> 4;
     const int shiftH = adjH < 8 ? adjH : adjH - 16, shiftV = adjV < 8 ? adjV : adjV - 16;
@@ -741,74 +755,132 @@ UB_RAM UB_NOLIB bool V9990::renderLine332(int visibleLine, uint8_t* dst, int wid
     return true;
 }
 
-// The card's DVI line drawer at 16 bits a dot (RGB565, dvi.c's narrow pictures): as renderLine332,
-// with the V9990's own 15-bit colours kept (a palette's, BD8's, and BD16's 32768, its dots straight
-// through). YJK / YUV, the pattern modes and cursors: false (renderLine, then converted).
-static inline uint16_t to565(uint32_t c) {
-    const uint32_t r = c & 0xff, g = c >> 8 & 0xff, b = c >> 16 & 0xff;
-    return (uint16_t)((r & 0xf8) << 8 | (g & 0xfc) << 3 | b >> 3);
+// The card's DVI line drawer at 16 bits a dot, in the V9990's own layout (G5 R5 B5, b15 clear: the
+// HSTX takes it as it is): as renderLine332, every colour kept: BD16's 32768 straight from VRAM,
+// YJK and YUV, the palette's, BD8's. The pattern modes and cursors: false (renderLine, then converted).
+// s0, s1: the image row's even and odd bytes already fetched (dvi.c: from PSRAM, by DMA, while the
+// line before was drawn), for the row at sbase; used only if that is still the row wanted.
+static inline uint16_t pack15(uint32_t c) { return (uint16_t)((c >> 8 & 0xf8) << 7 | (c & 0xf8) << 2 | (c >> 16 & 0xff) >> 3); }
+static UB_NOLIB void fill16(uint16_t* d, uint16_t v, int n) {
+    if (n > 0 && ((uintptr_t)d & 2)) { *d++ = v; n--; }
+    const uint32_t w = v | (uint32_t)v << 16;
+    uint32_t* q = (uint32_t*)d;
+    for (; n >= 8; n -= 8, q += 4) { q[0] = w; q[1] = w; q[2] = w; q[3] = w; }
+    d = (uint16_t*)q;
+    while (n-- > 0) *d++ = v;
 }
-static UB_NOLIB void fill16(uint16_t* d, uint16_t v, int n) { for (int i = 0; i < n; i++) d[i] = v; }
-UB_NOLIB bool V9990::renderLine565(int visibleLine, uint16_t* dst, int width) {   // (from flash: SRAM is short)
+// the image row visibleLine shows: its first logical byte (lineBytes: its length), or -1, a border
+int V9990::rowBase(int visibleLine, int* lineBytes) const {
+    const int adjV = registers[16] >> 4, shiftV = adjV < 8 ? adjV : adjV - 16;
+    const int displayY = visibleLine - raster.topBorder + shiftV;
+    if (displayY < 0 || displayY >= raster.displayLines) return -1;
+    const int rowA = visibleLine - scrollALineBase + shiftV;
+    const bool interlace = registers[7] & 0x02, eo = registers[7] & 0x04;
+    const int imageY = scrolledY((interlace && eo) ? rowA * 2 + field : rowA, registers[17] | (scrollAYHigh & 0x1f) << 8, imageHeight());
+    *lineBytes = imageWidth() * bitsPerDot() / 8;
+    return (imageY * *lineBytes) & VRAM_MASK;
+}
+static inline int c31(int v) {
+#if defined(UB_DEVICE) && UB_DEVICE
+    int o;
+    __asm__("usat %0, #5, %1" : "=r"(o) : "r"(v));
+    return o;
+#else
+    return v < 0 ? 0 : v > 31 ? 31 : v;
+#endif
+}
+UB_NOLIB bool V9990::renderLine15(int visibleLine, uint16_t* dst, int width, const uint8_t* s0, const uint8_t* s1, int sbase) {   // (from flash: SRAM is short)
     const V9990Mode m = mode();
     const int vis = raster.visibleDots();
     if (vis <= 0 || vis > 1024 || width <= 0 || width > 1024) return false;
     if (m == V9990Mode::Standby || systemReset) { fill16(dst, 0, width); return true; }
-    if (!(registers[8] & 0x80)) { fill16(dst, to565(paletteColour(registers[15])), width); return true; }
+    const uint16_t backdrop = pack15(paletteColour(registers[15]));
+    if (!(registers[8] & 0x80)) { fill16(dst, backdrop, width); return true; }
     if (m == V9990Mode::P1 || m == V9990Mode::P2) return false;
-    const int bpp = bitsPerDot(), plan = registers[13] >> 6;
-    if (bpp == 8 && plan >= 2) return false;                     // YJK, YUV
     if (!(registers[8] & 0x40)) return false;                    // cursors may show (SPD 0)
+    const int w = imageWidth();
+    if (w > 1024) return false;
+    const int bpp = bitsPerDot(), r13 = registers[13], plan = r13 >> 6;
+    const bool yjk = bpp == 8 && plan >= 2;
+    int lineBytes = 0;
+    const int base = rowBase(visibleLine, &lineBytes);
+    if (base < 0) { fill16(dst, backdrop, width); return true; }
     static uint16_t lut[256];
-    static uint32_t lutPalette[64];
-    static int lutKey = -1;
-    const int key = bpp | registers[13] << 8;
-    bool same = key == lutKey;
-    uint32_t pw[64];
-    for (int i = 0; i < 64; i++) std::memcpy(&pw[i], palette.data() + 4 * i, 4);
-    for (int i = 0; i < 64 && same; i++) same = pw[i] == lutPalette[i];
-    if (!same && bpp != 16) {
-        lutKey = key;
-        for (int i = 0; i < 64; i++) lutPalette[i] = pw[i];
-        const int r13 = registers[13];
-        for (int v = 0; v < 256; v++) {
-            uint32_t col;
-            if (bpp == 8 && plan == 1) {
-                const int g = v >> 5 & 7, r = v >> 2 & 7, b = v & 3;
-                col = rgb5(r << 2 | r >> 1, g << 2 | g >> 1, b << 3 | b << 1 | (b >> 1 | (b & 1)));
-            } else if (bpp == 8) col = paletteColour(v & 63);
-            else if (bpp == 4) col = paletteColour(((r13 & 0x0c) << 2) | (v & 15));
-            else col = paletteColour(((r13 & 0x0f) << 2) | (v & 3));
-            lut[v] = to565(col);
+    if (bpp != 16 && !yjk) {
+        static uint32_t lutPalette[64];
+        static int lutKey = -1;
+        const int key = bpp | r13 << 8;
+        bool same = key == lutKey;
+        uint32_t pw[64];
+        for (int i = 0; i < 64; i++) std::memcpy(&pw[i], palette.data() + 4 * i, 4);
+        for (int i = 0; i < 64 && same; i++) same = pw[i] == lutPalette[i];
+        if (!same) {
+            lutKey = key;
+            for (int i = 0; i < 64; i++) lutPalette[i] = pw[i];
+            for (int v = 0; v < 256; v++) {
+                uint32_t col;
+                if (bpp == 8 && plan == 1) {
+                    const int g = v >> 5 & 7, r = v >> 2 & 7, b = v & 3;
+                    col = rgb5(r << 2 | r >> 1, g << 2 | g >> 1, b << 3 | b << 1 | (b >> 1 | (b & 1)));
+                } else if (bpp == 8) col = paletteColour(v & 63);
+                else if (bpp == 4) col = paletteColour(((r13 & 0x0c) << 2) | (v & 15));
+                else col = paletteColour(((r13 & 0x0f) << 2) | (v & 3));
+                lut[v] = pack15(col);
+            }
         }
     }
-    const uint16_t backdrop = to565(paletteColour(registers[15]));
-    const bool interlace = registers[7] & 0x02;
-    const int adjH = registers[16] & 15, adjV = registers[16] >> 4;
-    const int shiftH = adjH < 8 ? adjH : adjH - 16, shiftV = adjV < 8 ? adjV : adjV - 16;
-    const int displayY = visibleLine - raster.topBorder + shiftV;
-    const int rowA = visibleLine - scrollALineBase + shiftV;
-    if (displayY < 0 || displayY >= raster.displayLines) { fill16(dst, backdrop, width); return true; }
+    const int adjH = registers[16] & 15, shiftH = adjH < 8 ? adjH : adjH - 16;
     const int shiftDots = 4 * shiftH / raster.clocksPerDot;
     const int border = raster.borderDots();
     const int first = std::max(0, border - shiftDots), last = std::min(vis, border - shiftDots + raster.dots());
-    const bool eo = registers[7] & 0x04;
-    const int lineInImage = (interlace && eo) ? rowA * 2 + field : rowA;
-    const int imageY = scrolledY(lineInImage, registers[17] | (scrollAYHigh & 0x1f) << 8, imageHeight());
     const int scrollX = (registers[19] & 7) | registers[20] << 3;
-    const int w = imageWidth();
-    if (w > 1024) return false;
     // the image row, once, as colours: logical bytes base.. are VRAM0 (even) and VRAM1 (odd) at base / 2
     uint16_t* const row = (uint16_t*)lineRow;
-    const int lineBytes = w * bpp / 8;
-    const int base = (imageY * lineBytes) & VRAM_MASK;
     const uint8_t* v0 = &vram[(size_t)(base >> 1)];
     const uint8_t* v1 = &vram[(size_t)(0x40000 + (base >> 1))];
+    if (s0 && s1 && sbase == base) { v0 = s0; v1 = s1; }
     const int pairs = lineBytes / 2;
-    if (bpp == 16) {                                             // BD16: YS G5 R5 B5, low byte in VRAM0
-        for (int i = 0; i < pairs; i++) {
-            const unsigned v = v0[i] | v1[i] << 8, r = v >> 5 & 31, g = v >> 10 & 31, b = v & 31;
-            row[i] = (uint16_t)(r << 11 | (g << 1 | g >> 4) << 5 | b);
+    if (bpp == 16) {                                             // BD16: YS G5 R5 B5, low byte in VRAM0: a word = 4 dots' bytes
+        const uint32_t* w0 = (const uint32_t*)v0;
+        const uint32_t* w1 = (const uint32_t*)v1;
+        uint32_t* out = (uint32_t*)lineRow;
+        for (int i = pairs / 4; i > 0; i--) {
+            const uint32_t e = *w0++, o = *w1++ & 0x7f7f7f7fu;   // (YS off)
+            const uint32_t a = (e & 0x00ff00ffu) | (o & 0x00ff00ffu) << 8;          // dots 0 and 2
+            const uint32_t b = (e >> 8 & 0x00ff00ffu) | (o & 0xff00ff00u);          // dots 1 and 3
+            out[0] = (a & 0xffffu) | b << 16;
+            out[1] = a >> 16 | (b & 0xffff0000u);
+            out += 2;
+        }
+    } else if (yjk) {                                            // four dots share two 6-bit signed parts
+        const bool yuv = plan == 3, att = r13 & 0x20;
+        uint16_t* q = row;
+        if (!att) {                                              // (a word at a time: 8 dots, as it is usually)
+            const uint32_t* w0 = (const uint32_t*)v0;
+            const uint32_t* w1 = (const uint32_t*)v1;
+            const int gs = yuv ? 0 : 10, bs = yuv ? 10 : 0;      // (YUV: the second part is the blue, the third the green)
+            for (int i = pairs / 4; i > 0; i--) {
+                uint32_t e = *w0++, o = *w1++;
+                for (int h = 0; h < 2; h++, e >>= 16, o >>= 16) {
+                    const int lo = (int)(((e & 7) | (o & 7) << 3) << 26) >> 26, hi = (int)(((e >> 8 & 7) | (o >> 8 & 7) << 3) << 26) >> 26;
+                    const int third = -2 * hi - lo;
+                    #define YJK_DOT(v) { const int y = (int)(v); \
+                        *q++ = (uint16_t)(c31(y + lo) << gs | c31(y + hi) << 5 | c31((5 * y + third) >> 2) << bs); }
+                    YJK_DOT(e >> 3 & 31) YJK_DOT(o >> 3 & 31) YJK_DOT(e >> 11 & 31) YJK_DOT(o >> 11 & 31)
+                }
+            }
+        } else for (int i = 0; i < pairs; i += 2) {
+            const int d[4] = { v0[i], v1[i], v0[i + 1], v1[i + 1] };
+            int lo = (d[0] & 7) | (d[1] & 7) << 3, hi = (d[2] & 7) | (d[3] & 7) << 3;
+            lo = (lo ^ 32) - 32; hi = (hi ^ 32) - 32;
+            const int dr = hi, dq = lo, third = -2 * hi - lo;
+            for (int k = 0; k < 4; k++) {
+                const int me = d[k];
+                if (att && (me & 8)) { *q++ = pack15(paletteColour(((r13 & 0x0c) << 2) | me >> 4)); continue; }
+                const int y = att ? (me >> 4) << 1 : me >> 3;
+                const int r = c31(y + dr), p = c31(y + dq), t = c31((5 * y + third) >> 2);   // (YJK: g, b; YUV: b, g)
+                *q++ = yuv ? (uint16_t)(t << 10 | r << 5 | p) : (uint16_t)(p << 10 | r << 5 | t);
+            }
         }
     } else if (bpp == 8) {
         for (int i = 0; i < pairs; i++) { row[2 * i] = lut[v0[i]]; row[2 * i + 1] = lut[v1[i]]; }
@@ -825,16 +897,26 @@ UB_NOLIB bool V9990::renderLine565(int visibleLine, uint16_t* dst, int width) { 
             r[4] = lut[o >> 6]; r[5] = lut[o >> 4 & 3]; r[6] = lut[o >> 2 & 3]; r[7] = lut[o & 3];
         }
     }
+    // output dot x shows visible dot x * vis / width: stepped in 2^21ths, rounded up (under 1 / width
+    // out over 1024 dots, so never the wrong dot)
     lineMap(vis, width);
-    const uint16_t* const from = lineFrom;
     const int off = scrollX - border + shiftDots, wm = w - 1;
     const int f = std::min(first, vis), l = std::max(f, last);
-    fill16(dst, backdrop, from[f]);
-    fill16(dst + from[l], backdrop, width - from[l]);
-    for (int cd = f; cd < l; cd++) {
-        const uint16_t col = row[(cd + off) & wm];
-        for (int x = from[cd]; x < from[cd + 1]; x++) dst[x] = col;
-    }
+    const int xf = lineFrom[f], xl = lineFrom[l];
+    const uint32_t step = (((uint32_t)vis << 21) + (uint32_t)width - 1) / (uint32_t)width;
+    fill16(dst, backdrop, xf);
+    fill16(dst + xl, backdrop, width - xl);
+    uint32_t at = (uint32_t)xf * step;
+    uint16_t* d = dst + xf;
+    uint16_t* const e = dst + xl;
+    if (f + off >= 0 && l + off <= w) {                          // (no wrap round the image)
+        const uint16_t* const r = row + off;
+        for (; d + 4 <= e; d += 4) {
+            d[0] = r[at >> 21]; at += step; d[1] = r[at >> 21]; at += step;
+            d[2] = r[at >> 21]; at += step; d[3] = r[at >> 21]; at += step;
+        }
+        for (; d < e; d++) { *d = r[at >> 21]; at += step; }
+    } else for (; d < e; d++) { *d = row[((int)(at >> 21) + off) & wm]; at += step; }
     return true;
 }
 

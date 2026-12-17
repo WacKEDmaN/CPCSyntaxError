@@ -55,9 +55,22 @@ void v9990_set_vram_storage(uint8_t *storage);
 // (borders included) scaled to fit. Core 0, no lock (reads only; drawLineColours' sprite
 // list is core 0's alone on the card).
 void v9990_render_row(uint8_t *dst, int width, int row, int rows);
-// the same at 16 bits a dot (RGB565: the V9990's 15-bit colours, BD16's 32768), for a narrow picture
+// the same at 16 bits a dot (G5 R5 B5, b15 clear: the V9990's own layout, BD16's 32768 colours), for a narrow picture
 void v9990_render_row16(uint16_t *dst, int width, int row, int rows);
 bool v9990_narrow(void);                // a picture of 320 dots or fewer in BD16 / YJK / YUV: dvi.c draws it at 16 bits
+// How the DVI keeps the colours of the picture as it is now: 0 RGB332 (BD8, whose 256 it has exactly;
+// the start-up screen; the display off), 1 a narrow picture at 16 bits, 2 the palette modes: each dot
+// its palette entry (v9990_render_index), looked up as a line goes out (v9990_palette15); 3 a wide
+// picture at 16 bits: more than the frame buffer holds, its lines made just ahead of the screen
+int v9990_depth(void);
+uint32_t v9990_depth_key(void);         // the registers a picture's cost depends on
+void v9990_render_index(uint8_t *dst, int width, int row, int rows);   // entries 0-63; 64 black
+void v9990_palette15(uint16_t *lut);   // 64 of them
+void v9990_live_row(uint16_t *dst, int width, int row, int rows);      // as render_row16, the new picture's scroll not taken
+// ... from its image row's bytes fetched already (even, odd; the place they came from), and that place
+void v9990_live_row_from(uint16_t *dst, int width, int row, int rows, const uint8_t *s0, const uint8_t *s1, int sbase);
+bool v9990_live_source(int row, int rows, const uint8_t **even, const uint8_t **odd, int *bytes, int *base);
+void v9990_new_picture(void);           // ... but here (core 0, not in an interrupt: the lock)
 void v9990_lock(void);
 void v9990_unlock(void);
 // Page flipping (the coprocessor's double buffer). Inside v9990_lock:

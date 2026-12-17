@@ -9,11 +9,13 @@
 #if defined(UB_DEVICE) && UB_DEVICE
 #include "pico/platform.h"
 #define CV_HOT(name) __not_in_flash_func(name)      // core 1's every event, and the DVI interrupt
+#define CV_RAM(name) __not_in_flash(#name)          // a table the DVI interrupt reads: it runs while the flash is written
 #else
 #define CV_HOT(name) name
+#define CV_RAM(name)
 #endif
 
-volatile uint8_t cpcvid_screen, cpcvid_output, cpcvid_recording;
+volatile uint8_t cpcvid_screen, cpcvid_output, cpcvid_shape, cpcvid_start, cpcvid_auto, cpcvid_recording, cpcvid_edges;
 uint8_t cpcvid_crtc = 1;
 cpcvid_stats_t cpcvid_stats;
 
@@ -30,7 +32,7 @@ static uint8_t asic_pal[64];                    // the Plus's palette registers 
 // (%GGGGRRRRBBBB). The Gate Array's 32 hardware colours: each gun off, half or full.
 #define H 0x80
 #define F 0xFF
-static const uint32_t ga_rgb[32] = {
+static const uint32_t CV_RAM(ga_rgb) ga_rgb[32] = {
     H << 16 | H << 8 | H, H << 16 | H << 8 | H, 0 << 16 | F << 8 | H, F << 16 | F << 8 | H,   //  0 white, white, sea green, pastel yellow
     0 << 16 | 0 << 8 | H, F << 16 | 0 << 8 | H, 0 << 16 | H << 8 | H, F << 16 | H << 8 | H,   //  4 blue, purple, cyan, pink
     F << 16 | 0 << 8 | H, F << 16 | F << 8 | H, F << 16 | F << 8 | 0, F << 16 | F << 8 | F,   //  8 purple, pastel yellow, bright yellow, bright white
@@ -58,29 +60,27 @@ static const uint8_t bank_map[8][4] = {
 static const uint8_t unlock_seq[15] = { 0x00, 0xFF, 0x77, 0xB3, 0x51, 0xA8, 0xD4, 0x62,
                                         0x39, 0x9C, 0x46, 0x2B, 0x15, 0x8A, 0xCD };
 
-// A screen byte's dots: mode 2 the 8 bits reversed (dot i = bit i), mode 1 4 pens of 2 bits (dot i
+// A screen byte's dots (mode 2: bit 7 first): mode 1 4 pens of 2 bits (dot i
 // = bits 7-i and 3-i), mode 0 2 pens of 4 bits (left: bits 7 3 5 1, right: 6 2 4 0)
-static uint8_t m2_lut[256], m1_lut[256], m0_lut[256];
+static uint8_t m1_lut[256], m0_lut[256];
 static void luts(void) {
     for (unsigned b = 0; b < 256; b++) {
-        unsigned r2 = 0, p1 = 0;
-        for (int i = 0; i < 8; i++) r2 |= (b >> (7 - i) & 1) << i;
+        unsigned p1 = 0;
         for (int i = 0; i < 4; i++) p1 |= ((b >> (7 - i) & 1) | (b >> (3 - i) & 1) << 1) << (2 * i);
         const unsigned l = (b >> 7 & 1) | (b >> 3 & 1) << 1 | (b >> 5 & 1) << 2 | (b >> 1 & 1) << 3;
         const unsigned r = (b >> 6 & 1) | (b >> 2 & 1) << 1 | (b >> 4 & 1) << 2 | (b & 1) << 3;
-        m2_lut[b] = (uint8_t)r2; m1_lut[b] = (uint8_t)p1; m0_lut[b] = (uint8_t)(l | r << 4);
+        m1_lut[b] = (uint8_t)p1; m0_lut[b] = (uint8_t)(l | r << 4);
     }
 }
 
 // ---------------------------------------------------------------- the frame store
-// A line: 46 characters from HCAP0 after its HSYNC started (the monitor's line), each the two
+// A line: 48 characters from HCAP0 after its HSYNC started (the monitor's line), each the two
 // screen bytes and what the Gate Array put out for it (kind: 0 the bytes, 1 the border, 2 black),
-// and its colour changes (ev0, nev: in the frame's list). The picture's 720 dots start DOT0 dots
-// into it: 248 dots (15.5 characters) after the HSYNC starts, which puts the CPC's usual screen in
-// the middle (40 dots of border each side). Line 0 is VWIN lines after the VSYNC starts.
-#define NCH   46
-#define HCAP0 15
-#define DOT0  8
+// and its colour changes (ev0, nev: in the frame's list). Those are the picture's 768 dots, from
+// the end of the usual HSYNC (14 characters): the CPC's usual screen is in the middle (64 dots of
+// border each side). Line 0 is VWIN lines after the VSYNC starts.
+#define NCH   48
+#define HCAP0 14
 #define VWIN  28
 #define K_DISP 0u
 #define K_BORDER 1u
@@ -91,7 +91,7 @@ typedef struct {
     uint8_t init_mode, pad;
     uint16_t nlines, nev;                       // lines recorded; colour changes in ev
     cv_line_t line[CPCVID_H];
-    uint32_t ev[];                              // k (0-46) | dot << 6 | pen (17 = the mode) << 10 | value << 15
+    uint32_t ev[];                              // k (0-48) | dot << 6 | pen (17 = the mode) << 10 | value << 15
 } cv_frame_t;
 #define EV_MODE 17u
 // The Gate Array puts out a character's dots PIPE characters after the CRTC addressed it: a colour
@@ -141,8 +141,21 @@ static inline unsigned vsw(void) {
 }
 static inline unsigned start_addr(void) { return ((unsigned)(crtc[12] & 0x3F) << 8 | crtc[13]) & 0x3FFF; }
 
+static unsigned edges_now, edges_was, edges_for[2];   // the edges this frame used and the one before (cpcvid_edges: both); the frames each bit stays on
+static void CV_HOT(line_done)(void) {           // the line recorded: does the screen reach past the middle?
+    if (!cap_line) return;
+    const unsigned l = cap_line->kind[0], r = cap_line->kind[NCH / 4 - 1];   // (four characters: 64 dots each side)
+    const unsigned sl = ~(l | l >> 1) & 0x55u, sr = ~(r | r >> 1) & 0x55u;   // (a bit for each that is K_DISP)
+    if ((sl & 0x05u) || (sr & 0x50u)) edges_now |= 1;       // the outer two (24 dots are past the 720)
+    if (sl || sr) edges_now |= 2;
+    const int y = (int)(cap_line - cap_f->line);
+    if (y < (CPCVID_H - 240) / 2 || y >= (CPCVID_H + 240) / 2) {
+        const unsigned m = cap_line->kind[NCH / 8];         // (the middle of the line)
+        if (~(m | m >> 1) & 0x55u) edges_now |= 2;
+    }
+}
 static void CV_HOT(frame_begin)(void) {
-    cap_f = NULL; cap_line = NULL;
+    cap_f = NULL; cap_line = NULL; edges_now = 0;
     if (!cpcvid_recording || !store) return;
     cap_f = frame(wr_i);
     for (int i = 0; i < 17; i++) cap_f->init_cv[i] = pen_cv[i];
@@ -152,6 +165,14 @@ static void CV_HOT(frame_begin)(void) {
 static void CV_HOT(frame_end)(void) {           // the frame recorded: the newest
     if (cap_f && cap_f->nlines) {
         cpcvid_stats.frames++;
+        line_done();
+        unsigned e = 0;
+        for (unsigned b = 0; b < 2; b++) {
+            if ((edges_now & edges_was) >> b & 1) edges_for[b] = 100;
+            if (edges_for[b]) { edges_for[b]--; e |= 1u << b; }
+        }
+        cpcvid_edges = (uint8_t)e;
+        edges_was = edges_now;
         const uint32_t old = __atomic_exchange_n(&mid, (uint32_t)wr_i | FRESH, __ATOMIC_ACQ_REL);
         wr_i = (int)(old & 3);
     }
@@ -166,6 +187,7 @@ static void CV_HOT(vsync_start)(void) {
 }
 
 static void CV_HOT(line_begin)(void) {          // the HSYNC started: the monitor's next line
+    line_done();
     hs_age = 0;
     line_vs++;
     if (line_vs > 600) {                        // no VSYNC: the monitor's own frame
@@ -447,9 +469,11 @@ void cpcvid_reset(void) {
     for (int i = 0; i < 18; i++) crtc[i] = crtc0[i];
     crtc_sel = 0;
     ga_pen = 0; ga_mode_req = 1; ga_ram = 0; mode = 1;
+    edges_for[0] = edges_for[1] = 0;
     for (int i = 0; i < 17; i++) pen_cv[i] = 0x1014;    // (black)
     asic_unlocked = false; asic_rmr2 = 0; unlock_at = 0;
-    cpcvid_screen = 0;                          // the HDMI output: the V9990's, black until its display is on, as a real V9990 (|SCREEN,1: the CPC's)
+    cpcvid_auto = cpcvid_start == 2;
+    cpcvid_screen = cpcvid_start != 0;               // the HDMI output: as set (|CFG,2); first the V9990's, black until its display is on, as a real V9990
 }
 
 void cpcvid_init(void) {
@@ -486,8 +510,7 @@ static void CV_HOT(char_dots)(unsigned kind, unsigned b0, unsigned b1, uint32_t 
     }
     const uint32_t *pen = r_rgb;
     if (r_mode == 2) {
-        const unsigned a = m2_lut[b0], b = m2_lut[b1];   // (bits reversed: dot i = bit i)
-        for (int k = 0; k < 8; k++) { q[k] = pen[a >> k & 1]; q[8 + k] = pen[b >> k & 1]; }
+        for (int k = 0; k < 8; k++) { q[k] = pen[b0 >> (7 - k) & 1]; q[8 + k] = pen[b1 >> (7 - k) & 1]; }
     } else if (r_mode == 1) {
         const unsigned a = m1_lut[b0], b = m1_lut[b1];   // 4 pens of 2 bits each
         uint32_t v;
@@ -536,7 +559,7 @@ void CV_HOT(cpcvid_render_line)(int y, uint32_t *out, int x0, int w) {
       if (dbg == y) { printf("[dbg] line %d: %u events:", y, ne); for (unsigned i = 0; i < ne; i++) printf(" k%u.d%u.p%u", ev[i] & 63, ev[i] >> 6 & 15, ev[i] >> 10 & 31); puts(""); } }
 #endif
     uint32_t px[16], px2[16];
-    const int first = DOT0 + x0, last = first + w;   // the line's dots wanted
+    const int first = x0, last = first + w;   // the line's dots wanted
     for (int k = 0; k < NCH; k++) {
         const int c0 = 16 * k;
         const unsigned kind = L->kind[k >> 2] >> (2 * (k & 3)) & 3;
@@ -563,13 +586,42 @@ void CV_HOT(cpcvid_render_line)(int y, uint32_t *out, int x0, int w) {
 // As a CPC would set it: Gate Array inks, mode 1, bytes at &C000 (the firmware's screen): four bars
 // of pens 0-3, a grid of pen 3 every 8 lines and 4 bytes. All at time t (core 1).
 volatile uint8_t cpcvid_test_req;
-void cpcvid_test_picture(uint32_t t) {
+static void test_overscan(uint32_t t) {         // 48 characters x 34 rows, 32K from &4000: a frame on its outermost dots, a grid inside
+    static const uint8_t regs[6][2] = { { 1, 48 }, { 2, 50 }, { 6, 34 }, { 7, 35 }, { 12, 0x1C }, { 13, 0 } };
+    for (int i = 0; i < 6; i++) { cpcvid_write(0xBC00, regs[i][0], true, t); cpcvid_write(0xBD00, regs[i][1], true, t); }
+    for (int y = 0; y < 272; y++)
+        for (int x = 0; x < 96; x++) {
+            uint8_t b = y % 8 == 0 ? 0xF0 : x % 4 == 0 ? 0x80 : 0;                 // a pen 1 grid
+            if (y < 2 || y > 269) b = 0xFF;                                         // the frame, pen 3
+            else if (x == 0) b |= 0x88;
+            else if (x == 95) b |= 0x11;
+            const unsigned ma = 0x1C00u + (unsigned)(y / 8 * 48 + x / 2);
+            cpcvid_write((uint16_t)((ma & 0x3000) << 2 | (unsigned)(y & 7) << 11 | (ma & 0x3FF) << 1 | (x & 1)), b, false, t);
+        }
+}
+static void test_bar(int x, uint8_t b, uint32_t t) {
+    for (int y = 0; y < 200; y++) cpcvid_write((uint16_t)(0xC000 + (y / 8) * 80 + (y % 8) * 0x800 + x), b, false, t);
+}
+static void test_move(uint32_t t) {             // (just after the model's VSYNC: a frame has the bar in one place only)
+    static uint32_t at;
+    static int x;
+    if (cpcvid_stats.frames == at) return;
+    at = cpcvid_stats.frames;
+    test_bar(x, x >= 60 ? 0xFF : x >= 40 ? 0x0F : x >= 20 ? 0xF0 : 0, t);
+    x = (x + 1) % 80;
+    test_bar(x, x >= 60 ? 0 : 0xFF, t);
+}
+void cpcvid_test_picture(int which, uint32_t t) {
+    if (which == 3) { test_move(t); return; }
     static const uint8_t inks[5] = { 0x44, 0x4A, 0x53, 0x4C, 0x55 };   // blue, bright yellow, bright cyan, bright red; border bright blue
     for (int p = 0; p < 5; p++) {
         cpcvid_write(0x7F00, (uint8_t)(p < 4 ? p : 0x10), true, t);   // select the pen (the border)
         cpcvid_write(0x7F00, inks[p], true, t);
     }
     cpcvid_write(0x7F00, 0x8D, true, t);    // mode 1
+    if (which == 2) { test_overscan(t); return; }
+    static const uint8_t usual[6][2] = { { 1, 40 }, { 2, 46 }, { 6, 25 }, { 7, 30 }, { 12, 0x30 }, { 13, 0 } };
+    for (int i = 0; i < 6; i++) { cpcvid_write(0xBC00, usual[i][0], true, t); cpcvid_write(0xBD00, usual[i][1], true, t); }
     static const uint8_t pen_byte[4] = { 0x00, 0xF0, 0x0F, 0xFF };   // 4 dots of pen n (mode 1)
     for (int y = 0; y < 200; y++)
         for (int x = 0; x < 80; x++) {

@@ -92,11 +92,11 @@ start:  push ix
         call gfx_on                     ; |GFX: B1, 256 x 212, 8 bits a dot
         ld a,C_DRAW_RESET
         call cmd
-        ld a,C_SCREEN                   ; the HDMI output: the V9990's picture
+        ld a,C_SCREEN                   ; the HDMI output: the V9990's picture, at the size in use (&FF)
         call cmd
         xor a
         call op
-        xor a
+        ld a,&FF
         call op
         ld a,C_VIEWPORT                 ; the whole picture
         call cmd

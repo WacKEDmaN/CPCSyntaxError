@@ -85,10 +85,11 @@ bool inflateBlockData(BitReader& in, const Huffman& lit, const Huffman& dist, st
     }
 }
 
-// zlib (RFC 1950): the 2-byte header, the deflate stream; the Adler-32 is not checked.
-bool zlibInflate(const std::vector<uint8_t>& z, std::vector<uint8_t>& out, size_t limit, std::string& why) {
-    if (z.size() < 2 || (z[0] & 0x0f) != 8 || ((z[0] << 8) | z[1]) % 31 != 0 || (z[1] & 0x20)) { why = "not a zlib stream"; return false; }
-    BitReader in { z.data() + 2, z.size() - 2 };
+} // namespace
+
+// A raw deflate stream (RFC 1951), as a zip file keeps it (zip_read.cpp) and inside zlib.
+bool inflateRaw(const uint8_t* data, size_t size, std::vector<uint8_t>& out, size_t limit, std::string& why) {
+    BitReader in { data, size };
     int last = 0;
     do {
         last = in.bit();
@@ -140,6 +141,14 @@ bool zlibInflate(const std::vector<uint8_t>& z, std::vector<uint8_t>& out, size_
         if (in.overrun) { why = "truncated stream"; return false; }
     } while (!last);
     return true;
+}
+
+namespace {
+
+// zlib (RFC 1950): the 2-byte header, the deflate stream; the Adler-32 is not checked.
+bool zlibInflate(const std::vector<uint8_t>& z, std::vector<uint8_t>& out, size_t limit, std::string& why) {
+    if (z.size() < 2 || (z[0] & 0x0f) != 8 || ((z[0] << 8) | z[1]) % 31 != 0 || (z[1] & 0x20)) { why = "not a zlib stream"; return false; }
+    return inflateRaw(z.data() + 2, z.size() - 2, out, limit, why);
 }
 
 uint32_t be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }

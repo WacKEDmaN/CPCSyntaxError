@@ -39,7 +39,6 @@ void PlusAsic::reset() {
     rasterInterruptPending = false; shadowInterrupt = false; rasterAcknowledgeLatched = false;
     legacyDmaPauseTiming = false;
     irqStatus = 0; plus8kBug = 6;
-    lastReadValue = 0;
     for (auto& ch : dma) ch = DmaChannel{};
     dmaCycle = DMA_IDLE; dmaCycleDelay = 0; dmaAy = nullptr;
     dmaStatus = 0;
@@ -172,7 +171,7 @@ void PlusAsic::writeAsicRam(int address, int value, int previous) {
 int PlusAsic::readAsicRam(int address) {
     address &= 0x3fff;
     int value;
-    if (address < 0x1000 || (address >= 0x2400 && address < 0x2440) || address == 0x2c0f) value = memory->asicRam[address];
+    if (address < 0x1000 || (address >= 0x2400 && address < 0x2440)) value = memory->asicRam[address];
     else if (address >= 0x2000 && address < 0x2080) {
         int reg = address & 3, canonical = address & 0x3ffb;
         if (reg == 0 || reg == 2) value = memory->asicRam[canonical];
@@ -180,10 +179,16 @@ int PlusAsic::readAsicRam(int address) {
             int high = memory->asicRam[canonical] & 3; value = high == 3 ? 0xff : high;
         } else value = memory->asicRam[canonical] & 1 ? 0xff : 0;
     } else if (address >= 0x2808 && address < 0x2810) value = analogueInput[address - 0x2808] & 0x3f;
-    else if (address >= 0x2c00 && address < 0x2c0f) value = dmaStatus;
-    else value = lastReadValue;
-    lastReadValue = value & 0xff;
-    return lastReadValue;
+    // &6C00-&6C0F all read the DCSR. Bit 7 is set while the raster interrupt (the PRI, or the
+    // normal 52-line interrupt) is pending, with no acknowledge: a real GX4000 with DI gives 80
+    // (DMA stopped), C1 (channel 0) and F7 (all three channels), measured with a test
+    // cartridge (2026-12-17).
+    else if (address >= 0x2c00 && address < 0x2c10) value = dmaStatus | (rasterInterruptPending ? 0x80 : 0);
+    // The write-only registers (&6800-&6806: PRI, SPLT, SSA, SSCR, IVR) and every gap in the
+    // page read 00 on a real GX4000, measured with a test cartridge (2026-12-12). They do not
+    // hold the last value the ASIC gave. An LDIR fill of &6000-&6C0F depends on this.
+    else value = 0;
+    return value & 0xff;
 }
 void PlusAsic::updateDmaStatusRam() { for (int a = 0x2c00; a < 0x2c10; a++) memory->asicRam[a] = (uint8_t)(dmaStatus & 0xff); }
 void PlusAsic::setDmaStatus(int value) {
