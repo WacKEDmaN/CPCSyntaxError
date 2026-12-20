@@ -146,6 +146,13 @@ fs::path M4Storage::host(const std::string& realPath) const {
     return p;
 }
 
+static std::string dotted83(const std::string& packed) {
+    std::string base = packed.substr(0, 8), ext = packed.substr(8);
+    while (!base.empty() && base.back() == ' ') base.pop_back();
+    while (!ext.empty() && ext.back() == ' ') ext.pop_back();
+    return ext.empty() ? base : base + "." + ext;
+}
+
 std::string M4Storage::find(const std::string& path) const {
     const std::string abs = absolute(path);
     if (abs == "/") return "/";
@@ -163,6 +170,14 @@ std::string M4Storage::find(const std::string& path) const {
                 const std::string n = it->path().filename().string();
                 if (!n.empty() && n[0] != '.' && lower(n) == want) { hit = n; break; }
             }
+        // Generated aliases always contain '~'. Use CAT's sorted order for ~1, ~2, ...
+        if (hit.empty() && want.size() <= 12 && want.find('~') != std::string::npos) {
+            const auto rows = list(real.empty() ? "/" : real);
+            const auto aliases = shortNames(rows);
+            for (size_t i = 0; i < rows.size(); ++i) {
+                if (lower(dotted83(aliases[i])) == want) { hit = rows[i].name; break; }
+            }
+        }
         if (hit.empty()) return "";
         real += "/" + hit;
         a = b + 1;
@@ -351,7 +366,8 @@ static bool validShortChar(unsigned char c) {
     return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 0x80 || std::strchr("$%'-_@~`!(){}^#&", c);
 }
 struct ShortName { std::string e11; bool needsLong = false; };
-static ShortName makeShortName(const std::string& name, std::set<std::string>& used) {
+static ShortName makeShortName(const std::string& name, std::set<std::string>& used,
+                               const std::set<std::string>& reserved) {
     bool lossy = false;
     std::string up;
     for (unsigned char c : name) {
@@ -385,17 +401,25 @@ static ShortName makeShortName(const std::string& name, std::set<std::string>& u
         for (int n = 1; n < 1000000; n++) {
             const std::string tail = "~" + std::to_string(n);
             candidate = pack(base.substr(0, std::min(base.size(), 8 - tail.size())) + tail, ext);
-            if (!used.count(candidate)) break;
+            if (!used.count(candidate) && !reserved.count(M4Storage::lower(dotted83(candidate)))) break;
         }
     }
     used.insert(candidate);
     out.e11 = candidate;
     return out;
 }
+// A literal FOO~1.CPR must keep its name even if a long name sorts before it.
+static std::vector<ShortName> directoryNames(const std::vector<M4Entry>& rows) {
+    std::set<std::string> used, reserved;
+    for (const auto& e : rows)
+        if (e.name.find('~') != std::string::npos) reserved.insert(M4Storage::lower(e.name));
+    std::vector<ShortName> names;
+    for (const auto& e : rows) names.push_back(makeShortName(e.name, used, reserved));
+    return names;
+}
 std::vector<std::string> M4Storage::shortNames(const std::vector<M4Entry>& rows) {
-    std::set<std::string> used;
     std::vector<std::string> out;
-    for (const M4Entry& e : rows) out.push_back(makeShortName(e.name, used).e11);
+    for (const auto& name : directoryNames(rows)) out.push_back(name.e11);
     return out;
 }
 static uint8_t lfnChecksum(const std::string& e11) {
@@ -433,11 +457,14 @@ bool M4SdCard::build() {
         n->realPath = real; n->name = e.name; n->dir = e.dir; n->size = e.size;
         n->date = e.fatDate; n->time = e.fatTime; n->readOnly = e.readOnly;
         if (e.dir) {
-            for (const M4Entry& c : storage.list(real)) { Node* child = walk((real == "/" ? "" : real) + "/" + c.name, c); child->parent = n; n->children.push_back(child); }
-            std::set<std::string> used;
+            const auto rows = storage.list(real);
+            const auto names = directoryNames(rows);
             n->dirEntries = real == "/" ? 1 : 2;              // the volume label, or . and ..
-            for (Node* c : n->children) {
-                c->shortName = makeShortName(c->name, used);
+            for (size_t i = 0; i < rows.size(); ++i) {
+                Node* c = walk((real == "/" ? "" : real) + "/" + rows[i].name, rows[i]);
+                c->parent = n;
+                n->children.push_back(c);
+                c->shortName = names[i];
                 n->dirEntries += 1 + (c->shortName.needsLong ? (int)((c->name.size() + 12) / 13) : 0);
             }
         } else {
