@@ -4,6 +4,7 @@
 // Each section is drawn both inside the Settings window and as a menu of its own on the
 // menu bar: plain widgets work in either, only the widths differ.
 #include "gui_shell.h"
+#include "keymap.h"
 #include "core/asic.h"
 #include "core/machine_sounds.h"
 
@@ -377,11 +378,14 @@ void GuiShell::sectionAudio(bool asMenu) {
 void GuiShell::lightgunItems(bool asMenu) {
     static const Choice guns[] = {
         { "None", "none", nullptr },
-        { "Trojan Light Phazer", "trojan", "On the CRTC's light pen input (R16/R17)" },
-        { "Gunstick", "gunstick", "Loriciel Gunstick: reads the brightness at the aim point" },
-        { "West Phaser", "westphaser", "Loriciel West Phaser" } };
+        { "Trojan Light Phazer", "trojan", "On the CRTC's light pen input (R16/R17).\nFor Trojan games, and Operation Wolf" },
+        { "Gunstick", "gunstick", "Reads the brightness at the aim point" },
+        { "West Phaser", "westphaser", "Loriciel's gun, for its own games (Crazy Shot)" },
+        { "Light pen", "lightpen", "A pen on the expansion port, as the dk'tronics one: the CRTC's light pen input\n"
+                                   "(R16/R17) follows it. The joystick port stays free." } };
     choiceRow(asMenu, guns, host.lightgunType, [this](const char* v) { host.setLightgun(v); });
-    if (host.lightgunActive()) ImGui::TextDisabled("Aim with the mouse over the Screen; left button fires.");
+    if (host.lightgunType == "lightpen") ImGui::TextDisabled("Hold the left button to put the pen on the Screen.");
+    else if (host.lightgunActive()) ImGui::TextDisabled("Aim with the mouse over the Screen; left button fires.");
 }
 
 // A CPC joystick's device: automatic, none, or one of those connected.
@@ -466,6 +470,61 @@ void GuiShell::joystickSettings() {
     }
 }
 
+// The keys that are CPC joystick 1, line by line, with press-to-assign (as a joypad's map).
+void GuiShell::joystickKeySettings() {
+    if (joyKeyFrame < ImGui::GetFrameCount() - 1) { joyKeyLine = -1; joyKeyNote.clear(); }   // it was out of view
+    joyKeyFrame = ImGui::GetFrameCount();
+    const int lines = host.emu && host.emu->keyboard ? host.emu->keyboard->keyboardJoystick : 0xff;
+    JoystickKeys keys = host.joystickKeys;
+    if (ImGui::BeginTable("##joykeys", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        for (int l = 0; l < PAD_LINES; l++) {
+            ImGui::PushID(l);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            led((lines >> l & 1) == 0, padLineName(l));
+            ImGui::TableNextColumn();
+            std::string list;
+            for (const std::string& code : keys[(size_t)l]) list += (list.empty() ? "" : ", ") + keyCodeName(code);
+            const bool waiting = joyKeyLine == l;
+            if (waiting) ImGui::TextColored(kAccent, "Press a key (Esc: stop)...");
+            else { ImGui::PushTextWrapPos(0.0f); ImGui::TextDisabled("%s", list.empty() ? "(nothing)" : list.c_str()); ImGui::PopTextWrapPos(); }
+            ImGui::TableNextColumn();
+            if (waiting) { if (ImGui::SmallButton("Stop")) joyKeyLine = -1; }
+            else {
+                if (ImGui::SmallButton("Set")) { joyKeyLine = l; joyKeyAdd = false; joyKeyNote.clear(); }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("This line: the next key you press, in place of these");
+                if (after().smallButton("Add")) { joyKeyLine = l; joyKeyAdd = true; joyKeyNote.clear(); }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("This line: the next key you press, as well");
+                if (after().smallButton("Clear")) { keys[(size_t)l].clear(); host.setJoystickKeys(keys); }
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::SmallButton("Defaults")) { host.setJoystickKeys(defaultJoystickKeys()); joyKeyLine = -1; joyKeyNote.clear(); }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The arrow keys, Ctrl for fire 1 and Alt for fire 2");
+    if (!joyKeyNote.empty()) textWrappedDisabled("%s", joyKeyNote.c_str());
+}
+
+bool GuiShell::takeJoystickKey(SDL_Scancode sc, int chord) {
+    if (joyKeyLine < 0) return false;
+    if (joyKeyFrame < ImGui::GetFrameCount() - 1) { joyKeyLine = -1; return false; }   // its table is gone
+    if (sc == SDL_SCANCODE_ESCAPE) { joyKeyLine = -1; joyKeyNote.clear(); return true; }
+    const std::string code = sdlScancodeToBrowserCode(sc);
+    const char* name = SDL_GetScancodeName(sc);
+    if (code.empty() || shortcutTakesKey(chord)) {       // it never reaches the CPC: wait for another
+        joyKeyNote = std::string(name && *name ? name : "That key") +
+                     (code.empty() ? " cannot be a joystick key. Press another key." : " is a shortcut of the program. Press another key.");
+        return true;
+    }
+    JoystickKeys keys = host.joystickKeys;
+    assignJoystickKey(keys, joyKeyLine, code, joyKeyAdd);
+    host.setJoystickKeys(keys);
+    joyKeyLine = -1;
+    joyKeyNote.clear();
+    return true;
+}
+
 void GuiShell::sectionInput(bool asMenu) {
     static const Choice regions[] = { { "UK", "uk", nullptr }, { "French", "fr", nullptr }, { "Spanish", "es", nullptr } };
     auto pickRegion = [this](const char* v) { host.setKeyboardRegion(v); };
@@ -502,8 +561,12 @@ void GuiShell::sectionInput(bool asMenu) {
 
     if (asMenu) ImGui::Separator(); else sectionHeading("Keyboard joystick & mouse");
     bool joy = host.joystickEnabled;
-    if (ImGui::Checkbox("Arrow keys as joystick", &joy)) host.setJoystickEnabled(joy);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The arrow keys, Ctrl and Alt are CPC joystick 1 (and not keys)");
+    const bool arrows = host.joystickKeys == defaultJoystickKeys();
+    if (ImGui::Checkbox(arrows ? "Arrow keys as joystick###keysjoystick" : "Keys as joystick###keysjoystick", &joy)) host.setJoystickEnabled(joy);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s are CPC joystick 1 (and not keys).\nChange them in Input > Joysticks and buttons...",
+                          arrows ? "The arrow keys, Ctrl and Alt" : "Your chosen keys");
+    if (!asMenu) { ImGui::BeginDisabled(!joy); joystickKeySettings(); ImGui::EndDisabled(); }
     float sens = host.mouseSensitivity;
     ImGui::SetNextItemWidth(itemWidth(asMenu));
     bool sensMoved = ImGui::SliderFloat("##sens", &sens, 0.1f, 4.0f, "mouse sensitivity %.2f");
@@ -529,11 +592,11 @@ void GuiShell::sectionInput(bool asMenu) {
     if (asMenu) {
         ImGui::Separator();
         if (ImGui::BeginMenu("Mouse interface")) { mouseItems(true); ImGui::EndMenu(); }
-        if (ImGui::BeginMenu("Lightgun")) { lightgunItems(true); ImGui::EndMenu(); }
+        if (ImGui::BeginMenu("Lightgun and light pen")) { lightgunItems(true); ImGui::EndMenu(); }
     } else {
         sectionHeading("Mouse interface");
         mouseItems(false);
-        sectionHeading("Lightgun");
+        sectionHeading("Lightgun and light pen");
         lightgunItems(false);
     }
 

@@ -891,7 +891,6 @@ public:
     double lightgunX = -1, lightgunY = -1;
     int lightgunViewWidth = LIGHTGUN_VIEW_WIDTH, lightgunViewHeight = LIGHTGUN_VIEW_HEIGHT;
     int lightgunAddress = 0;
-    bool lightgunLatched = false;
 
     explicit CRTC6845(const Crtc6845Options& options = {});
 
@@ -905,8 +904,6 @@ public:
     void setTrojanLightgunEnabled(bool enabled);
     void setTrojanLightgun(double x, double y, bool trigger, int viewWidth = LIGHTGUN_VIEW_WIDTH, int viewHeight = LIGHTGUN_VIEW_HEIGHT);
     void releaseTrojanLightgun();
-    void refreshTrojanLightgun();
-    void updateTrojanLightgun();
     // The LPEN pin's low-to-high edge: latches MA+2 into R16/R17 and raises the status
     // register's "light pen register full" bit.
     void strobeLightPen();

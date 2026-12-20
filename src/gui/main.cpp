@@ -1071,6 +1071,7 @@ int main(int argc, char** argv) {
     host.keyboardRegion = gets("region", "uk");
     host.keyboardMapping = gets("keymapping", "cpc") == "pc" ? "pc" : "cpc";
     host.joystickEnabled = geti("joystick", 1) != 0;
+    parseJoystickKeys(gets("joystickkeys", ""), host.joystickKeys);   // not there: the defaults stay
     host.speed          = level("speed", 1.0, 0.25, 4.0);
     host.cpcLook.load(ini, "");
     // the GFX9000's screen: as the CPC's until it has settings of its own
@@ -1358,6 +1359,8 @@ int main(int argc, char** argv) {
         while (SDL_PollEvent(&ev)) {
             const bool mouseEvent = ev.type == SDL_MOUSEMOTION || ev.type == SDL_MOUSEBUTTONDOWN
                                  || ev.type == SDL_MOUSEBUTTONUP || ev.type == SDL_MOUSEWHEEL;
+            // Input settings waits for a key for the joystick: this one, and nothing else sees it
+            if (ev.type == SDL_KEYDOWN && shell.takeJoystickKey(ev.key.keysym.scancode, sdlKeyChord(ev.key))) continue;
             if (!(host.mouseCaptured && mouseEvent)) ImGui_ImplSDL2_ProcessEvent(&ev);
             if (ev.type == SDL_QUIT) running = false;
             if (shell.quitRequested) running = false;
@@ -1611,6 +1614,7 @@ int main(int argc, char** argv) {
             f << "keymapping=" << host.keyboardMapping << "\n";
             host.pads.save(f);
             f << "joystick=" << (host.joystickEnabled ? 1 : 0) << "\n";
+            f << "joystickkeys=" << joystickKeysText(host.joystickKeys) << "\n";
             f << "speed=" << host.speed << "\n";
             host.cpcLook.save(f, "");
             host.gfxLook.save(f, "gfx9000.");

@@ -253,7 +253,9 @@ void MachineSnapshot::restore(GX4000& m) const {
     {
         auto onInput = m.keyboard->onInput;
         auto onRowRead = m.keyboard->onRowRead;
+        const JoystickKeys joystickKeys = m.keyboard->joystickKeys;   // the user's setting, not the machine's state
         *m.keyboard = *p.keyboard;
+        m.keyboard->joystickKeys = joystickKeys;
         m.keyboard->onInput = onInput; m.keyboard->onRowRead = onRowRead;
     }
     *m.ay = *p.ay;

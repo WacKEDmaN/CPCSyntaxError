@@ -80,7 +80,7 @@ void CRTC6845::reset() {
     revision = revision + 1;
     lightgunEnabled = savedLightgunEnabled; lightgunType = savedLightgunType; lightgunTriggered = false;
     // lightgunX/Y/ViewWidth/Height persist across reset (member state).
-    lightgunAddress = frameAddress; lightgunLatched = false;
+    lightgunAddress = frameAddress;
 }
 
 // ACCC §12.5, §13.3: a CRTC applies a register write immediately -- "the modification
@@ -505,14 +505,13 @@ int CRTC6845::read(int port) {
 }
 
 void CRTC6845::setLightgunType(const std::string& type_) {
-    lightgunType = (type_ == "trojan" || type_ == "gunstick" || type_ == "westphaser") ? type_ : "trojan";
-    lightgunTriggered = false; lightgunLatched = false; lpenStrobe = false;
-    updateTrojanLightgun();
+    lightgunType = (type_ == "trojan" || type_ == "gunstick" || type_ == "westphaser" || type_ == "lightpen") ? type_ : "trojan";
+    lightgunTriggered = false; lpenStrobe = false;
 }
 void CRTC6845::setTrojanLightgunEnabled(bool enabled) {
     lightgunEnabled = enabled;
     if (!lightgunEnabled) {
-        lightgunTriggered = false; lightgunLatched = false; lpenStrobe = false;
+        lightgunTriggered = false; lpenStrobe = false;
     }
 }
 void CRTC6845::setTrojanLightgun(double x, double y, bool trigger, int viewWidth, int viewHeight) {
@@ -521,15 +520,10 @@ void CRTC6845::setTrojanLightgun(double x, double y, bool trigger, int viewWidth
     lightgunViewWidth = viewWidth ? viewWidth : LIGHTGUN_VIEW_WIDTH;
     lightgunViewHeight = viewHeight ? viewHeight : LIGHTGUN_VIEW_HEIGHT;
     lightgunTriggered = trigger;
-    if (!trigger) lightgunLatched = false;
-    updateTrojanLightgun();
 }
-void CRTC6845::releaseTrojanLightgun() { lightgunTriggered = false; lightgunLatched = false; updateTrojanLightgun(); }
-void CRTC6845::refreshTrojanLightgun() {
-    if (lightgunType != "trojan" || !lightgunTriggered) return;
-    lightgunLatched = false;
-    updateTrojanLightgun();
-}
+// The gun or the pen away: no more strobes. What the last one latched stays, and so does
+// status bit 6 until R16 or R17 is read (UM6845R data sheet).
+void CRTC6845::releaseTrojanLightgun() { lightgunTriggered = false; }
 // The LPEN pin going low-to-high. UM6845R data sheet (LPEN High/Low): "When the LPEN
 // input changes from low to high, on the next negative-going edge of CCLK the contents
 // of the internal scan counter are stored in registers R16 and R17", and its Light Pen
@@ -543,12 +537,6 @@ void CRTC6845::strobeLightPen() {
     registers[16] = (uint8_t)(lightgunAddress >> 8 & 0x3f);
     registers[17] = (uint8_t)(lightgunAddress & 0xff);
     lpenStrobe = true;
-}
-void CRTC6845::updateTrojanLightgun() {
-    if (!lightgunEnabled) return;
-    // Releasing the trigger drops the pin; the strobe itself is raised by the beam
-    // reaching the pen, in onLightgunBeam, because that is when a light pen fires.
-    if (lightgunType != "trojan" || !lightgunTriggered) lpenStrobe = false;
 }
 // The HSYNC length the chip actually runs, which is R3l as each silicon reads it
 // (ACCC §14.1, §14.6). There is nothing else in here: the per-demo signature
@@ -1600,7 +1588,6 @@ void CRTC6845::updateVertical() {
         startVsyncIfNeeded();
     } else vlc = videoRaster(verticalScroll);
     behaviour->onLineStepped(*this);
-    updateTrojanLightgun();
     onScanline(scanlineInFrame);
 }
 void CRTC6845::tickCharacter() {

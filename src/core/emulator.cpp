@@ -31,6 +31,7 @@
 #include "monitor_model.h"
 #include "monitor_renderer.h"
 #include "lightgun.h"
+#include "video.h"
 #include "dsk_edit.h"
 
 namespace cpcse {
@@ -236,28 +237,32 @@ GX4000::GX4000() {
         // asked first, and the mode read in place: a copy of the string each call was a
         // string built and freed for every character
         if (!crtc->lightgunEnabled) return;
+        if (crtc->lightgunType == "lightpen" || crtc->lightgunType == "trojan") {
+            // ON THE CRTC's LPEN PIN: a light pen on the expansion port (pin 47, ACCC 22; the
+            // dk'tronics kind, which has nothing on the joystick port) is on the glass while the
+            // mouse button is down, and the Trojan Light Phazer sees while its trigger is. The
+            // beam strobes the CRTC EACH time it passes, and the chip then latches its own MA
+            // (UM6845R data sheet, LPEN). Operation Wolf needs that: the trigger makes it show
+            // a white page and poll R16 until the address is in that page (&2263), frames after
+            // the trigger went down. One strobe a pull left it the address from before.
+            if (!crtc->lightgunTriggered) return;
+            const Beam at = lightgunBeamCanvasPosition();
+            if (lightPenBeamAtAim(at.x, at.y, crtc->lightgunX, crtc->lightgunY)) crtc->strobeLightPen();
+            return;
+        }
         static const std::string none;
         const std::string& mode = keyboard ? keyboard->lightgunMode : none;
-        if (mode != "gunstick" && mode != "westphaser" && mode != "trojan") return;
+        if (mode != "gunstick" && mode != "westphaser") return;
         Beam beam = lightgunBeamCanvasPosition();
         double aimX = crtc->lightgunX, aimY = crtc->lightgunY;
         bool aimValid = std::isfinite(aimX) && std::isfinite(aimY)
             && aimX >= 0 && aimX < crtc->lightgunViewWidth
             && aimY >= 0 && aimY < crtc->lightgunViewHeight;
-        if (mode == "trojan") {
-            // A light pen fires when the beam passes under it, and the CRTC then
-            // latches its own MA (UM6845R data sheet, LPEN). The address used to be
-            // reconstructed from R1, R2, R7 and R12/R13 by a formula with fitted
-            // constants, which is the geometry the chip already holds.
-            if (!aimValid || !crtc->lightgunTriggered || crtc->lightgunLatched) return;
-            if (!gunstickBeamAtAim(beam.x, beam.y, aimX, aimY, 16)) return;
-            crtc->strobeLightPen();
-            crtc->lightgunLatched = true;
-            return;
-        }
-        if (!aimValid) { keyboard->setLightgunBeamHit(false); return; }
+        if (!aimValid) { keyboard->setLightgunBeamHit(false); westphaserPulse = 0; return; }
         if (mode == "westphaser") {
-            keyboard->setLightgunBeamHit(westphaserBeamHit(beam.x, beam.y, aimX, aimY));
+            if (beam.y < crtc->lightgunViewHeight && westphaserBeamHit(beam.x, beam.y, aimX, aimY)) westphaserPulse = WESTPHASER_PULSE_USEC;
+            keyboard->setLightgunBeamHit(westphaserPulse > 0);
+            if (westphaserPulse > 0) westphaserPulse -= 1;
         } else {
             updateGunstickSensor(beam, aimX, aimY);
         }
@@ -284,8 +289,7 @@ GX4000::GX4000() {
     }
     keyboard = new KeyboardMatrix();
     keyboard->onLightgunRead = [this](const std::string& mode) {
-        if (mode == "trojan") crtc->refreshTrojanLightgun();
-        else if (mode == "gunstick") refreshGunstickRenderedSample();
+        if (mode == "gunstick") refreshGunstickRenderedSample();
     };
     ay = new AY38912(keyboard);
     ay->plusStereo = plusHardware;
@@ -428,6 +432,13 @@ void GX4000::completeRasterFrame() {
         if (l && l.use_count() == 1 && rasterPool.size() < 1024) rasterPool.push_back(std::move(l));
     previousRasterFrame = rasterFrame;
     rasterFrame = rasterCapture; rasterCapture.clear();
+    if (crtc->lightgunEnabled) {
+        const int locked = monitorRenderer->lockedFieldLines();
+        lightgunFrameLines = (int)rasterFrame.size();
+        lightgunOriginY = monitorRenderer->vHold != 0 && monitorRenderer->endedFrameFreeRun
+            ? 280 - (locked > 0 ? locked : 0)
+            : physicalFrameOriginFromVsync(rasterFrame, classicDisplayOriginY, locked);
+    }
     videoFrameRegisters = videoCaptureRegisters;
     videoCaptureRegisters = crtc->registers;
 }
@@ -876,8 +887,16 @@ const MonitorModel* GX4000::shippedMonitorModel() const {
     return monitorModelShippedWith(plusHardware != false, crtc ? crtc->type : 0);
 }
 GX4000::Beam GX4000::lightgunBeamCanvasPosition() {
-    return { (double)(classicMonitorCharacter * 16 + classicMonitorLineOffset - MONITOR_CROP_LEFT),
-             (double)(classicMonitorLine * 2) };
+    // In the picture's own pixels, as CpcVideo places a captured line (classicPhysicalLineOrigin,
+    // physicalFrameOriginFromVsync). The beam is at the character the GATE ARRAY puts out now,
+    // one behind the MA the CRTC has now, so a strobe latches the character under it + 3 (the
+    // CRTC's own 2 and this one): Operation Wolf takes exactly 3 off what it reads (&22C1).
+    int line = classicMonitorLine + lightgunOriginY;
+    if (lightgunFrameLines > 0) line = ((line % lightgunFrameLines) + lightgunFrameLines) % lightgunFrameLines;
+    return { (double)(classicMonitorCharacter * 16 + classicMonitorLineOffset + monitorRenderer->lineSnap16
+                      + (monitorRenderer->pixel & 15) - crtc->behaviour->cHsyncRiseAdvance16()
+                      + monitorCalibration16() - MONITOR_CROP_LEFT),
+             (double)(line * 2) };
 }
 bool GX4000::isLightgunPixelBright(double x, double y, bool liveBeam) {
     if (!liveBeam && lightgunPixelSampler) {

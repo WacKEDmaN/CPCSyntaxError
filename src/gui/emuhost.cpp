@@ -429,6 +429,7 @@ void EmuHost::applySettings() {
     if (emu->cpu) emu->cpu->cmos = z80Cmos;
     if (emu->keyboard) {
         emu->keyboard->setJoystickEnabled(joystickEnabled);
+        emu->keyboard->setJoystickKeys(joystickKeys);
         emu->keyboard->setRegion(keyboardRegion);
     }
     applyPrinter();
@@ -1020,6 +1021,11 @@ void EmuHost::setJoystickEnabled(bool on) {
     if (emu && emu->keyboard) emu->keyboard->setJoystickEnabled(on);
 }
 
+void EmuHost::setJoystickKeys(const JoystickKeys& keys) {
+    joystickKeys = keys;
+    if (emu && emu->keyboard) emu->keyboard->setJoystickKeys(keys);
+}
+
 void EmuHost::setKeyboardRegion(const std::string& region) {
     keyboardRegion = region;
     if (emu && emu->keyboard) emu->keyboard->setRegion(region);
@@ -1067,14 +1073,16 @@ bool EmuHost::savePrinterPageSvg(const std::string& path) const {
 }
 
 void EmuHost::setLightgun(const std::string& type) {
-    lightgunType = (type == "trojan" || type == "gunstick" || type == "westphaser") ? type : "none";
+    lightgunType = (type == "trojan" || type == "gunstick" || type == "westphaser" || type == "lightpen") ? type : "none";
     applyLightgun();
 }
 void EmuHost::applyLightgun() {
     if (!emu || !emu->keyboard || !emu->crtc) return;
     const bool on = lightgunActive();
-    if (on) { emu->keyboard->setLightgunType(lightgunType); emu->crtc->setLightgunType(lightgunType); }
-    emu->keyboard->setLightgunEnabled(on);
+    const bool gun = on && lightgunType != "lightpen";     // a pen leaves the joystick port free
+    if (gun) emu->keyboard->setLightgunType(lightgunType);
+    if (on) emu->crtc->setLightgunType(lightgunType);
+    emu->keyboard->setLightgunEnabled(gun);
     emu->crtc->setTrojanLightgunEnabled(on);
 }
 void EmuHost::lightgunAim(double x, double y, bool trigger) {
@@ -2338,6 +2346,9 @@ std::string EmuHost::timelineFingerprint() const {
         + "|" + speechKind + "|" + symbifaceModule + "|" + mouseInterface + "|" + (albireo[0].enabled ? "A" + albireo[0].usb : "") + (albireo[1].enabled ? "B" + albireo[1].usb : "")
         + "|" + diskName[0] + "|" + diskName[1] + "|" + tapeName + "|" + cartName;
     for (const auto& r : expansionRoms) f += "|" + std::to_string(r.slot) + ":" + r.name;
+    // the log keeps the keys, so a replay needs the same joystick keys (the defaults add
+    // nothing: the movies made before they could change still play)
+    if (joystickKeys != defaultJoystickKeys()) f += "|joykeys:" + joystickKeysText(joystickKeys);
     if (emu && emu->memory->mapCroGroup) f += "|cro:" + std::to_string(emu->memory->croFingerprint);
     return f;
 }

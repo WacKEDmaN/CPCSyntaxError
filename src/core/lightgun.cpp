@@ -6,7 +6,12 @@ namespace cpcse {
 static bool isFinite(double v) { return std::isfinite(v); }
 
 bool westphaserBeamHit(double beamX, double beamY, double aimX, double aimY) {
-    return beamX > aimX && beamY > aimY;
+    return beamY > aimY && aimX >= beamX && aimX < beamX + 16;
+}
+
+bool lightPenBeamAtAim(double beamX, double beamY, double aimX, double aimY) {
+    if (!(isFinite(beamX) && isFinite(beamY) && isFinite(aimX) && isFinite(aimY))) return false;
+    return beamY == std::floor(aimY / 2) * 2 && aimX >= beamX && aimX < beamX + 16;
 }
 
 bool gunstickBeamAtAim(double beamX, double beamY, double aimX, double aimY, int characterWidth) {

@@ -256,7 +256,7 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   - **LambdaSpeak 3**: its Epson and DECtalk speech uses the voices of your computer. These are
     the Windows voices, `say` on macOS and `espeak-ng` on Linux. Its serial **MP3 module**
     plays MP3 files from a folder.
-- Lightguns (Trojan Light Phazer, Gunstick, West Phaser), a text or **dot-matrix printer** on
+- Lightguns (Trojan Light Phazer, Gunstick, West Phaser), a **light pen**, a text or **dot-matrix printer** on
   the printer port, and the DigiBlaster and AmDrum. You can save printer pages as BMP or SVG.
 - **Drive and keyboard sounds**: the drive motor, the head steps, disc insert and eject, and
   key clicks. They are recordings in `sounds/`. You can replace them with your own WAV files.
@@ -413,6 +413,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
 - **The on-screen CPC keyboard** (Input menu): the keyboard of the 464, 664, 6128 or Plus,
   drawn from photographs of the real machines, with UK, French or Spanish legends. A key
   lights while the CPC sees it pressed. Click a key to press it; right-click to hold it down.
+- **The joystick keys**: choose the keys that are the CPC joystick (Input → Joysticks and
+  buttons...). The default is the arrow keys, Ctrl and Alt.
 - **Joysticks and joypads**: select the controller for each CPC joystick, and redefine each
   button and direction (Input → Joysticks and buttons...). On a Plus or GX4000, a joystick
   can be digital or analogue (the Plus analogue port).
@@ -808,7 +810,7 @@ third_party/   Dear ImGui (docking branch), RASM, ymfm, the SP0256 core, minimp3
 | Drive and keyboard sounds | Working. They are recordings of an Amiga 600 drive and a PC keyboard. You can put your own recordings in `sounds/`. |
 | RS232C serial interface | Working. The data sheets of the chips check it, and a CPC talks through it over TCP. It is not yet tested with the ROM of the card. |
 | PlayCity | Working. Its NMI and IM2 timers follow the Z80 CTC manual. They are not yet tested with PlayCity software. |
-| Lightguns, printers | Working. Only some tests are done. |
+| Lightguns, light pen, printers | Working. Only some tests are done. |
 
 ## Known issues
 

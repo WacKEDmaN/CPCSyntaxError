@@ -2,6 +2,7 @@
 #include "keyboard.h"
 
 #include <algorithm>
+#include <sstream>
 
 namespace cpcse {
 
@@ -32,12 +33,44 @@ static const std::unordered_map<std::string, KeyCell>& keyMap() {
     return m;
 }
 
-static const std::unordered_map<std::string, int>& joystickKeys() {
-    static const std::unordered_map<std::string, int> m = {
-        {"ArrowUp",0},{"ArrowDown",1},{"ArrowLeft",2},{"ArrowRight",3},
-        {"ControlLeft",4},{"ControlRight",4},{"AltLeft",5},{"AltRight",5}
-    };
-    return m;
+JoystickKeys defaultJoystickKeys() {
+    return { { { "ArrowUp" }, { "ArrowDown" }, { "ArrowLeft" }, { "ArrowRight" },
+               { "ControlLeft", "ControlRight" }, { "AltLeft", "AltRight" } } };
+}
+static const char* const JOYSTICK_LINE_KEYS[6] = { "up", "down", "left", "right", "fire1", "fire2" };
+std::string joystickKeysText(const JoystickKeys& keys) {
+    std::string s;
+    for (size_t i = 0; i < keys.size(); i++) {
+        if (i) s += ';';
+        s += JOYSTICK_LINE_KEYS[i]; s += '=';
+        for (size_t k = 0; k < keys[i].size(); k++) { if (k) s += ','; s += keys[i][k]; }
+    }
+    return s;
+}
+bool parseJoystickKeys(const std::string& text, JoystickKeys& keys) {
+    JoystickKeys read;
+    bool any = false;
+    std::stringstream parts(text);
+    std::string part;
+    while (std::getline(parts, part, ';')) {
+        const size_t eq = part.find('=');
+        if (eq == std::string::npos) continue;
+        for (int i = 0; i < 6; i++) {
+            if (part.compare(0, eq, JOYSTICK_LINE_KEYS[i]) != 0) continue;
+            std::stringstream list(part.substr(eq + 1));
+            std::string code;
+            while (std::getline(list, code, ',')) if (!code.empty()) assignJoystickKey(read, i, code, true);
+            any = true;
+        }
+    }
+    if (any) keys = read;
+    return any;
+}
+void assignJoystickKey(JoystickKeys& keys, int line, const std::string& code, bool add) {
+    if (line < 0 || line >= (int)keys.size() || code.empty()) return;
+    for (auto& l : keys) l.erase(std::remove(l.begin(), l.end(), code), l.end());
+    if (!add) keys[(size_t)line].clear();
+    keys[(size_t)line].push_back(code);
 }
 
 static const std::unordered_map<std::string, CharCell>& symbolMap() {
@@ -229,16 +262,24 @@ void KeyboardMatrix::setJoystickEnabled(bool enabled) {
     keyboardJoystick = 0xff; gamepadJoystick = 0xff; keyboardJoystick1 = 0xff; gamepadJoystick1 = 0xff;
     rebuildKeyboardState();
 }
+int KeyboardMatrix::joystickLine(const std::string& code) const {
+    for (size_t i = 0; i < joystickKeys.size(); i++)
+        for (const std::string& k : joystickKeys[i]) if (k == code) return (int)i;
+    return -1;
+}
+void KeyboardMatrix::setJoystickKeys(const JoystickKeys& keys) {
+    joystickKeys = keys;
+    rebuildKeyboardState();                              // a key held now goes to its new place
+}
 void KeyboardMatrix::rebuildKeyboardState() {
     rows.fill(0xff); keyboardJoystick = 0xff; keyboardJoystick1 = 0xff;
     bool symbolActive = pressedSymbols.size() != 0;
     for (const std::string& code : pressedKeys) {
-        if (symbolActive && (code == "ShiftLeft" || code == "ShiftRight")) continue;
-        auto jit = joystickKeys().find(code);
-        if (joystickEnabled && jit != joystickKeys().end()) {
-            keyboardJoystick &= ~(1 << jit->second);
+        if (const int line = joystickEnabled ? joystickLine(code) : -1; line >= 0) {
+            keyboardJoystick &= ~(1 << line);
             continue;
         }
+        if (symbolActive && (code == "ShiftLeft" || code == "ShiftRight")) continue;
         auto kit = keyMap().find(code);
         if (kit != keyMap().end()) rows[kit->second[0]] &= ~(1 << kit->second[1]);
     }
@@ -274,10 +315,12 @@ bool KeyboardMatrix::setKey(const std::string& code, bool pressed, const std::st
 
     if (pressed && codeToEffective.count(code)) {
         std::string heldCode = codeToEffective[code];
-        return pressedSymbols.count(code) || keyMap().count(heldCode) || joystickKeys().count(heldCode);
+        return pressedSymbols.count(code) || keyMap().count(heldCode) || joystickLine(heldCode) >= 0;
     }
 
-    std::optional<CharCell> characterMap = !isNumpad ? cpcCharacterMapping(character, effectiveCode, region) : std::nullopt;
+    // a joystick key is the joystick in the PC layout too, not the character it types
+    const bool joystickKey = joystickEnabled && joystickLine(effectiveCode) >= 0;
+    std::optional<CharCell> characterMap = !isNumpad && !joystickKey ? cpcCharacterMapping(character, effectiveCode, region) : std::nullopt;
     if (isNumpad) {
         auto nit = numpadNavOff().find(effectiveCode);
         if (nit != numpadNavOff().end() && numpadNavChar(character)) effectiveCode = nit->second;
@@ -297,7 +340,7 @@ bool KeyboardMatrix::setKey(const std::string& code, bool pressed, const std::st
         characterMap = wasCharacterMapped ? std::optional<CharCell>(CharCell{ 0,0,0 }) : std::nullopt;
     }
     bool hasKey = keyMap().count(effectiveCode) != 0;
-    bool hasJoy = joystickKeys().count(effectiveCode) != 0;
+    bool hasJoy = joystickLine(effectiveCode) >= 0;
     rebuildKeyboardState();
     return (bool)characterMap || hasKey || hasJoy;
 }

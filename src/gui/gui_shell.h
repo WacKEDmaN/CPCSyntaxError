@@ -120,6 +120,9 @@ public:
     // A key pressed on the PC (main.cpp, before it goes to the CPC): true when it is one of the
     // shortcuts that works now (gui_shell_tools.cpp), or a new key being set: not the CPC's.
     bool shortcutTakesKey(int imguiKeyChord) const;
+    // Input settings > the joystick keys, "press a key": true when it waited for this key
+    // (main.cpp, before anything else sees it). Esc stops; a shortcut's key is refused.
+    bool takeJoystickKey(SDL_Scancode sc, int imguiKeyChord);
     // Where the Screen window's picture was drawn last (main-viewport coordinates, the
     // picture and a GFX9000 beside it), and whether in the main window: the recorder's
     // "screen" source reads it back after the frame is drawn.
@@ -312,6 +315,11 @@ private:
     void sectionInput(bool asMenu);
     void joystickDeviceItems(int port, bool asMenu);
     void joystickSettings();
+    void joystickKeySettings();
+    int joyKeyLine = -1;                        // the line that waits for a key, or -1
+    bool joyKeyAdd = false;
+    int joyKeyFrame = 0;                        // the last frame that drew the table
+    std::string joyKeyNote;                     // why the last key was refused
     void sectionExpansions(bool asMenu);
     void sectionTape(bool asMenu);
     void tapeDeckControls(bool asMenu);       // counter, time, block, motor, transport buttons

@@ -16,10 +16,24 @@ std::optional<CharCell> cpcCharacterMapping(const std::string& character, const 
 // the tables the PC layout types by; empty for the keys with names (ESC, SHIFT...).
 std::array<std::string, 2> cpcKeyLegend(int row, int bit, const std::string& region = "uk");
 
+// The host keys that are CPC joystick 1: for each of its six lines, in the CPC's bit order
+// (up, down, left, right, fire 1, fire 2), the key codes that press it. A line can have
+// several keys or none; a key is on one line only.
+using JoystickKeys = std::array<std::vector<std::string>, 6>;
+JoystickKeys defaultJoystickKeys();                      // the arrow keys, Ctrl (fire 1), Alt (fire 2)
+std::string joystickKeysText(const JoystickKeys& keys);  // "up=ArrowUp;down=...;fire1=ControlLeft,ControlRight;..."
+bool parseJoystickKeys(const std::string& text, JoystickKeys& keys);
+// Puts a key on a line, in place of the line's keys or (add) beside them. It leaves the
+// line that had it.
+void assignJoystickKey(JoystickKeys& keys, int line, const std::string& code, bool add);
+
 class KeyboardMatrix {
 public:
     std::array<uint8_t, 10> rows{};
     bool joystickEnabled = true;
+    JoystickKeys joystickKeys = defaultJoystickKeys();
+    int joystickLine(const std::string& code) const;     // the line a key presses, or -1
+    void setJoystickKeys(const JoystickKeys& keys);
     std::string region = "uk";
     std::unordered_set<std::string> pressedKeys;
     std::unordered_map<std::string, CharCell> pressedSymbols;

@@ -82,6 +82,20 @@ inline std::string sdlScancodeToBrowserCode(SDL_Scancode sc) {
     }
 }
 
+// The name on the host's own keyboard of the key with this code ("Left Ctrl"; "A" for KeyQ
+// on a French keyboard).
+inline std::string keyCodeName(const std::string& code) {
+    for (int sc = 1; sc < SDL_NUM_SCANCODES; sc++) {
+        if (sdlScancodeToBrowserCode((SDL_Scancode)sc) != code) continue;
+        const char* name = SDL_GetKeyName(SDL_GetKeyFromScancode((SDL_Scancode)sc));
+        if (name && *name) return name;
+        name = SDL_GetScancodeName((SDL_Scancode)sc);
+        if (name && *name) return name;
+        break;
+    }
+    return code;
+}
+
 // SDL keypad codes report location 3 so the core can distinguish NumpadEnter.
 inline int sdlKeyLocation(SDL_Scancode sc) {
     switch (sc) {

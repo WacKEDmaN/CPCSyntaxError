@@ -168,6 +168,10 @@ public:
     const Bytes& snapshotSpritePatterns();
     Beam lightgunDisplayOrigin();
     Beam lightgunBeamCanvasPosition();
+    // Where the picture starts on the monitor's lines, as CpcVideo::render places the last frame
+    // (physicalFrameOriginFromVsync): a gun aims at the picture, so its beam is counted from there.
+    int lightgunOriginY = 0, lightgunFrameLines = 0;
+    int westphaserPulse = 0;                 // characters left of the West Phaser's light pulse
     bool isLightgunPixelBright(double x, double y, bool liveBeam = false);
     void captureRasterState();
     void captureRasterCharacter();

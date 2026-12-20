@@ -17,6 +17,7 @@
 #include "core/common.h"
 #include "core/cheats.h"
 #include "core/cpr_loader.h"
+#include "core/keyboard.h"
 #include "core/picogx.h"
 #include "crt_filter.h"
 #include "core/timeline.h"
@@ -118,6 +119,7 @@ public:
 
     // input / expansion options
     bool joystickEnabled = true;
+    JoystickKeys joystickKeys = defaultJoystickKeys();   // the keys that are CPC joystick 1
     std::string keyboardRegion = "uk";      // uk / fr / es
     // "cpc": each host key is the CPC key in its place (the CPC layout); "pc": a key that
     // types a character presses the CPC key that types it on this CPC keyboard (keyboardRegion)
@@ -131,7 +133,8 @@ public:
     std::string dacType = "none";
     // THE JOYSTICK PORT'S LIGHTGUN: none / trojan (Trojan Light Phazer, on the CRTC's light
     // pen input) / gunstick (Loriciel Gunstick) / westphaser (Loriciel West Phaser). Aimed
-    // with the mouse over the Screen window, left button to fire.
+    // with the mouse over the Screen window, left button to fire. Or lightpen: a light pen on
+    // the expansion port's LPEN pin, on the glass while the left button is down.
     std::string lightgunType = "none";
     // GFX9000: the Yamaha V9990 cartridge at &FF60. Its picture goes to its own monitor --
     // the GFX9000 window.
@@ -628,6 +631,7 @@ public:
     int fittedGateArrayPart() const;   // what is actually fitted, ASIC included
 
     void setJoystickEnabled(bool on);
+    void setJoystickKeys(const JoystickKeys& keys);
     void setKeyboardRegion(const std::string& region);
     void setDacType(const std::string& type);   // the printer-port device
     bool printerAttached() const { return dacType == "printer" || dacType == "matrix"; }
