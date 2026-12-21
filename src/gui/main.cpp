@@ -38,6 +38,7 @@
 
 #include "cpc_typing.h"
 #include "devserver.h"
+#include "frame_mix.h"
 #include "emuhost.h"
 #include "c_build.h"
 #include "version.h"
@@ -1458,6 +1459,22 @@ int main(int argc, char** argv) {
         // (plus what the last picture cost, so the CPC has at least half the time when the
         // picture is dear: the CRT effect's blur and slot mask are milliseconds each)
         static uint64_t uiCost = 0;
+        // The CPC's pictures on this display's refresh (frame_mix.h): at the CPC's own speed,
+        // each refresh shows the pictures on during it, mixed by how long each is on in it.
+        static std::vector<uint32_t> mixNewest, mixStart, mixOut;
+        static std::vector<std::vector<uint32_t>> mixRun;   // pictures that ended inside this refresh
+        static size_t mixRunCount = 0;
+        static std::vector<double> mixSeconds;              // each picture run in this refresh: its length
+        static bool mixShownMixed = false;                  // the texture holds a mix
+        static int displayHz = 0;
+        static uint64_t displayHzAt = 0;
+        if (now - displayHzAt > perfFreq) {                 // the window can move to another display
+            displayHzAt = now;
+            SDL_DisplayMode mode;
+            const int index = SDL_GetWindowDisplayIndex(window);
+            displayHz = index >= 0 && SDL_GetCurrentDisplayMode(index, &mode) == 0 ? mode.refresh_rate : 0;
+        }
+        const bool mixWanted = host.cpcLook.frameMix && !unlimited && std::fabs(speed - 1.0f) < 0.01f && !host.paused;
         if (unlimited) {
             const uint64_t budget = perfFreq * 30 / 1000 + std::min<uint64_t>(uiCost, perfFreq / 20);
             int steps = 0;
@@ -1470,13 +1487,22 @@ int main(int argc, char** argv) {
             const double period = FRAME_SECONDS / rate;
             const int most = std::max(6, (int)std::ceil(speed * 2));
             for (int step = 0; accumulator >= period && step < most; ++step) {
+                // The frame mix: a picture that ends inside this refresh was on during it too
+                // (a display slower than 50 Hz, or a late refresh), so it is drawn and kept.
+                if (step > 0 && mixWanted) {
+                    host.render();
+                    if (mixRunCount >= mixRun.size()) mixRun.emplace_back();
+                    mixRun[mixRunCount++] = host.video->pixels;
+                }
                 const int elapsed = host.runFrame();
                 emuCycles += elapsed;
                 feedAudio();
                 ran = true;
                 // A monitor picture can span a different number of CPC cycles
                 // during synchronization or after the CRTC timing has changed.
-                accumulator -= elapsed > 0 ? elapsed / (CPC_CLOCK * rate) : period;
+                const double seconds = elapsed > 0 ? elapsed / (CPC_CLOCK * rate) : period;
+                accumulator -= seconds;
+                mixSeconds.push_back(seconds);
             }
             if (accumulator > 0.25) accumulator = 0.0;
         }
@@ -1485,11 +1511,40 @@ int main(int argc, char** argv) {
         const uint64_t uiStart = SDL_GetPerformanceCounter();
         if (ran) host.render();
         // a new picture: from the frames just run, a debugger step, or the timeline going back
+        bool mixAgain = false;
         if (host.pictureChanged) {
             host.pictureChanged = false;
-            glBindTexture(GL_TEXTURE_2D, screenTex);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, TEX_W, TEX_H, GL_RGBA, GL_UNSIGNED_BYTE, host.video->pixels.data());
+            if (ran && mixWanted) mixStart.swap(mixNewest);   // the picture on screen when this refresh began
+            else { mixStart.clear(); mixRunCount = 0; mixSeconds.clear(); }   // a step or a jump: nothing to mix
+            mixNewest = host.video->pixels;
+            mixAgain = true;
         }
+        // The pictures on screen during this refresh and their weights: the one there when it
+        // began, each one run in it. A refresh with none run shows the newest whole.
+        std::vector<const uint32_t*> mixPictures;
+        std::vector<double> mixWeights;
+        if (mixWanted && !mixSeconds.empty() && mixStart.size() == mixNewest.size()) {
+            mixPictures.push_back(mixStart.data());
+            for (size_t i = 0; i < mixRunCount; i++)
+                mixPictures.push_back(mixRun[i].size() == mixNewest.size() ? mixRun[i].data() : nullptr);
+            mixPictures.push_back(mixNewest.data());
+            mixWeights = frameMixWeights(accumulator, dt, mixSeconds, displayHz);
+            if (mixWeights.size() != mixPictures.size()) { mixPictures.clear(); mixWeights.clear(); }
+        }
+        const bool mixing = mixPictures.size() > 1 && mixWeights.back() < 1.0;
+        if ((mixAgain || mixing || mixShownMixed) && mixNewest.size() >= (size_t)TEX_W * TEX_H) {
+            const uint32_t* picture = mixNewest.data();
+            if (mixing) {
+                mixOut.resize(mixNewest.size());
+                mixFrames(mixPictures, mixWeights, mixOut.data(), mixNewest.size());
+                picture = mixOut.data();
+            }
+            glBindTexture(GL_TEXTURE_2D, screenTex);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, TEX_W, TEX_H, GL_RGBA, GL_UNSIGNED_BYTE, picture);
+            mixShownMixed = mixing;
+        }
+        mixRunCount = 0;
+        mixSeconds.clear();
 
         // Looked at here, once the events are all in: Windows reports a maximize's move
         // before the window counts as maximized.

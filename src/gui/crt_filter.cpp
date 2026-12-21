@@ -97,6 +97,7 @@ bool ScreenLook::load(const std::map<std::string, std::string>& ini, const std::
     auto level = [&](const char* k, float& v) { if (const std::string* s = find(k)) v = std::clamp((float)std::atof(s->c_str()), 0.0f, 1.0f); };
     flag("integerscale", integerScale);
     flag("aspect", maintainAspect);
+    flag("framemix", frameMix);
     flag("crt", crtEffect);
     level("crtscanline", crtScanline);
     level("crtbloom", crtBloom);
@@ -113,6 +114,7 @@ bool ScreenLook::load(const std::map<std::string, std::string>& ini, const std::
 void ScreenLook::save(std::ostream& out, const std::string& prefix) const {
     out << prefix << "integerscale=" << (integerScale ? 1 : 0) << "\n"
         << prefix << "aspect=" << (maintainAspect ? 1 : 0) << "\n"
+        << prefix << "framemix=" << (frameMix ? 1 : 0) << "\n"
         << prefix << "crt=" << (crtEffect ? 1 : 0) << "\n"
         << prefix << "crtscanline=" << crtScanline << "\n"
         << prefix << "crtbloom=" << crtBloom << "\n"

@@ -585,8 +585,7 @@ bool M4Board::ack(Z80* cpu) {
             const std::vector<M4Entry> all = storage->list(dir);
             const std::vector<std::string> shorts = M4Storage::shortNames(all);
             for (size_t i = 0; i < all.size(); i++) {
-                const std::string s83 = shorts[i].substr(0, 8) + "." + shorts[i].substr(8);
-                if (M4Storage::wildcardMatch(pattern, all[i].name) || M4Storage::wildcardMatch(pattern, s83)) {
+                if (M4Storage::wildcardMatch(pattern, all[i].name) || M4Storage::wildcardMatch(pattern, M4Storage::dottedShortName(shorts[i]))) {
                     dirRows.push_back(all[i]);
                     dirShort.push_back(shorts[i]);
                 }
@@ -630,12 +629,17 @@ bool M4Board::ack(Z80* cpu) {
                 const std::string dir = storage->find(M4Storage::parentOf(abs));
                 const std::string pattern = M4Storage::leafOf(abs);
                 err = dir.empty() ? M4_FR_NO_PATH : M4_FR_NO_FILE;
-                if (!dir.empty())
-                    for (const M4Entry& e : storage->list(dir))
-                        if (!e.dir && M4Storage::wildcardMatch(pattern, e.name)) {
-                            err = storage->remove((dir == "/" ? "" : dir) + "/" + e.name);
+                if (!dir.empty()) {
+                    // The long name or the short name that CAT shows (MIDNIG~1.CPR)
+                    const std::vector<M4Entry> rows = storage->list(dir);
+                    const std::vector<std::string> shorts = M4Storage::shortNames(rows);
+                    for (size_t i = 0; i < rows.size(); i++)
+                        if (!rows[i].dir && (M4Storage::wildcardMatch(pattern, rows[i].name) ||
+                                             M4Storage::wildcardMatch(pattern, M4Storage::dottedShortName(shorts[i])))) {
+                            err = storage->remove((dir == "/" ? "" : dir) + "/" + rows[i].name);
                             if (err) break;
                         }
+                }
             }
             resp8(err);
             if (err) respStr(m4ErrorText(err));
@@ -680,11 +684,8 @@ bool M4Board::ack(Z80* cpu) {
             std::string s11 = "           ";
             const std::vector<M4Entry> rows = storage->list(parent);
             const std::vector<std::string> shorts = M4Storage::shortNames(rows);
-            for (size_t i = 0; i < rows.size(); i++) if (M4Storage::lower(rows[i].name) == M4Storage::lower(e.name)) s11 = shorts[i];
-            std::string b = s11.substr(0, 8), x = s11.substr(8);
-            while (!b.empty() && b.back() == ' ') b.pop_back();
-            while (!x.empty() && x.back() == ' ') x.pop_back();
-            std::string shortName = x.empty() ? b : b + "." + x;
+            for (size_t i = 0; i < rows.size(); i++) if (rows[i].name == e.name) { s11 = shorts[i]; break; }
+            std::string shortName = M4Storage::dottedShortName(s11);
             shortName.resize(13, '\0');
             for (char c : shortName) resp8((unsigned char)c);
             std::string longName = e.name;

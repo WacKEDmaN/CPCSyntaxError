@@ -430,6 +430,9 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   give a key to any command of the command palette. A key that is a shortcut does not go to the CPC.
 - Use **Window → Interface size** to make the interface larger (90% to 200%).
 - A **right-click on a slider** sets the slider back to its default value.
+- **Mix frames to the refresh** (Video settings → Scaling, on by default): the CPC's 50 pictures a
+  second on a display with a different refresh rate. Each refresh shows the CPC pictures that are
+  on during it, mixed by how long each one is on. Refer to [Known issues](#known-issues).
 - The file picker shows all the drives (C:, D: and more on Windows). You can type a folder
   name into it. The Save dialog works the same way. Files with all types of names open,
   for example accented, CJK and emoji names (Windows 10 1903 or later).
@@ -814,6 +817,13 @@ third_party/   Dear ImGui (docking branch), RASM, ymfm, the SP0256 core, minimp3
 
 ## Known issues
 
+- **The display's refresh rate (v-sync).** A CPC sends 50 pictures a second. On a display that
+  is not a multiple of 50 Hz (60, 75, 85, 120, 144 Hz), the pictures cannot all be on screen for
+  the same time. **Mix frames to the refresh** (Video settings, on by default) mixes the pictures
+  of each refresh by how long each one is on, so a colour that changes on every picture
+  (`BORDER 22,17:INK 0,4,9:SPEED INK 1,1`) stays almost steady. An LCD panel does not show a
+  mixed picture exactly as two pictures one after the other, so a small drift can stay. For an
+  exact result, set the display to 50 Hz or 100 Hz. Many monitors accept 50 Hz.
 - **SymAmp under SymbOS.** SA2 songs for 60 Hz or 70 Hz that set their speed in the pattern
   play approximately 1.4 times too slowly. The cause is the player of SymAmp, not the
   emulator. A real CPC plays them at the same speed. For MP3 playback, fit a SYMBiFACE III.
@@ -841,6 +851,7 @@ His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 
 - **Renaud Guérin**: the ROM folder found from any start folder (pull request 5).
 - **Julien Cegarra**: the animated GIF recorder (pull request 6).
+- **sosborne-godaddy**: M4 Board short names for long file names (pull request 7).
 - **TRONIC GPA**: the sound drop-out fix, the Plus's sound output, CRO groups on the cartridge
   bus, the virtual 256-page ROM board and the CRO loading options.
 - The assembler is **RASM by Edouard BERGE**.

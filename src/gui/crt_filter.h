@@ -57,6 +57,11 @@ struct CrtFilterSettings {
 struct ScreenLook {
     bool integerScale = false;
     bool maintainAspect = true;
+    // A CPC sends 50.08 pictures a second; a PC display refreshes at its own rate. On a rate that
+    // is not a whole multiple of 50 (60, 75, 144 Hz) each refresh shows the CPC pictures it
+    // covers, mixed by how long each is on in it, so a colour that flickers every frame keeps
+    // the same average (the eye's persistence) and does not drift. Only the window's picture.
+    bool frameMix = true;
     bool crtEffect = false;      // the tube's pattern + bloom overlay
     float crtScanline = 0.5f;
     float crtBloom = 0.2f;

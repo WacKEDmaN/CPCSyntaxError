@@ -152,6 +152,7 @@ static std::string dotted83(const std::string& packed) {
     while (!ext.empty() && ext.back() == ' ') ext.pop_back();
     return ext.empty() ? base : base + "." + ext;
 }
+std::string M4Storage::dottedShortName(const std::string& e11) { return dotted83(e11); }
 
 std::string M4Storage::find(const std::string& path) const {
     const std::string abs = absolute(path);
@@ -162,7 +163,11 @@ std::string M4Storage::find(const std::string& path) const {
     while (a <= abs.size()) {
         size_t b = abs.find('/', a);
         if (b == std::string::npos) b = abs.size();
-        const std::string want = lower(abs.substr(a, b - a));
+        std::string want = lower(abs.substr(a, b - a));
+        // FatFs (create_name, with long names on) drops trailing spaces and dots: AMSDOS
+        // sends "FILE." for a file with no type.
+        while (!want.empty() && (want.back() == ' ' || want.back() == '.')) want.pop_back();
+        if (want.empty()) return "";
         const fs::path dir = host(real.empty() ? "/" : real);
         std::string hit;
         if (fs::is_directory(dir, ec))
@@ -170,7 +175,8 @@ std::string M4Storage::find(const std::string& path) const {
                 const std::string n = it->path().filename().string();
                 if (!n.empty() && n[0] != '.' && lower(n) == want) { hit = n; break; }
             }
-        // Generated aliases always contain '~'. Use CAT's sorted order for ~1, ~2, ...
+        // A short name that CAT gave (MIDNIG~1.CPR) names its long file. Generated short names
+        // always contain '~'; find them with the same order and rules as CAT and the card.
         if (hit.empty() && want.size() <= 12 && want.find('~') != std::string::npos) {
             const auto rows = list(real.empty() ? "/" : real);
             const auto aliases = shortNames(rows);

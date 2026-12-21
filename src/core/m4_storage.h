@@ -72,6 +72,8 @@ public:
     // The FAT short names (11 characters, "NAME    EXT") FatFs gives these entries of one
     // directory, in this order -- the same the raw card carries.
     static std::vector<std::string> shortNames(const std::vector<M4Entry>& rows);
+    // "NAME    EXT" as a name: "NAME.EXT", or "NAME" with no type.
+    static std::string dottedShortName(const std::string& e11);
 };
 
 // One sector-addressed FAT16 volume over the folder.

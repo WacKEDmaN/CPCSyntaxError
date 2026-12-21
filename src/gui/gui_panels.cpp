@@ -194,6 +194,14 @@ void GuiShell::sectionVideo(bool asMenu) {
     if (ImGui::IsItemHovered() && &look == &host.gfxLook)
         ImGui::SetTooltip("Each of the GFX9000's lines the same whole number of screen lines;\nits width follows the monitor's shape.");
     ImGui::Checkbox("Maintain aspect ratio", &look.maintainAspect);
+    if (&look == &host.cpcLook) {
+        ImGui::Checkbox("Mix frames to the refresh", &look.frameMix);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("The CPC sends 50 pictures a second. On a display that is not 50, 100, 150 or 200 Hz,\n"
+                              "each refresh shows the CPC pictures it covers, mixed by how long each one is on.\n"
+                              "A colour that changes every frame then keeps one steady mixed colour, as on a CPC monitor.\n"
+                              "Off: each refresh shows the newest picture whole (the mixed colour drifts).");
+    }
     if (asMenu) {
         if (ImGui::MenuItem(host.fullscreen ? "Windowed" : "Fullscreen", "F11") && toggleFullscreen) toggleFullscreen();
     } else if (ImGui::Button(host.fullscreen ? "Windowed (F11)" : "Fullscreen (F11)") && toggleFullscreen) {

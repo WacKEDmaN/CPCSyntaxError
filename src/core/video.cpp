@@ -898,7 +898,53 @@ void CpcVideo::render() {
         if (state)
             for (int c = displayStartCharacter; c < (int)state->displayEnabled.size(); c++)
                 if (state->displayEnabled[c]) { firstShown = c - displayStartCharacter; break; }
+        // ACCC §9.2.2's ink-update charts (p.50 for the 40010 and the 40226, p.51 for
+        // the 40489), which the beam path already reads through the same two hooks.
+        // They are drawn against a "Byte Offset (0.5 µsec)" ruler, so one CRTC
+        // character is 16 Mode-2 pixels, and the new colour does NOT take over on the
+        // character boundary: with OUT (C),r8 the first pixel in the new ink is
+        // Mode-2 pixel 120 of a chart that opens at 80, i.e. half a microsecond into
+        // the character -- its SECOND BYTE. (Half a byte earlier on the 40489, hence
+        // the per-chip hook rather than a constant here.) Taking the segment's palette
+        // from the character's first byte put every mid-line ink change half a
+        // character early, which is what SHAKER module D's DI bar measures: its
+        // handler at #8523 holds the BORDER pen at #4A for exactly one OUT (C),r8, and
+        // the left edge of the bar that paints is this half microsecond.
+        const int inkPixel = chipBehaviour->inkChangePixelInCharacter();
+        // (mode 2: the same screen position as the other modes, as in the beam path above)
+        const int inkPixelMode2 = inkPixel + gaMode2Advance()
+            - (chipBehaviour->inkChangeFollowsMode2Advance() ? 1 : 0);
+        // ...and the character those pixels belong to is the one the GATE ARRAY is
+        // DISPLAYING, which the charts give a row of its own: "C0 Disp by GA" is one
+        // less than "C0 from Vsync" (05 under 06, 07 under 08). The OUT that lands in
+        // the CRTC's character n recolours the second byte of character n-1's data.
+        // A segment is filed at the CRTC character the write landed in, so its ink
+        // takes over one character before it; the mode split (§9.3.4, its own charts)
+        // stays on the segment's character. MEASURED on SHAKER A9/B (CRTC 3, the ink
+        // OUT starting on C0vs=6 exactly as p.51's chart) and DI/A (CRTC 1, the bar under
+        // the "0102..." ruler): the real CPC and AmSpiriT-lite put the change one
+        // character (16 Pixel-M2) left of ours, A9 at p.51's pixel 117.
+        auto inkInstant = [&](int segmentCharacter, int byteMode) {
+            return (segmentCharacter - 1 - displayStartCharacter) * 16
+                 + (byteMode == 2 ? inkPixelMode2 : inkPixel);
+        };
+        const PenState lineInk = penFromLine(state);
+        // The ink in force at Pixel-M2 `at` of this line (counted from column 0).
+        auto inkFor = [&](int at, int byteMode) -> PenState {
+            PenState ink = lineInk;
+            if (state)
+                for (const auto& seg : state->segments) {
+                    if (inkInstant(seg.character, byteMode) > at) break;
+                    ink = penFromSegment(seg);
+                }
+            return ink;
+        };
+        // The same rule for the soft-scrolled line below: the scroll delays the pen data,
+        // not the palette, so the ink is taken at the real output position.
         if (frameScroll) {
+            // inkFor(x, mode), with a cursor: x only goes up along the line
+            size_t inkNext = 0;
+            PenState inkNow = lineInk;
             for (int x = 0; x < lineBytes * 8; x += 1) {
                 if (extendActive && ((unsigned)x >> 4) == (unsigned)firstShown) continue;
                 int character = displayStartCharacter + ((unsigned)x >> 4);
@@ -913,50 +959,11 @@ void CpcVideo::render() {
                 int sourceSubPixel = (sourcePixel % 8 + 8) & 7;
                 int byte = scrolledVideoByte(state, lineBase, sourceColumn);
                 int pen = pixelPen(mode, byte, sourceSubPixel);
-                drawScaledPixel(x, y, penColor(pen, pixelState), 1, 0);
+                while (state && inkNext < state->segments.size() && inkInstant(state->segments[inkNext].character, mode) <= x)
+                    inkNow = penFromSegment(state->segments[inkNext++]);
+                drawScaledPixel(x, y, penColor(pen, inkNow), 1, 0);
             }
         } else {
-            // ACCC §9.2.2's ink-update charts (p.50 for the 40010 and the 40226, p.51 for
-            // the 40489), which the beam path already reads through the same two hooks.
-            // They are drawn against a "Byte Offset (0.5 µsec)" ruler, so one CRTC
-            // character is 16 Mode-2 pixels, and the new colour does NOT take over on the
-            // character boundary: with OUT (C),r8 the first pixel in the new ink is
-            // Mode-2 pixel 120 of a chart that opens at 80, i.e. half a microsecond into
-            // the character -- its SECOND BYTE. (Half a byte earlier on the 40489, hence
-            // the per-chip hook rather than a constant here.) Taking the segment's palette
-            // from the character's first byte put every mid-line ink change half a
-            // character early, which is what SHAKER module D's DI bar measures: its
-            // handler at #8523 holds the BORDER pen at #4A for exactly one OUT (C),r8, and
-            // the left edge of the bar that paints is this half microsecond.
-            const int inkPixel = chipBehaviour->inkChangePixelInCharacter();
-            // (mode 2: the same screen position as the other modes, as in the beam path above)
-            const int inkPixelMode2 = inkPixel + gaMode2Advance()
-                - (chipBehaviour->inkChangeFollowsMode2Advance() ? 1 : 0);
-            // ...and the character those pixels belong to is the one the GATE ARRAY is
-            // DISPLAYING, which the charts give a row of its own: "C0 Disp by GA" is one
-            // less than "C0 from Vsync" (05 under 06, 07 under 08). The OUT that lands in
-            // the CRTC's character n recolours the second byte of character n-1's data.
-            // A segment is filed at the CRTC character the write landed in, so its ink
-            // takes over one character before it; the mode split (§9.3.4, its own charts)
-            // stays on the segment's character. MEASURED on SHAKER A9/B (CRTC 3, the ink
-            // OUT starting on C0vs=6 exactly as p.51's chart) and DI/A (CRTC 1, the bar under
-            // the "0102..." ruler): the real CPC and AmSpiriT-lite put the change one
-            // character (16 Pixel-M2) left of ours, A9 at p.51's pixel 117.
-            auto inkInstant = [&](int segmentCharacter, int byteMode) {
-                return (segmentCharacter - 1 - displayStartCharacter) * 16
-                     + (byteMode == 2 ? inkPixelMode2 : inkPixel);
-            };
-            const PenState lineInk = penFromLine(state);
-            // The ink in force at Pixel-M2 `at` of this line (counted from column 0).
-            auto inkFor = [&](int at, int byteMode) -> PenState {
-                PenState ink = lineInk;
-                if (state)
-                    for (const auto& seg : state->segments) {
-                        if (inkInstant(seg.character, byteMode) > at) break;
-                        ink = penFromSegment(seg);
-                    }
-                return ink;
-            };
             for (int column = 0; column < lineBytes; column += 1) {
                 if (extendActive && (column >> 1) == firstShown) continue;   // its two bytes: border
                 int sourceColumn = displayStartByte + column;
