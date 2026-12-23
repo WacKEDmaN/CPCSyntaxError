@@ -21,7 +21,7 @@ static const int SNA_EXT_OFFSET = 0xd0;
 static const int SNA_EXT_OLD_OFFSET = 0xa0;
 static int u16(const Bytes& b, int o) { return b[o] | b[o + 1] << 8; }
 static void put16(Bytes& b, int o, int v) { b[o] = (uint8_t)(v & 255); b[o + 1] = (uint8_t)((unsigned)v >> 8 & 255); }
-static unsigned read32(const Bytes& b, int o) { return (unsigned)(b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24); }
+static unsigned read32(const Bytes& b, size_t o) { return b[o] | b[o + 1] << 8 | b[o + 2] << 16 | unsigned(b[o + 3]) << 24; }
 static void put32(Bytes& b, int o, unsigned v) { for (int i = 0; i < 4; i++) b[o + i] = (uint8_t)(v >> (i * 8) & 255); }
 static const int MAX_SNA_RAM_KIB = 4160;
 static std::string ascii(const Bytes& b, int off, int len) { std::string s; for (int i = 0; i < len && off + i < (int)b.size(); i++) s += (char)b[off + i]; return s; }
@@ -75,9 +75,10 @@ static Bytes buildPlusChunk(GX4000* emulator) {
     return chunk;
 }
 
-static Bytes unrle(const Bytes& data, int size) {
-    Bytes out(size, 0); int p = 0;
-    for (int i = 0; i < (int)data.size() && p < size;) {
+static Bytes unrle(const Bytes& data, int size, bool strict = false) {
+    Bytes out(size, 0); int p = 0, i = 0;
+    for (; i < (int)data.size() && p < size;) {
+        if (strict && data[i] == 0xe5 && i + 1 == (int)data.size()) return {};
         if (data[i] == 0xe5 && (i + 1 < (int)data.size() ? data[i + 1] : 0) != 0) {
             if (i + 2 >= (int)data.size()) break;   // a run cut off at the end
             int n = data[i + 1], v = data[i + 2];
@@ -88,7 +89,34 @@ static Bytes unrle(const Bytes& data, int size) {
             if (out[p - 1] == 0xe5 && i < (int)data.size() && data[i] == 0) i++;
         }
     }
+    if (strict && (p != size || i != (int)data.size())) return {};
     return out;
+}
+// SNAFLAT supplies the RAM stream to the Z80 ROM, which restores the CPU
+// and devices itself. Never apply the host emulator's snapshot metadata.
+Bytes m4SnapshotRam(const Bytes& input) {
+    constexpr size_t bank = 65536;
+    if (input.size() < 256 || ascii(input, 0, 8) != "MV - SNA" ||
+        input[0x10] != 3 || u16(input, 0x6b) != 0) return {};
+    Bytes banks[2];
+    for (size_t pos = 256; pos < input.size();) {
+        if (input.size() - pos < 8) return {};
+        const std::string id(input.begin()+pos, input.begin()+pos+4);
+        const size_t size = read32(input, pos+4);
+        pos += 8;
+        if (size > input.size() - pos) return {};
+        if (id == "MEM0" || id == "MEM1") {
+            auto& dst = banks[id[3]-'0'];
+            if (!dst.empty() || size > bank) return {};
+            Bytes payload(input.begin()+pos, input.begin()+pos+size);
+            dst = size == bank ? std::move(payload) : unrle(payload, bank, true);
+            if (dst.empty()) return {};
+        }
+        pos += size;
+    }
+    if (banks[0].empty()) return {};
+    banks[0].insert(banks[0].end(), banks[1].begin(), banks[1].end());
+    return std::move(banks[0]);
 }
 static void scanSnaChunks(const Bytes& bytes, int pos, const std::function<void(const std::string&, const Bytes&, int)>& onChunk) {
     while (pos + 8 <= (int)bytes.size()) {

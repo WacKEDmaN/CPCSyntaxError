@@ -4,6 +4,7 @@
 #include "emulator.h"
 #include "z80.h"
 #include "cpr_loader.h"
+#include "sna.h"
 
 #include <cstring>
 #include <ctime>
@@ -23,7 +24,7 @@ static const int C_OPEN = 0x4301, C_READ = 0x4302, C_WRITE = 0x4303, C_CLOSE = 0
     C_READDIR = 0x4306, C_EOF = 0x4307, C_CD = 0x4308, C_FREE = 0x4309, C_FTELL = 0x430a,
     C_READSECTOR = 0x430b, C_WRITESECTOR = 0x430c, C_FORMATTRACK = 0x430d, C_ERASEFILE = 0x430e,
     C_RENAME = 0x430f, C_MAKEDIR = 0x4310, C_FSIZE = 0x4311, C_READ2 = 0x4312, C_GETPATH = 0x4313,
-    C_SDREAD = 0x4314, C_SDWRITE = 0x4315, C_FSTAT = 0x4316, C_ROMSOFF = 0x4318, C_NMIOFF = 0x4319,
+    C_SDREAD = 0x4314, C_SDWRITE = 0x4315, C_FSTAT = 0x4316, C_SNAFLAT = 0x4317, C_ROMSOFF = 0x4318, C_NMIOFF = 0x4319,
     C_RAMDISOFF = 0x431a, C_WRITE2 = 0x431b, C_HTTPGET = 0x4320, C_SETNETWORK = 0x4321, C_M4OFF = 0x4322,
     C_NETSTAT = 0x4323, C_TIME = 0x4324, C_DIRSETARGS = 0x4325, C_VERSION = 0x4326, C_UPGRADE = 0x4327,
     C_HTTPGETMEM = 0x4328, C_COPYBUF = 0x4329, C_COPYFILE = 0x432a, C_ROMSUPDATE = 0x432b,
@@ -497,6 +498,20 @@ bool M4Board::ack(Z80* cpu) {
             err = p.size() >= 2 ? openFile(p[0], str(1), fd) : M4_FR_INVALID_NAME;
             resp8(err ? 0xff : fd);
             resp8(err);
+            break;
+        }
+        case C_SNAFLAT: {
+            // The ROM already read the header. Serve the equivalent of the
+            // board's /m4/tmp.bin on the same handle without touching the card.
+            const int fd = fdArg();
+            if (!validFd(fd) || !fds[fd].canRead || fds[fd].canWrite) { resp8(0); break; }
+            Fd& f = fds[fd];
+            Bytes ram = m4SnapshotRam(f.data);
+            resp8(int(ram.size() / 1024));
+            if (!ram.empty()) {
+                f.data = std::move(ram);
+                f.pos = 0;
+            }
             break;
         }
         case C_READ: case C_READ2: {

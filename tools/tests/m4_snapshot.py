@@ -1,5 +1,6 @@
-"""Boot generated uncompressed snapshots through the M4 ROM on a disposable card."""
+"""Boot generated plain and compressed snapshots through the M4 ROM on a disposable card."""
 import argparse
+import itertools
 from pathlib import Path
 import shutil
 import struct
@@ -7,7 +8,7 @@ import subprocess
 import tempfile
 
 
-def snapshot(kib):
+def snapshot(kib, compressed):
     header = bytearray(256)
     header[:8] = b"MV - SNA"
     header[0x10] = 2
@@ -23,14 +24,30 @@ def snapshot(kib):
     ram[0x8000:0x8008] = bytes.fromhex("f3 21 a5 5a 22 00 90 76")
     if kib == 128:
         ram[0x1ff00:0x1ff04] = b"BANK"
-    return header + ram
+    if not compressed:
+        return header + ram
+    header[0x10] = 3
+    header[0x6b] = 0
+    ram[0x9191] = 0xe5
+    for bank in range(kib // 64):
+        packed = bytearray()
+        for value, run in itertools.groupby(ram[bank*65536:(bank+1)*65536]):
+            n = len(list(run))
+            while n >= 3:
+                count = min(255, n)
+                packed.extend((0xe5, count, value))
+                n -= count
+            packed.extend((bytes([value, 0]) if value == 0xe5 else bytes([value])) * n)
+        header += struct.pack("<4sI", f"MEM{bank}".encode(), len(packed)) + packed
+    return header
 
 
-def run(args, kib):
+def run(args, kib, compressed):
     with tempfile.TemporaryDirectory(prefix="m4-sna-") as tmp:
         work = Path(tmp)
         (work / "sd").mkdir()
-        (work / "sd/TEST.SNA").write_bytes(snapshot(kib))
+        data = snapshot(kib, compressed)
+        (work / "sd/TEST.SNA").write_bytes(data)
         shutil.copyfile(args.slot7, work / "slot7.rom")
         # The M4 ROM sends three bytes beyond the BASIC string. Terminate
         # explicitly so unrelated bytes in the BASIC workspace cannot leak in.
@@ -47,7 +64,11 @@ def run(args, kib):
             raise RuntimeError(f"{kib} KiB: snapshot code did not run")
         if kib == 128 and ram[0x1ff00:0x1ff04] != b"BANK":
             raise RuntimeError("Missing upper RAM marker")
-        print(kib, "KiB snapshot restored")
+        if compressed and ram[0x9191] != 0xe5:
+            raise RuntimeError("Lost E5 escape")
+        if (work / "sd/TEST.SNA").read_bytes() != data:
+            raise RuntimeError("Snapshot changed")
+        print(kib, "KiB", "compressed" if compressed else "plain", "snapshot restored")
 
 
 if __name__ == "__main__":
@@ -57,4 +78,5 @@ if __name__ == "__main__":
     parser.add_argument("--navigator", type=Path)
     args = parser.parse_args()
     for size in (64, 128):
-        run(args, size)
+        for compressed in (False, True):
+            run(args, size, compressed)
