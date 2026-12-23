@@ -39,12 +39,36 @@ static void writes(cpcse::M4Board& m, const std::filesystem::path& card) {
     check(actual == expected + "!", "unexpected bytes on card");
 }
 
+static void copies(cpcse::M4Board& m) {
+    // M4ROM.s loads the snapshot header into the reply at E804, then
+    // copies it into F300 before installing the READ/CLOSE packets at F200.
+    int fd = send(m, 0x4301, {0x81,'T','.','B','I','N',0});
+    check(fd != 0xff && fd != 0, "reopen");
+    check(send(m, 0x4302, {fd, 0, 1}) == 0, "read header");
+    auto at = [&](int address) { return m.rom.begin() + (address & 0x3fff); };
+    cpcse::Bytes header(at(0xe804), at(0xe904));
+    check(header[0] == 1 && header[255] == 253, "read contents");
+    send(m, 0x43fc, {0,0xf3,0, 4,0xe8,0, 0,1});
+    check(std::equal(header.begin(), header.end(), at(0xf300)), "copy from last reply");
+    send(m, 0x43fd, {0,0xf2,2,0,0,5,2});
+    check(send(m, 0x4302, {fd, 0, 2}) == 0, "read body");
+    check(send(m, 0x4304, {fd}) == 0, "close input");
+    check(*at(0xf200) == 5 && *at(0xf201) == 2, "lost loader packets");
+    check(std::equal(header.begin(), header.end(), at(0xf300)), "lost header");
+    send(m, 0x43fc, {1,0x33,0, 0,0x33,0, 8,0});
+    check(std::equal(header.begin(), header.begin()+8, at(0xf301)), "overlap");
+    auto last = *at(0xffff);
+    send(m, 0x43fc, {0xff,0xff,0, 0,0xf3,0, 2,0});
+    check(*at(0xffff) == last, "copy crosses bank boundary");
+}
+
 int main(int argc, char** argv) try {
     if (argc != 2 || !std::filesystem::create_directory(argv[1])) return 2;
     cpcse::M4Board m(nullptr);
     m.setCard(argv[1]);
     m.setEnabled(true);
     writes(m, argv[1]);
+    copies(m);
     std::cout << "M4 packet tests passed\n";
     return 0;
 } catch (const std::exception& error) {

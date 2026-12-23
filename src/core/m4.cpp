@@ -5,6 +5,7 @@
 #include "z80.h"
 #include "cpr_loader.h"
 
+#include <cstring>
 #include <ctime>
 
 namespace cpcse {
@@ -12,6 +13,9 @@ namespace cpcse {
 // ROM link table (M4ROM.s): rom_response, rom_config, sock_status.
 static const int RESP_BASE = 0xe800;
 static const int RESP_SIZE = 0x0c00;
+// The Z80 snapshot loader keeps packets at F200 and the header at F300.
+// Clear stale reply data without erasing this workspace between commands.
+static const int RESP_CLEAR_END = 0xf200;
 static const int CMD_MAX = 2304;
 
 // m4cmds.i
@@ -99,7 +103,7 @@ void M4Board::netTick() {
 void M4Board::completeDownload(M4Network::HttpResult& r) {
     const int command = heldFor;
     heldFor = 0;
-    std::fill(rom.begin() + (RESP_BASE - 0xc000), rom.begin() + (RESP_BASE - 0xc000) + RESP_SIZE, 0);
+    std::fill(rom.begin() + (RESP_BASE - 0xc000), rom.begin() + (RESP_CLEAR_END - 0xc000), 0);
     respOff = 3;
     if (command == C_HTTPGETMEM) {
         // m4info: data[0..1] = downloaded size, into the internal buffer.
@@ -403,7 +407,9 @@ bool M4Board::ack(Z80* cpu) {
     auto fdArg = [&]() -> int { return p.empty() ? 0 : p[0]; };
     auto validFd = [&](int fd) { return fd >= 1 && fd < (int)fds.size() && fds[fd].used; };
 
-    std::fill(rom.begin() + (RESP_BASE - 0xc000), rom.begin() + (RESP_BASE - 0xc000) + RESP_SIZE, 0);
+    // ROMCP can take its source from the preceding command's response.
+    if (command != C_ROMCP)
+        std::fill(rom.begin() + (RESP_BASE - 0xc000), rom.begin() + (RESP_CLEAR_END - 0xc000), 0);
     respOff = 3;
     int err = 0;
     const bool networkCommand = (command >= C_NETSOCKET && command <= C_WIFIPOW) || command == C_NETSTAT ||
@@ -418,6 +424,17 @@ bool M4Board::ack(Z80* cpu) {
         case C_CONFIG:                               // data[0] = offset in the config area
             if (!p.empty()) for (size_t i = 1; i < p.size(); i++) at(0xf400 + ((p[0] + (int)i - 1) & 0xff)) = (uint8_t)p[i];
             break;
+        case C_ROMCP: {
+            // Firmware 2.0.8 copies within the M4 bank. Both bank bytes are
+            // reserved, and addresses can be CPC addresses or bank offsets.
+            if (p.size() < 8) break;
+            const size_t dest = (p[0] | p[1] << 8) & 0x3fff;
+            const size_t src  = (p[3] | p[4] << 8) & 0x3fff;
+            const size_t n    = (p[6] | p[7] << 8) & 0x3fff;
+            if (src + n <= rom.size() && dest + n <= rom.size())
+                std::memmove(rom.data() + dest, rom.data() + src, n);
+            break;
+        }
         case C_ROMWRITE: {                           // dest offset, size, rom (255 = hack menu, 0 = M4), data
             if (p.size() < 5) break;
             const int dest = p[0] | p[1] << 8, n = p[2] | p[3] << 8;
@@ -458,7 +475,7 @@ bool M4Board::ack(Z80* cpu) {
             break;
         // The board's ROM slots are not emulated (ROMs go in the machine's own slots), so
         // the commands that manage them have nothing to act on.
-        case C_ROMCP: case C_ROMSUPDATE: case C_ROMLOW: case C_ROMSOFF: case C_RAMDISOFF: case C_NMIOFF:
+        case C_ROMSUPDATE: case C_ROMLOW: case C_ROMSOFF: case C_RAMDISOFF: case C_NMIOFF:
             break;
         case C_VERSION: respStr("M4 board v2.0.8 (CPCSyntaxError)"); break;
         case C_TIME: {
