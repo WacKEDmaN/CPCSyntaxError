@@ -218,6 +218,17 @@ private:
     // The Cartridge window's PicoGX part (gui_picogx.cpp): its SD card folder, browsed as the
     // cartridge's menu shows it, and the file to launch.
     void picoGxPanel();
+    struct PicoGxListing {
+        struct Entry {
+            std::string relative, label;
+            bool hasInfo;
+        };
+        std::vector<Entry> folders, files;
+        std::string card, dir, autoFlash, last;
+        bool available = false, hasLast = false;
+        int frame = -1;
+    } picoGxListing;
+    void refreshPicoGxListing();
     std::string picoGxDir;                  // the folder shown, relative to the card
     std::string picoGxPick;                 // the file picked in it, relative to the card
     std::string picoGxInfo;                 // the picked file's .txt beside it
