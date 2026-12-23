@@ -499,13 +499,16 @@ bool M4Board::ack(Z80* cpu) {
                     respStr("Not a CRO file.\r\n");
                     break;
                 }
-                // The M4 exposes one 512 KiB flash image. The flat cartridge reader
+                // The M4 exposes one flash image. The flat cartridge reader
                 // rejects CROs requiring additional ROM slots or selectable groups.
                 Cartridge cart = parseCartridge(data);
                 if (cart.banks.empty() || cart.bankCount <= 0 || cart.banks.size() > BANK_COUNT) {
                     respStr("Not a cartridge image for the 512 KiB M4 flash.\r\n");
                     break;
                 }
+                // CTRUP stops at the configured sector boundary. Limit only the
+                // uploaded banks, never the source file, CPR headers or other loaders.
+                if (limitFlash256 && cart.banks.size() > 16) cart.banks.resize(16);
                 cartFlash = std::move(cart.banks);
             } catch (const std::exception& ex) {
                 respStr(std::string("Cannot upload cartridge: ") + ex.what() + "\r\n");

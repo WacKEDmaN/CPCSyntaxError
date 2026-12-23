@@ -309,6 +309,7 @@ int main(int argc, char** argv) {
         std::string picoGxSd, picoGxFile, picoGxMenu; std::string shot, gifPath, modelId, snaPath, saveSnaPath, dumpRamPath, diskPath, cartPath, tapePath, typeStr, keysStr; int64_t croGroup = -1; int wantCrtc = -1, wantGa = 0, frames = 200, f1at = -1, gifFrames = 100, gifStep = 1; bool f1first = false; int wantRam = -1, seq = 0; bool beam = false, diag = false, gfx9000 = false, opl4 = false, playcity = false; std::string v9990Shot, video9000Shot, m4Folder, ideFolder, mouseScript, mouseInterface, cbuildPath, cbuildCpct, cbuildSdcc, wavPath, speechKind, mp3Card, dacType; int cbuildLoc = -1; bool cbuildForce = false; std::string cbuildZ88dk, sf3Usb, sf3Sd, hd20Image; int sf3RomBank = -2; bool cbuildSccz80 = false; bool cbuildUseZ88dk = false; std::string albireoArg[2], albireoUsbArg[2], albireoSerialArg, albireoSwitchArg; bool sf2 = false, sf3 = false, xmass = false, multiface = false, diskWriteBack = false, discInstant = false; int monitorHHold = std::getenv("CPCSE_MONITOR_HHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_HHOLD")) : 0; int monitorVHold = std::getenv("CPCSE_MONITOR_VHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_VHOLD")) : 0; std::vector<std::string> xroms; std::string serialLine, recordTape, tapeFast, recordPath, recordFormat = "mjpeg", recordSource = "shown", gfx9000Monitor; bool rasterOverlayOn = false; bool z80Cmos = false, gx4000Ram128 = false, plusExpansionClassic = true; std::string monitorSet; TubeKnobs monitorKnobs; std::array<int, 3> monitorIntensity = TubeKnobs().intensity;
         std::string hdmiShot, cpcCopyShot, cpcCopyDump;   // the Ultraboost card's HDMI picture, its CPC screen, its copy of the CPC's 64K
         bool ultraboostOn = false; std::string ultraboostRomDir;
+        bool m4LimitFlash256 = false;
         for (int i = 1; i < argc; i++) { std::string a = argv[i];
             if (a == "--shot" && i + 1 < argc) shot = argv[++i];
             else if (a == "--gif" && i + 1 < argc) gifPath = argv[++i];
@@ -387,6 +388,7 @@ int main(int argc, char** argv) {
             else if (a == "--record-source" && i + 1 < argc) recordSource = argv[++i];   // shown (default), cpc, gfx or both
             else if (a == "--record-format" && i + 1 < argc) recordFormat = argv[++i];   // mjpeg (default), zmbv, h264 (ffmpeg) or gif
             else if (a == "--m4" && i + 1 < argc) m4Folder = argv[++i];   // an M4 board, this folder its SD card
+            else if (a == "--m4-limit-256") m4LimitFlash256 = true;
             else if (a == "--ultraboost") ultraboostOn = true;            // the Ultraboost card (and its V9990)
             else if (a == "--ultraboost-roms" && i + 1 < argc) { ultraboostRomDir = argv[++i]; ultraboostOn = true; }   // its NN_name.rom folder
             else if (a == "--sf2") sf2 = true;                                // a Symbiface II (its PS/2 mouse)
@@ -432,6 +434,7 @@ int main(int argc, char** argv) {
             host.monitorKnobs = monitorKnobs;
             host.monitorSetId = monitorSet;
             if (!m4Folder.empty()) { host.m4Enabled = true; host.m4Folder = m4Folder; }
+            host.m4LimitFlash256 = m4LimitFlash256;
             host.ultraboostStore = homeDir() + "ultraboost_flash.bin";   // the card's flash, kept
             if (ultraboostOn) { host.ultraboostEnabled = true; host.ultraboostRoms = ultraboostRomDir; }   // (its own V9990: --gfx9000 is the GFX9000)
             if (!mouseInterface.empty()) host.mouseInterface = mouseInterface;
@@ -1078,6 +1081,7 @@ int main(int argc, char** argv) {
     // the GFX9000's screen: as the CPC's until it has settings of its own
     if (!host.gfxLook.load(ini, "gfx9000.")) host.gfxLook = host.cpcLook;
     host.m4Folder       = gets("m4folder", "");
+    host.m4LimitFlash256 = geti("m4limit256", 0) != 0;
     host.croMachineMode = static_cast<EmuHost::CroMachineMode>(std::clamp(geti("cro_machine_mode", 0), 0, 2));
     host.croIgnoreHint = geti("cro_ignore_hint", 0) != 0;
     host.croWideRom = geti("cro_wide_rom", 0) != 0;
@@ -1675,6 +1679,7 @@ int main(int argc, char** argv) {
             host.gfxLook.save(f, "gfx9000.");
             f << "m4=" << (host.m4Enabled ? 1 : 0) << "\n";
             f << "m4folder=" << host.m4Folder << "\n";
+            f << "m4limit256=" << (host.m4LimitFlash256 ? 1 : 0) << "\n";
             f << "cro_machine_mode=" << static_cast<int>(host.croMachineMode) << "\n";
             f << "cro_ignore_hint=" << host.croIgnoreHint << "\n";
             f << "cro_wide_rom=" << host.croWideRom << "\n";

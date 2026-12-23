@@ -102,6 +102,27 @@ static void directories(const std::filesystem::path& root) {
     check(next.storage->cwd == "/", "missing path fallback");
 }
 
+static void uploads(cpcse::M4Board& m, const std::filesystem::path& card) {
+    const auto path = card / "C.BIN";
+    std::string data;
+    for (int i = 0; i < 32; ++i) data.append(16384, char(i));
+    std::ofstream(path, std::ios::binary).write(data.data(), data.size());
+    auto upload = [&](size_t banks) {
+        send(m, 0x432f, {'C','.','B','I','N',0});
+        check(m.cartFlash.size() == banks, "flash capacity");
+        for (size_t i = 0; i < banks; ++i)
+            check(m.cartFlash[i] == cpcse::Bytes(16384, i), "flash contents");
+    };
+    upload(32);
+    m.limitFlash256 = true;
+    check(m.cartFlash.size() == 32, "existing flash changed");
+    upload(16);
+    m.limitFlash256 = false;
+    upload(32);
+    std::ifstream file(path, std::ios::binary);
+    check(std::string(std::istreambuf_iterator<char>(file), {}) == data, "source changed");
+}
+
 int main(int argc, char** argv) try {
     if (argc != 2 || !std::filesystem::create_directory(argv[1])) return 2;
     cpcse::M4Board m(nullptr);
@@ -110,6 +131,7 @@ int main(int argc, char** argv) try {
     writes(m, argv[1]);
     copies(m);
     handles(m);
+    uploads(m, argv[1]);
     directories(argv[1]);
     std::cout << "M4 packet tests passed\n";
     return 0;

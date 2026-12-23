@@ -541,7 +541,12 @@ void EmuHost::applyM4Network() {
     }
 }
 
+void EmuHost::applyM4FlashLimit() {
+    if (emu && emu->m4) emu->m4->limitFlash256 = m4LimitFlash256;
+}
+
 void EmuHost::applyM4() {
+    applyM4FlashLimit();
     applyM4Network();
     if (!emu || !emu->m4 || !emu->memory) return;
     // Off (or on a GX4000, which has no expansion port): the board comes OUT. A reboot keeps
@@ -579,6 +584,7 @@ bool EmuHost::setM4(bool enabled, const std::string& folder) {
         bool ok = false; Bytes rom = readFile(romPath, ok);
         if (!ok || rom.empty()) { status = "M4ROM.ROM not found in " + romDir; return false; }
         emu->m4->setCard(folder, homeDir() + "m4cwd.txt");
+        applyM4FlashLimit();
         emu->m4->setRom(rom);
         emu->memory->setUpperRom(emu->m4->romSlot, rom);
         emu->m4->setEnabled(true);
@@ -3299,6 +3305,7 @@ bool EmuHost::saveMachineProfile(const std::string& path, bool withMedia, std::s
     // its expansions
     f << "m4=" << (m4Enabled ? 1 : 0) << "\n";
     f << "m4folder=" << m4Folder << "\n";
+    f << "m4limit256=" << (m4LimitFlash256 ? 1 : 0) << "\n";
     f << "m4net=" << (m4Network ? 1 : 0) << "\n";
     f << "m4netlan=" << (m4NetworkLan ? 1 : 0) << "\n";
     f << "multiface=" << (multifaceEnabled ? 1 : 0) << "\n";
@@ -3428,6 +3435,7 @@ bool EmuHost::loadMachineProfile(const std::string& path, std::string& why, bool
     joystickEnabled = flag("joystick", true);
     m4Enabled = flag("m4", false);
     m4Folder = str("m4folder", m4Folder);
+    m4LimitFlash256 = flag("m4limit256", false);
     m4Network = flag("m4net", true);
     m4NetworkLan = flag("m4netlan", false);
     multifaceEnabled = flag("multiface", false);

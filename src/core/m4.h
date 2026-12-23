@@ -50,6 +50,7 @@ public:
     // CPC PLUS only!" (m4info.txt). The flash keeps the parsed banks; ctrBoot asks the
     // machine to start them at its next instruction.
     std::vector<Bytes> cartFlash;
+    bool limitFlash256 = false;      // 32 expansion ROM slots leave 16 cartridge banks
     bool ctrBoot = false;
     Bytes rom;                       // the board's 16K ROM image (the ESP writes into it)
     Bytes hackRom;                   // the NMI hack-menu ROM (C_ROMWRITE rom 255)

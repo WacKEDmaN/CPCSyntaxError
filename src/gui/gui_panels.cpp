@@ -677,6 +677,15 @@ void GuiShell::sectionExpansions(bool asMenu) {
         if (host.m4Enabled) { if (after().smallButton("Rescan")) host.rescanM4(); }
         if (!host.m4Folder.empty()) ImGui::TextDisabled("  %s", host.m4Folder.c_str());
     }
+    if (host.m4Enabled) {
+        const char* label = "Limit M4 cartridge flash to 256 KiB";
+        if (asMenu ? ImGui::MenuItem(label, nullptr, &host.m4LimitFlash256)
+                   : checkboxWrapped(label, &host.m4LimitFlash256))
+            host.applyM4FlashLimit();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Models the 32-slot M4 flash split. Only the first 16 banks load.\n"
+                              "Off: 512 KiB. Applies to the next M4 upload only.");
+    }
     if (asMenu) { if (ImGui::MenuItem("M4 WiFi: the PC's network", nullptr, &host.m4Network)) host.applyM4Network(); }
     else if (ImGui::Checkbox("WiFi: the PC's network", &host.m4Network)) host.applyM4Network();
     if (ImGui::IsItemHovered())
