@@ -60,6 +60,10 @@ public:
     void hdmiPicture(std::vector<uint32_t>& px, int& w, int& h, bool cpc) const;
     const uint8_t* cpcCopy() const;
     std::string videoStats() const;                 // the CPC screen model's lock and counts
+    // The HDMI output's sound (the firmware's sound.c: the CPC's PSG and PlayCity copied from the writes it
+    // sees, and its own chip for the start-up jingle), 48 kHz stereo, up to now; withCpc / withPlayCity:
+    // those chips in the mix (left out where the machine plays them itself)
+    void hdmiSound(std::vector<int16_t>& out, bool withCpc, bool withPlayCity);
     bool hdmiShowsCpc() const;                      // |SCREEN,1: the HDMI output shows the CPC's screen
     bool hdmiShowsSplash() const;                   // the start-up screen (splash.c), until the CPC uses the card
     bool v9990Displaying() const;                   // the card's V9990 is displaying, R#8 DISP on

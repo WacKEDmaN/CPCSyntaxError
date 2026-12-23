@@ -69,7 +69,7 @@ void M4Board::setCard(const std::string& hostFolder, const std::string& historyF
 static std::string cardKey(const M4Storage& card) {
     std::error_code ec;
     auto path = std::filesystem::canonical(card.root, ec);
-    return ec ? std::string() : path.string();
+    return ec ? std::string() : path.u8string();   // string() throws on a name outside the code page
 }
 
 void M4Board::restoreDirectory() {

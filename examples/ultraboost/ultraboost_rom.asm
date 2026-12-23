@@ -1095,7 +1095,7 @@ rsx_cfg:
         jp nz,err_arg
         ld d,(ix+2)
         ld a,d
-        cp 4
+        cp 8                            ; (0-3, 5-7: the card turns down 4, which is only read)
         jp nc,err_arg
         ld e,(ix+0)
         ld a,C_CONFIG

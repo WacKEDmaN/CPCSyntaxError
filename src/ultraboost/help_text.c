@@ -18,7 +18,7 @@ const help_entry_t help_entries[] = {
     { "CCLS", "|CCLS\nClears the canvas to ink 0.\n\n" },
     { "CCOS", "|CCOS,angle,@r\nr = the cosine x 255; angle 0-255 is a full turn.\n\n" },
     { "CDIV", "|CDIV,a,b,@r\nr = a / b, exact to 1/65536.\n\n" },
-    { "CFG", "|CFG,n,v\nChanges one of the card's settings now: n = 0 the HDMI output (0-7, as |SCREEN's o), 1 the picture's shape (0-2, as |ASPECT), 2 what HDMI shows after power-on and a reset (0 the V9990, 1 the CPC's screen, 2 the CPC's but the V9990 whenever a program turns it on), 3 the start-up logo (0 off, 1 on). |CFGSAVE keeps them. RUN\"SETUP\" on the disc does it all from a menu.\nExample: |CFG,0,5:|CFG,2,1:|CFGSAVE\n\n" },
+    { "CFG", "|CFG,n,v\nChanges one of the card's settings now: n = 0 the HDMI output (0-7, as |SCREEN's o), 1 the picture's shape (0-2, as |ASPECT), 2 what HDMI shows after power-on and a reset (0 the V9990, 1 the CPC's screen, 2 the CPC's but the V9990 whenever a program turns it on), 3 the start-up logo (0 off, 1 on), 5 the HDMI rate (50 or 60, as |GFX,50/60), 6 sound on HDMI (0 off: plain DVI, 1 on: the CPC's sound chip and an emulated PlayCity), 7 the start-up jingle (0 off, 1 on). |CFGSAVE keeps them. RUN\"SETUP\" on the disc does it all from a menu.\nExample: |CFG,0,5:|CFG,2,1:|CFGSAVE\n\n" },
     { "CFGGET", "|CFGGET,n,@v%\nv% = setting n as it is now (see |CFG). n = 4: 1 when all of them are as kept in the card, else 0. n = 5: the HDMI output's rate, 50 or 60.\nExample: V%=0:|CFGGET,0,@V%:PRINT V%\n\n" },
     { "CFGSAVE", "|CFGSAVE\nKeeps the settings (|CFG, |SCREEN's output, |ASPECT) in the card's flash, for every start from now on.\n\n" },
     { "CLAMP", "|CLAMP,@x,@lo,@hi,@r\nr = x kept within lo..hi.\n\n" },

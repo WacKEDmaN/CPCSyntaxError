@@ -144,6 +144,11 @@ UB_EXTERN_C_BEGIN
 // Card memory
 #define CMD_MEM_WRITE       0x80    // addr(3) count(2) then count data bytes
 #define CMD_MEM_READ        0x81    // addr(3) count(2) -> count bytes (up to 1023)
+// A C64 tune (sidtune.h): the .sid file (PSID or RSID) put in card memory with MEM_WRITE, played by the
+// card itself (its own 6502 code run on the card, the card's SID at Speak&SID's &FAC0 playing it)
+#define CMD_SID_PLAY        0x82    // addr(3) len(3) song(1; 0 the file's own start song) -> 1 byte: 0 playing, 1 not a .sid, 2 no such song, 3 too big
+#define CMD_SID_STOP        0x83    // -
+#define CMD_SID_STATUS      0x84    // - -> 4 bytes: state (0 stopped, 1 playing, 2 failed), why it failed (4 stuck, 5 an instruction it doesn't know), seconds played (2)
 
 // Fonts: 8x8, 256 characters, a row a byte, bit 7 = the left dot (the CPC's matrix layout).
 // Font 0 is built in (UB8); fonts 1-7 live in card memory, from FONT_WRITE, and FONT_SAVE keeps

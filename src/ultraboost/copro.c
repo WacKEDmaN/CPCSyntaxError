@@ -18,6 +18,7 @@
 #include "v9990_port.h"
 #include "help_text.h"
 #include "splash.h"
+#include "sidtune.h"
 
 // UB_HOT: the innermost drawing loops run from SRAM. The XIP cache is shared by the flash (the
 // code) and the PSRAM (VRAM, the Z-buffer, textures): streaming those pushed the code out of the
@@ -163,6 +164,8 @@ static int fixed_len(uint8_t op) {
     case CMD_FP_FROM_INT: return 2;
     case CMD_FP_MIN: case CMD_FP_MAX: return 8;
     case CMD_MEM_WRITE: case CMD_MEM_READ: return 5;    // the header; MEM_WRITE adds its data
+    case CMD_SID_PLAY: return 7;
+    case CMD_SID_STOP: case CMD_SID_STATUS: return 0;
     case CMD_FONT_WRITE: return 3;                      // header (variable)
     case CMD_FONT_SAVE: return 1;
     case CMD_GTEXT: return 11;                          // header (variable): x y fg bg font size len
@@ -720,7 +723,7 @@ static void UB_HOT(res_real)(bool neg, uint64_t mag, int frac_bits) {      // va
 }
 
 // a double as a 5-byte CPC real (any format but RAW: RAW gives it as 16.16)
-static void UB_HOT(res_real_d)(double v) {
+static void res_real_d(double v) {     // (flash: once a result, at the CPC's pace; 1.2K of SRAM for the SID)
     if (out_format != COPRO_FMT_REAL) {
         const double f = v * 65536.0;
         const int64_t i = f > 9.2e18 ? INT64_MAX : f < -9.2e18 ? INT64_MIN : (int64_t)(f + (f >= 0 ? 0.5 : -0.5));
@@ -1822,8 +1825,9 @@ static void font_save(int n) {
     if (!hal_store_write(FONT_STORE + (uint32_t)n * 4096u, rec, 4096)) flags |= COPRO_ST_OVF;
 }
 
-// The card's settings (CMD_CONFIG) kept in flash: "UBH1", output, shape, what starts, the logo
-// (&FF, as in a record from before there were those: the usual)
+// The card's settings (CMD_CONFIG) kept in flash: "UBH1", output, shape, what starts, the logo,
+// HDMI sound, the jingle (&FF, as in a record from before there were those: the usual)
+#include "sound.h"
 #define SET_STORE (8u * 4096u)                  // (after the fonts' eight)
 void copro_settings_load(void) {                // power-on (the card: main.c, before the DVI starts)
     const uint8_t *r = hal_store_read(SET_STORE);
@@ -1833,6 +1837,8 @@ void copro_settings_load(void) {                // power-on (the card: main.c, b
     cpcvid_start = r[6] < 3 ? r[6] : 0;
     splash_wanted = r[7] != 0;
     if (!splash_wanted) splash_on = false;
+    sound_hdmi = r[8] != 0;                     // (&FF: on)
+    sound_jingle_on = r[9] != 0;
 }
 bool copro_setting_set(int item, uint8_t v) {
     switch (item) {
@@ -1841,6 +1847,8 @@ bool copro_setting_set(int item, uint8_t v) {
     case 2: if (v > 2) return false; cpcvid_start = v; return true;
     case 3: if (v > 1) return false; splash_wanted = v != 0; return true;
     case 5: if (v != 50 && v != 60) return false; cpcvid_output = (uint8_t)dvi_at_rate(cpcvid_output, v); return true;
+    case 6: if (v > 1) return false; sound_hdmi = v != 0; return true;
+    case 7: if (v > 1) return false; sound_jingle_on = v != 0; return true;
     default: return false;
     }
 }
@@ -1851,10 +1859,13 @@ int copro_setting_get(int item) {
     case 2: return cpcvid_start;
     case 3: return splash_wanted;
     case 5: return dvi_rate(cpcvid_output);
+    case 6: return sound_hdmi;
+    case 7: return sound_jingle_on;
     case 4: {
         const uint8_t *r = hal_store_read(SET_STORE);
-        if (!r || memcmp(r, "UBH1", 4) != 0) return !cpcvid_output && !cpcvid_shape && !cpcvid_start && splash_wanted;
-        return r[4] == cpcvid_output && r[5] == cpcvid_shape && (r[6] < 3 ? r[6] : 0) == cpcvid_start && (r[7] != 0) == splash_wanted;
+        if (!r || memcmp(r, "UBH1", 4) != 0) return !cpcvid_output && !cpcvid_shape && !cpcvid_start && splash_wanted && sound_hdmi && sound_jingle_on;
+        return r[4] == cpcvid_output && r[5] == cpcvid_shape && (r[6] < 3 ? r[6] : 0) == cpcvid_start && (r[7] != 0) == splash_wanted
+            && (r[8] != 0) == sound_hdmi && (r[9] != 0) == sound_jingle_on;
     }
     default: return -1;
     }
@@ -1864,6 +1875,7 @@ bool copro_settings_save(void) {
     memset(rec, 0xFF, 4096);
     memcpy(rec, "UBH1", 4);
     rec[4] = cpcvid_output; rec[5] = cpcvid_shape; rec[6] = cpcvid_start; rec[7] = splash_wanted;
+    rec[8] = sound_hdmi; rec[9] = sound_jingle_on;
     return hal_store_write(SET_STORE, rec, 4096);
 }
 
@@ -5219,6 +5231,20 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
             arg_at += m;
             copro_work.mem += m;
         } else for (uint32_t i = 0; i < m; i++) mem_wr8(a + i, a8());
+        break;
+    }
+    case CMD_SID_PLAY: {                        // a .sid file in card memory, played by the card (sidtune.c)
+        uint32_t a = a8(); a |= (uint32_t)a8() << 8; a |= (uint32_t)a8() << 16;
+        uint32_t n = a8(); n |= (uint32_t)a8() << 8; n |= (uint32_t)a8() << 16;
+        const int song = a8();
+        const uint8_t *p = n ? mem_ptr(a) : 0, *e = n ? mem_ptr(a + n - 1) : 0;
+        res8((uint8_t)(p && e == p + n - 1 && a >= 0x80000 ? sidtune_start(p, n, song) : SIDTUNE_NOT_SID));
+        break;
+    }
+    case CMD_SID_STOP: sidtune_stop(); break;
+    case CMD_SID_STATUS: {
+        const uint16_t r = sidtune_rate(), sec = (uint16_t)(r ? sidtune_frames() / r : 0);
+        res8(sidtune_state()); res8(sidtune_error()); res8((uint8_t)sec); res8((uint8_t)(sec >> 8));
         break;
     }
     case CMD_MEM_READ: {

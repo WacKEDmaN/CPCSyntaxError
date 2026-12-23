@@ -62,6 +62,9 @@ target_sources(cpcse-core PRIVATE
   ${CPCSE_ULTRABOOST_FW}/font_ub8.c
   ${CPCSE_ULTRABOOST_FW}/help_text.c
   ${CPCSE_ULTRABOOST_FW}/splash.c
+  ${CPCSE_ULTRABOOST_FW}/sound.c
+  ${CPCSE_ULTRABOOST_FW}/sid.c
+  ${CPCSE_ULTRABOOST_FW}/sidtune.c
   ${CPCSE_ULTRABOOST_FW}/splash_art.c
   ${CPCSE_ULTRABOOST_FW}/v9990_core.cpp
   ${CPCSE_ULTRABOOST_FW}/v9990_port.cpp

@@ -9,6 +9,9 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.27.0:** the Ultraboost preview has **sound on HDMI**, with a SID chip and a player for C64
+> tunes (`sidplay.dsk`). The **M4 board** loads snapshots, keeps game saves and remembers its folder.
+
 > **New in 0.23.0:** the **Albireo's USB mouse** takes your PC's mouse as the other mouse interfaces do
 > (for SymbOS, put it in Albireo 1, `&FE80`), and recording to an **animated GIF**.
 
@@ -242,7 +245,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   with an HDMI output. The HDMI output is the video monitor, with all the GFX9000 monitor's
   settings (**Video → Ultraboost HDMI monitor**: beside, own window or switched, and the screen
   look). At power-on it shows the card's V9990, black as a real V9990; `|SCREEN,1` shows the CPC's
-  screen. Its commands take the time they take on the card. It is separate from the GFX9000; both use `&FF60-&FF6F`, so fit one or the other.
+  screen. The HDMI output has sound: a SID chip (`&FAC0`), a player for C64 tunes and a copy of the PlayCity.
+  Its commands take the time they take on the card. It is separate from the GFX9000; both use `&FF60-&FF6F`, so fit one or the other.
   Documents: [docs/ultraboost](docs/ultraboost/README.md); demos and its ROM source:
   `examples/ultraboost`.
 - **OPL4 sound card** (YMF278B, on the AMSDAP at `&FFC4` and `&FF7E`): 18 FM channels and 24
@@ -544,7 +548,7 @@ cpcse.exe --shot out.bmp --model cpc6128 --frames 200 [--disk game.dsk] [--type 
           [--crtc 0-4] [--gate-array 40007|40008|40010] [--beam] [--ram 64-4160]
           [--disk-writeback] [--record-tape out.cdt] [--tape-fast <baud>|instant|off] [--disc-instant] [--raster-overlay]
           [--hhold -79..79] [--vhold -50..50]
-          [--m4 <folder>] [--multiface] [--sf2] [--sf3] [--xmass] [--ide <folder>] [--xrom <slot>=<rom file>]
+          [--m4 <folder>] [--m4-limit-256] [--multiface] [--sf2] [--sf3] [--xmass] [--ide <folder>] [--xrom <slot>=<rom file>]
           [--mouse-interface amx|kempston|multiplay-a|multiplay-b] [--cro-group <n>]
           [--cro-machine auto|ask|keep] [--cro-ignore-hint] [--cro-wide-rom]
           [--ultraboost] [--ultraboost-roms <folder>] [--hdmi-shot hdmi.bmp]
@@ -851,7 +855,9 @@ His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 
 - **Renaud Guérin**: the ROM folder found from any start folder (pull request 5).
 - **Julien Cegarra**: the animated GIF recorder (pull request 6).
-- **sosborne-godaddy**: M4 Board short names for long file names (pull request 7).
+- **flibblesan** ([sosborne-godaddy](https://github.com/sosborne-godaddy) on GitHub): the M4 Board's
+  short names for long file names (pull request 7), the fast PicoGX folder list (pull request 8),
+  and the M4 Board's cartridge start, saves, snapshots and file handles (pull request 9).
 - **TRONIC GPA**: the sound drop-out fix, the Plus's sound output, CRO groups on the cartridge
   bus, the virtual 256-page ROM board and the CRO loading options.
 - The assembler is **RASM by Edouard BERGE**.

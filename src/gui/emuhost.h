@@ -110,8 +110,8 @@ public:
     float masterVolume = DEFAULT_MASTER_VOLUME;
     // Each sound source's own level under the master volume, 0..2 (1 = as the device puts it
     // out): the CPC's AY, the printer-port DAC, the speech synthesisers, LambdaSpeak 3's MP3
-    // module, the SYMBiFACE III's sound card, the PlayCity and the OPL4.
-    float volAy = 1, volDac = 1, volSpeech = 1, volLs3Mp3 = 1, volSf3 = 1, volPlayCity = 1, volOpl4 = 1;
+    // module, the SYMBiFACE III's sound card, the PlayCity, the OPL4 and the Ultraboost's HDMI output.
+    float volAy = 1, volDac = 1, volSpeech = 1, volLs3Mp3 = 1, volSf3 = 1, volPlayCity = 1, volOpl4 = 1, volUltraboost = 1;
     struct SoundLevel { const char* key; const char* name; float EmuHost::* level; };
     static const std::vector<SoundLevel>& soundLevels();
     bool soundFitted(const char* key) const;   // is that source in the machine now

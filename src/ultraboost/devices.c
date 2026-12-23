@@ -7,6 +7,8 @@
 #include "copro.h"
 #include "cpcvid.h"
 #include "splash.h"
+#include "sound.h"                     // HDMI sound (the emulator builds it too)
+#include "sidtune.h"
 
 static bool reset_was_low;
 volatile bool devices_ignore_reset;    // the bench: /RESET not looked at (devices.h)
@@ -34,6 +36,8 @@ void devices_reset(void) {
     copro_reset();
     v9990_reset();
     cpcvid_reset();
+    sound_reset();
+    sidtune_stop();                     // (a C64 tune the card was playing)
     devices_set_int(false);
 }
 
@@ -61,6 +65,7 @@ void UB_FAST(devices_event)(const bus_event_t *ev) {
         rom_cpc_select(ev->data);       // A13 = 0: upper ROM select (&DFxx), as the CPC decodes it
         return;
     }
+    if (!ev->is_read) sound_io_write(a, ev->data, ev->t);   // the PSG (through the PPI), PlayCity
     if ((a & 0x3FC0) != 0x3F40) return; // not &FF40-&FF7F
     if (ev->is_read) devices_stats.card_reads++; else devices_stats.card_writes++;
 

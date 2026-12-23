@@ -52,7 +52,16 @@ RP2350's PIO state machines.
 ## The CPC expansion port (50 way)
 
 The numbers are the PCB edge connector's (464, 664, 6128) and an MX4 slot's. Odd pins are on
-one row and even pins on the other, with pin 1 (SOUND) and pin 2 (GND) at the same end. Before
+one row and even pins on the other, with pin 1 (SOUND) and pin 2 (GND) at the same end. Seen from
+behind the CPC, the odd pins are on top and pin 1 is at the right, pin 2 below it.
+
+- **The card's header (hand-wired or KiCad), as on real MX4 cards:** parts side up with the edge towards you,
+  the odd pins are the joints nearest the edge, pin 1 at the left end; the even pins are behind them. Nine
+  cards' board files agree (LambdaSpeak 4, revaldinho's, rabs664's, Rebobinando's). Turned upside down, the
+  pins are the CPC's picture: pin 1 top right, pin 2 below it.
+
+The ribbon and the MX4 go straight through, pin to pin. The arrow moulded on an IDC connector is usually at the other end, at CLK (pin 50). Both views are drawn in
+`hardware/mx4/wiring_top.png`. Before
 wiring, check against the computer itself with a meter: pins 2 and 49 are GND, and pin 27 is +5 V.
 (Pin list: the CPC 464 and 6128 manuals, as quoted in the CPC documentation library; three
 sources agree.)
@@ -450,7 +459,13 @@ hardware\tools\ubcon.ps1 -List            # the serial ports, and the RP2350 dri
 | `psram` | tests the top 1 MB of the PSRAM (put back afterwards) |
 | `screen n [o]` | what the HDMI output shows: 0 the V9990, 1 the CPC's screen; o: 0 720x576 at 50 Hz, 1 640x480 at 60 Hz, 2 800x600 at 60 Hz, 3 1280x720 at 50 Hz, 4 the same with a short blanking (267 MHz, not 372), 5 1280x720 at 60 Hz, 6 720x576 at 60 Hz, 7 is 4 at 60 Hz; no o: as it is |
 | `aspect s [save]` | the picture's shape: 0 4:3 at the full height, 1 16:9 at the full width, 2 exact dots; `save` keeps it and the output in flash for every start |
-| `cfg [n v]` / `cfg save` | the card's settings (`\|CFG`): 0 output, 1 shape, 2 starts as, 3 the logo; `save` keeps them |
+| `cfg [n v]` / `cfg save` | the card's settings (`\|CFG`): 0 output, 1 shape, 2 starts as, 3 the logo, 6 HDMI sound, 7 the jingle; `save` keeps them |
+| `sound [0\|1\|9]` | HDMI sound off (plain DVI) or on; without a number: packets and samples sent, the ring, under-runs, writes late, core 1's share making the samples and the packets (9: those counts from 0) |
+| `sound core 0\|1` | where the samples are made: core 1 (the default, in its loop) or core 0 (an interrupt every 16 lines), to compare |
+| `tone [hz]` | a steady tone on HDMI from the card's own sound chip (`tone 0`: off) |
+| `jingle` | the start-up jingle now |
+| `sid <hex address> <length> [song]` / `sid stop` / `sid` | play a C64 tune (.sid) already in card memory (`wr` puts one there), stop it, or how it goes (its 6502's share of core 1) |
+| `pctest [0-4]` | PlayCity, the PSG and the SID (Speak&SID's &FAC0) written through the bus's own path (the bus need not be wired): 1 a tune, 2 the heaviest load, 3 the tune at 1 MHz, 4 a SID tune; 0 off |
 | `gfxtest n` | the V9990 with a colour picture, 1-6 (`hardware/test_screens/test_screens.png`) |
 | `dviwatch` | since the last `dviwatch`: how low the HDMI's queue got (under 3 words: the picture is about to break up) and the pictures' times |
 | `cpctest` | draws a test picture through the CPC screen copy, as a CPC's writes would (inks, mode 1, four bars and a grid), for a bare module; ignores /RESET from then. `cpctest 2`: a full overscan screen (48 x 34 characters) with a red frame on its outermost dots. `cpctest 3` (after `cpctest`): a bar that moves a byte each CPC frame |

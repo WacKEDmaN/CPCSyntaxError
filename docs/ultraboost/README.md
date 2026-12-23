@@ -1259,10 +1259,95 @@ and DMA becomes a firmware feature.
   (640x480) / 2.5% (800x600), the CPC's 38.5% / 35.8% / 47.2%. The emulator's timing model charges
   every command the difference, so coprocessor work runs slower while the CPC's screen is shown.
 
+## Sound on HDMI
+
+With setting 6 on (`|CFG,6,1`, or SETUP), the card sends HDMI, not plain DVI: the picture is the same, and the
+horizontal blanking carries the sound too, 48 kHz stereo 16-bit PCM, in data islands, with the audio clock (ACR),
+AVI and audio InfoFrames a monitor needs. What it plays:
+
+- **The CPC's own sound chip (AY-3-8912)**: the card watches the CPC's writes to the PPI (&F4xx, &F6xx, &F7xx)
+  and plays an emulated AY with them, at the CPC's 1 MHz, stereo as on the CPC's socket (A left, B both, C right).
+  The CPC's speaker and socket still play as always; HDMI gets its own copy.
+- **PlayCity**: two more AYs at &F884/&F984 (right) and &F888/&F988 (left), clocked by the CTC's channel 0
+  (&F880; 2 MHz at the start), as the real card. Programs written for the PlayCity play on HDMI without one.
+- **A SID** (the C64's MOS 6581/8580), as a Speak&SID has it: register n (the C64's &D400 + n) at &FAC0 + n
+  (&FAC0-&FADC), clocked at 1 MHz, in the middle. Made in software (`sid.c`): three voices with triangle,
+  sawtooth, pulse and noise (combined waveforms as their AND), ring modulation and hard sync, the ADSR envelopes
+  with the chip's own rates and exponential decay, and the filter (low, band and high pass, resonance; the 8580's
+  straight cutoff curve), the volume and voice 3 off. Its registers can't be read back (OSC3, ENV3, the paddles),
+  and the 6581's own quirks aren't there. Programs written for Speak&SID play on HDMI without one; with one
+  fitted, HDMI gets a copy, as for PlayCity. From BASIC, a 440 Hz square wave:
+  `OUT &FAD8,15:OUT &FAC0,&D6:OUT &FAC1,&1C:OUT &FAC3,8:OUT &FAC6,&F0:OUT &FAC4,&41`.
+- **The start-up jingle** with the logo (setting 7; `jingle` on the USB console plays it again).
+
+The writes reach the sound 300 us late, in time order (each one keeps the bus time it was made at), so a program's
+sample tricks (digi-drums, fast volume changes) come through. Off (`|CFG,6,0`), the card sends DVI as before, for
+a monitor that won't take HDMI's packets. On the USB console: `sound` (what it is doing, and the sample maker's share
+of core 0), `sound 0|1`, `tone [hz]`, and `pctest 1|2|3` (0 off), which writes PlayCity and the PSG through the same
+path the bus does: 1 a tune, 2 the heaviest load (the SID's three voices too), 3 the tune with PlayCity at 1 MHz
+(the CTC's time constant 1), 4 a tune on the SID.
+
+Where the work is done: core 0 draws (the V9990, the coprocessor), so the sound is made on core 1, which only
+follows the bus. Core 1 makes the samples (eight at a time, when due) and also encodes the audio packets as data
+islands ready to send (a few ahead: on picture lines the island's sync levels never change); the scan-out interrupt
+on core 0 only copies one into a line's blanking. What it costs (measured 2026-12-22, `wbench`'s 3D world drawn with
+the V9990's picture on HDMI): the drawing takes 2.8% longer with HDMI sound on than with plain DVI, the same with
+nothing playing, a PlayCity tune or all nine channels at their busiest (it was 13%, 28% and 38% with it all on core 0).
+On core 1 it takes about 9% with nothing playing, 19% with the PlayCity tune, 16% with the SID tune, 29% with all
+nine AY channels and the SID's three at their busiest (the console's `sound`); core
+1's stack held 508 of its 1024 bytes at the most. No sample was short and no line late in any of them; at start-up
+about 30 ms go out silent while the ring fills. `|CFG,6,0` gives all of it back. (`sound core 0` makes the samples on
+core 0 again, by an interrupt every 16 lines, to compare.)
+
+The emulator plays the same sound (the card's own `sound.c`), as the "Ultraboost HDMI" source in its sound
+levels: the jingle, the card's chip, PlayCity's two chips and the SID (`sid.c`; the emulator has no SID of its own,
+so it is always in). It leaves out what the machine already plays: the
+CPC's AY always, and PlayCity when a PlayCity card is fitted too (then that card is what you hear). With only the
+Ultraboost fitted, a PlayCity program plays through the card, as on a CPC without a PlayCity. `|CFG,6,0` silences it
+there as on the card.
+
+## C64 tunes: the SID player
+
+A C64 tune (a `.sid` file, PSID or RSID) is not sound data but the tune's own 6502 program: its music
+driver and its notes, which write the SID's registers 50 times a second (or at its CIA timer's rate). The card
+runs that program itself (`sidtune.c`): a 6502 (the documented instructions and the undocumented ones players
+use, with their cycle counts) in a 64K C64 memory with no ROMs, in card memory at &710000 (zero page and the
+stack in SRAM), on core 1 a slice at a time. The tune's init runs once, then its play routine at its rate, or for
+RSID tunes (and play address 0) the interrupt handler its init set up, through $0314 or $FFFE. Each SID write goes
+to the card's SID (see "Sound on HDMI") with its time within the frame, and the SID runs at the C64's clock
+(985248 Hz) while a tune plays, so it is in tune (1 MHz, Speak&SID's, again after).
+
+The CPC only loads the file into card memory (MEM_WRITE) and asks the card to play it:
+
+| Command | Operands | Result |
+| --- | --- | --- |
+| &82 SID_PLAY | address (3), length (3), song (1; 0 the file's own start song) | 1 byte: 0 playing, 1 not a .sid, 2 no such song, 3 too big |
+| &83 SID_STOP | | |
+| &84 SID_STATUS | | 4 bytes: 0 stopped / 1 playing / 2 failed, why it failed (4 stuck in a loop, 5 an instruction it doesn't know), seconds played (2) |
+
+`sidplay.dsk` (built by `make_disk.py`) is the player: `RUN"SIDPLAY"`, pick a tune (or 0 and type a file name),
+then the arrow keys change the song in the file, SPACE goes back to the list, ESC stops. It loads the file whole
+(AMSDOS reads a binary file only that way) at &3000, 28K at a time; its machine code is at &A000
+(`asm/sidplay.asm`). The disc's own three tunes are original, made by `tools/sidtunes.py` as real PSID files
+(a small 6502 player and the notes, `tools/sidmake.py`), so they play on a C64 or in VICE too. Your own `.sid`
+files: each folder in `examples/ultraboost/sid/` makes a disc of its own, `sidplay_<folder>.dsk` (the player and that folder's
+tunes, the menu from their titles; a tune over 24K goes in parts, loaded one after another). Neither the folder
+nor those discs are ever in the repository: other people's music is theirs (HVSC's FAQ says the composer often
+owns a tune's rights). The builder stops when a folder holds more than a disc's 176K. On the USB console: `sid <hex address> <length> [song]`
+plays one already in card memory, `sid stop`, and `sid` says how it goes (its 6502's share of core 1).
+
+Not done: the KERNAL and BASIC ROMs (a tune that calls them stops), the VIC-II's raster interrupts as such (an
+interrupt-driven tune is called at its timer's rate, or 50 Hz), digi tunes that write the volume register
+thousands of times a second at exact cycles (their writes keep their cycle times within a call, but the calls are
+the frame's), tunes for two or three SIDs, and PSID's NTSC flag (every tune is played as on a PAL C64). My own three tunes take
+about 0.5% of core 1 each; an RSID tune, run in real time, about a third of it. The C64's 64K is read through the
+PSRAM's cached window (the uncached one is about half a microsecond a byte), which costs core 0's drawing about 5%
+while one plays.
+
 ## The start-up screen on HDMI
 
 From power-on the HDMI output shows the ULTRABOOST start-up screen instead of the V9990's (still
-empty) picture: a dark blue background; after 1.2 s the mascot runs across from the left at the
+empty) picture: black; after 1.2 s the mascot runs across from the left at the
 logo's height (six frames, 70 ms each, speed streaks trailing), the ULTRABOOST logo appearing
 behind him, and out at the right, leaving the logo and "V9990 · COPROCESSOR · HDMI". It stays
 through the CPC's start-up and BASIC; the first write to the V9990's ports or the first
@@ -1271,12 +1356,16 @@ from then on.
 
 It is drawn a row at a time in place of the V9990's rows (`splash.c`, called from
 `v9990_render_row`), so the card's DVI and the emulator's HDMI view (`--hdmi-shot`) show the
-same; its time is the card's clock from power-on. The art (`splash_art.c`, 128 KB in flash, none
+same; its time is the card's clock from power-on. The art (`splash_art.c`, 250 KB in flash, none
 in SRAM) is made by `firmware/splash/make_splash.py`: the run cut from the run sheet in
 `downloads/` (its black background taken away by a flood fill from the edges, so the black
-outlines stay), the logo drawn in Impact, slanted, yellow to orange with a dark outline and
-shadow, both halved in height (each frame-buffer row is shown twice) and turned into RGB332 (red 3
-bits at the top, green 3, blue 2), magenta the see-through key.
+outlines stay), the logo drawn in Impact, slanted, in solid bands yellow to orange with a dark rim and
+shadow, the line under it in Segoe UI Bold, all drawn four times the size and shrunk by averaging
+(smooth edges, blended into the black by a 4 x 4 ordered dither), both halved in height (each frame-buffer row is shown twice) and turned into RGB332 (red 3
+bits at the top, green 3, blue 2), magenta the see-through key. There are two sets of it, picked by
+the picture's shape (`|ASPECT`, setting 1): 16:9 as drawn, and for 4:3 (and exact dots) a third
+wider, then all of it 0.9 to fit, since a 4:3 screen shows the frame buffer's dots a quarter
+narrower than 16:9 does. A start-up jingle plays with it on HDMI sound (see "Sound on HDMI").
 
 ## The CPC's own screen on HDMI
 
@@ -1735,7 +1824,7 @@ B1, 256x212, 8 bits a dot as G3 R3 B2: &E0 green, &1C red, &03 blue, &FF white.
 | `\|GCLS,c` | Clear to colour c |
 | `\|SCREEN,n[,o]` | What the card's HDMI output shows: n = 0 the V9990's picture, 1 the CPC's own screen (shown from power-on and after a reset); o = 0 720x576 at 50 Hz, 1 640x480 at 60 Hz, 2 800x600 at 60 Hz, 3 1280x720 at 50 Hz, 4 the same with a short blanking (a slower signal), 5 1280x720 at 60 Hz, 6 720x576 at 60 Hz, 7 is 4 at 60 Hz; none: as it is |
 | `\|ASPECT,s[,1]` | The HDMI picture's shape: s = 0 4:3 at the full height, 1 16:9 at the full width, 2 every dot the same size; with `,1` the shape and the output are kept in the card's flash for every start |
-| `\|CFG,n,v` / `\|CFGGET,n,@v%` / `\|CFGSAVE` | The card's settings: n = 0 the HDMI output (0-7), 1 the shape, 2 what HDMI shows after power-on and a reset (0 the V9990, 1 the CPC, 2 the CPC but the V9990 while a program has it on), 3 the start-up logo. `\|CFGSAVE` keeps them in flash; `\|CFGGET,4` says 1 when they all are (`CMD_CONFIG` &2C, `CMD_CONFIG_GET` &2D) |
+| `\|CFG,n,v` / `\|CFGGET,n,@v%` / `\|CFGSAVE` | The card's settings: n = 0 the HDMI output (0-7), 1 the shape, 2 what HDMI shows after power-on and a reset (0 the V9990, 1 the CPC, 2 the CPC but the V9990 while a program has it on), 3 the start-up logo, 6 sound on HDMI (the CPC's chip plus an emulated PlayCity), 7 the start-up jingle. `\|CFGSAVE` keeps them in flash; `\|CFGGET,4` says 1 when they all are (`CMD_CONFIG` &2C, `CMD_CONFIG_GET` &2D) |
 | `\|WAITKEY[,@k%]` | Wait for a key (was `CALL &BB18`) |
 | `\|VSYNC[,n]` | Wait for the CPC screen's flyback, n times (was `CALL &BD19`) |
 | `\|INKS` / `\|RESET` | The CPC's usual colours (was `CALL &BC02`) / start the CPC again (was `CALL 0`) |
@@ -2116,6 +2205,11 @@ or 1280x720. A 1280x720 picture shows as 16:9, the others as 4:3. The emulator d
 HDMI output's own 50 or 60 pictures a second: the window shows the newest picture. The settings
 that `|CFGSAVE` (or the SETUP program) keeps go into `ultraboost_flash.bin`, in the folder of the
 emulator's settings, and they are there at the next start.
+
+The sound of the HDMI output plays with the CPC's sound: the start-up jingle, the SID at `&FAC0` and
+the C64 tune player (`sidplay.dsk`, `RUN"SIDPLAY"`). The card also copies the CPC's sound chip and
+the PlayCity. The emulator plays those chips itself, so it leaves out the CPC's chip, and it leaves
+out the copy of the PlayCity when a PlayCity is fitted. **Audio -> Ultraboost HDMI** sets the level.
 
 **Timing:** each coprocessor command takes the time that the card's bench measured on the RP2350
 (`copro_timing.h`, measured at 378 MHz and scaled to the card's 384 MHz). A command starts when

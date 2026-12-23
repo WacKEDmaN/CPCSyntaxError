@@ -3054,6 +3054,7 @@ const std::vector<EmuHost::SoundLevel>& EmuHost::soundLevels() {
         { "sf3", "SYMBiFACE III", &EmuHost::volSf3 },
         { "playcity", "PlayCity", &EmuHost::volPlayCity },
         { "opl4", "OPL4", &EmuHost::volOpl4 },
+        { "ultraboost", "Ultraboost HDMI", &EmuHost::volUltraboost },
     };
     return list;
 }
@@ -3068,6 +3069,7 @@ bool EmuHost::soundFitted(const char* key) const {
     if (k == "sf3") return emu->sf3 && emu->sf3->enabled;
     if (k == "playcity") return emu->playcity && emu->playcity->enabled;
     if (k == "opl4") return emu->opl4 && emu->opl4->enabled;
+    if (k == "ultraboost") return emu->ultraboost && ultraboostEnabled && emu->ultraboost->enabled;
     return false;
 }
 
@@ -3092,6 +3094,13 @@ void EmuHost::drainAudio() {
     // The speech synthesiser, mono, from its own host-rate queue.
     SpeechSynth* sp = emu->speech && emu->speech->kind != SpeechSynth::Kind::None ? emu->speech : nullptr;
     const bool sf3Sound = emu->sf3 && emu->sf3->enabled;
+    // The Ultraboost's HDMI sound (the card firmware's own sound.c, 48 kHz), stretched over the frame's
+    // samples as the OPL4's is. What the machine already plays is left out of it: the CPC's AY always,
+    // and PlayCity when a PlayCity card is fitted (the card copies its writes either way).
+    std::vector<int16_t> ubSound;
+    if (emu->ultraboost && ultraboostEnabled && emu->ultraboost->enabled) emu->ultraboost->hdmiSound(ubSound, false, pc == nullptr);
+    const size_t ubPairs = ubSound.size() / 2;
+    const double ubGain = (double)masterVolume * 2.8 * volUltraboost;   // (2.8: its PlayCity as loud as the PlayCity card's)
     for (int i = 0; i < available; i++) {
         std::array<double, 2> s = ay->readSample();
         double l = s[0] * gain * volAy, r = s[1] * gain * volAy;
@@ -3116,6 +3125,11 @@ void EmuHost::drainAudio() {
             const bool haveR = pc->right.sampleReadIndex < (int)pc->right.sampleQueue.size();
             if (haveL) { auto v = pc->left.readSample(); l += (v[0] + v[1]) * 0.5 * gain * volPlayCity; }
             if (haveR) { auto v = pc->right.readSample(); r += (v[0] + v[1]) * 0.5 * gain * volPlayCity; }
+        }
+        if (ubPairs) {
+            const size_t k = std::min(ubPairs - 1, (size_t)((double)i * ubPairs / available));
+            l += ubSound[k * 2] * ubGain;
+            r += ubSound[k * 2 + 1] * ubGain;
         }
         if (oplPairs) {
             const size_t k = std::min(oplPairs - 1, (size_t)((double)i * oplPairs / available));

@@ -51,6 +51,7 @@ static inline bool dvi_cpc_fit(int o, int s, unsigned edges) { o = dvi_size(o); 
 extern volatile bool dvi_hold;          // no change of output, shape or kind now (their code is in flash, which is being written: hal_pico.c)
 void dvi_init(void);                    // core 0; clk_hstx from the USB PLL (USB elsewhere)
 void dvi_render_step(void);             // core 0: draw the next frame-buffer line
+void dvi_sound_poll(void);              // core 1: the next HDMI audio packet encoded ahead, when there is room
 // The console's "dvitest": a still picture written once and left alone (nothing redraws it), so
 // whatever moves on the monitor then is the signal, not the firmware. 0 off, 1 bars and fine
 // stripes, 2 plain grey

@@ -21,6 +21,8 @@
 #include "v9990_port.h"
 #include "cpcvid.h"
 #include "dvi.h"            // (the picture's size on the output: dvi_picture)
+#include "sound.h"
+#include "sidtune.h"          // the card's HDMI sound (sound.c: its chips, the CPC's PSG and PlayCity copied)
 
 // ---------------------------------------------------------------- the host's bus + HAL
 // What bus.c and hal_pico.c are on the card.
@@ -29,6 +31,7 @@ const uint8_t* selectedImage = nullptr;     // the slot rom_addr serves, or none
 bool intLine = false;
 std::vector<rom_builtin_t> builtinTable;
 std::function<long long()> cardClock;
+std::function<long long()> cardMicros;                  // the hardware's microseconds (bus_now: sound.c's clock)
 std::vector<uint8_t> cardMemory(8u * 1024 * 1024, 0);   // the card's PSRAM
 std::vector<uint8_t> cardStore(1024u * 1024u, 0xFF);    // the card's flash store (1 MB)
 std::string cardStoreFile;                              // where it is kept between runs
@@ -69,6 +72,7 @@ const rom_builtin_t* rom_builtin = nullptr;
 unsigned rom_builtin_count = 0;
 
 void bus_init(void) {}
+uint32_t bus_now(void) { return eventTicks(cardMicros); }   // TIMER1 (BUS_TICK_HZ), as the events' times
 bool bus_next_event(bus_event_t*) { return false; }
 void bus_poll(void) {}
 void bus_select_rom(const uint8_t* image) { selectedImage = image; }
@@ -146,6 +150,7 @@ void UltraboostCard::advance(long long cycles) {
     if (!enabled || !chip) return;
     chip->advanceTo(cycles);
     intLine = chip->intAsserted();      // what stage_all gives hal_set_int (the card's only /INT)
+    sidtune_poll();                     // core 1's: a C64 tune's 6502 code, what is due
     // Core 0 looks for work all the time on the card. The timing model (copro.c) starts each
     // command, and each Mandelbrot row, at the card's own time; until then this returns at once.
     copro_task();
@@ -195,9 +200,20 @@ void UltraboostCard::powerUp() {
     // The card's V9990, as its firmware makes one (v9990_port.cpp make_chip): its own chip.
     if (!chip) { chip = new ub::V9990(); chip->setEnabled(true); }
     v9990_attach(chip);
+    cardMicros = microsClock;
+    sound_init();                       // (before devices_init: its reset quiets the chips)
     devices_init();
     cpcvid_set_store(cpcStore.data(), (uint32_t)cpcStore.size());
     cpcvid_recording = 1;               // (its own store: always recording)
+}
+
+// The HDMI output's sound up to now: 48 kHz stereo pairs appended to out. The chips the machine plays
+// itself are left out (withCpc false: the CPC's own AY; withPlayCity false: a PlayCity card is fitted).
+void UltraboostCard::hdmiSound(std::vector<int16_t>& out, bool withCpc, bool withPlayCity) {
+    if (!enabled) return;
+    sound_cpc_mix = withCpc; sound_pc_mix = withPlayCity;
+    int16_t buf[2 * 1024];
+    for (unsigned n; (n = sound_host_make(bus_now(), buf, 1024)) > 0; ) out.insert(out.end(), buf, buf + 2 * n);
 }
 
 void UltraboostCard::setEnabled(bool on) {

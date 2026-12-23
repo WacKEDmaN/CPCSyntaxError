@@ -18,9 +18,11 @@ void splash_row(uint8_t *dst, int width, int row, int rows);
 bool splash_still(void);                                    // the last picture drawn was the finished logo
 
 extern const uint8_t splash_key;
-extern const int splash_logo_w, splash_logo_h;
-extern const int splash_run_w, splash_run_h, splash_run_n;
-extern const uint8_t splash_logo[], splash_run[];
+typedef struct {
+    int logo_w, logo_h, run_w, run_h, run_n;
+    const uint8_t *logo, *run;
+} splash_art_t;
+extern const splash_art_t splash_art[2];  // [0] for the 4:3 shape (drawn a third wider), [1] for 16:9
 
 #ifdef __cplusplus
 }

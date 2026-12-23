@@ -1888,6 +1888,10 @@ void GuiShell::windowAbout() {
         ImGui::TextWrapped("Sound drop-out and speed fixes, Plus sound output, CRO group switching, "
                            "the virtual 256-page ROM board and CRO snapshots: TRONIC GPA");
         ImGui::Separator();
+        ImGui::TextWrapped("M4 Board accuracy (short names, saves, snapshots, cartridge start) and the "
+                           "PicoGX folder list: flibblesan");
+        ImGui::TextDisabled("https://github.com/sosborne-godaddy");
+        ImGui::Separator();
         // ACCC §2.2 "Attribution Directive": the compendium the CRTC emulation is built
         // from asks for its mention "within the About / Credits window or documentation
         // if the output relates to a compiled application or emulator".

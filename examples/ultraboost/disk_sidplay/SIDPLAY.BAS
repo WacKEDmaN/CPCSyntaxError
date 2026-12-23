@@ -1,0 +1,31 @@
+10 MODE 1:INK 0,0:INK 1,26:INK 2,20:INK 3,6:BORDER 0:MEMORY &27FF:LOAD"SIDPLAY.BIN",&A000
+20 IF INP(&FF7F)<>&55 THEN PRINT"SIDPLAY needs the Ultraboost card.":END
+30 DIM f$(60),t$(60),pt(60):n=0:RESTORE 1000
+40 READ a$,b$,c:IF a$<>"*" THEN n=n+1:f$(n)=a$:t$(n)=b$:pt(n)=c:GOTO 40
+50 ON BREAK GOSUB 900
+100 CLS:PEN 2:PRINT"ULTRABOOST SID PLAYER":PEN 1:PRINT"C64 tunes, played by the card on HDMI":PRINT
+110 FOR i=1 TO n:PRINT USING"##";i;:PRINT"  ";t$(i):NEXT
+120 PRINT:PRINT" 0  another file (its name)":PRINT
+130 INPUT"Which";k:np=1:IF k=0 THEN INPUT"File name";a$:IF a$="" THEN 100 ELSE 150
+140 IF k<1 OR k>n THEN 100 ELSE a$=f$(k):np=pt(k)
+150 PRINT"Loading ";a$:IF np<2 THEN CALL &A000,@a$ ELSE FOR j=1 TO np:b$=a$+RIGHT$(STR$(100+j),2):CALL &A000,@b$,j-1:IF PEEK(&A00C)=0 THEN NEXT
+152 IF PEEK(&A00C)=2 THEN PRINT"Too big (28K at most: the disc builder splits bigger ones).":CALL &BB18:GOTO 100
+155 IF PEEK(&A00C) THEN PRINT"Can't load it.":CALL &BB18:GOTO 100
+160 h=&A020:IF PEEK(h)<>80 AND PEEK(h)<>82 THEN PRINT"Not a .sid file.":CALL &BB18:GOTO 100
+170 ns=PEEK(h+14)*256+PEEK(h+15):s=PEEK(h+16)*256+PEEK(h+17):IF s<1 THEN s=1
+180 p=h+22:GOSUB 800:nm$=r$:p=h+54:GOSUB 800:au$=r$:p=h+86:GOSUB 800:rl$=r$
+200 CALL &A003,s:IF PEEK(&A00C) THEN PRINT"The card can't play it (";PEEK(&A00C);")":CALL &BB18:GOTO 100
+210 CLS:PEN 2:PRINT"ULTRABOOST SID PLAYER":PEN 1:PRINT
+220 PEN 3:PRINT nm$:PEN 1:PRINT au$:PRINT rl$:PRINT
+230 PRINT"Song";s;"of";ns;"  ":PRINT
+240 PRINT"<- ->  song    SPACE  the list    ESC  stop"
+250 CALL &A009:LOCATE 1,12:st=PEEK(&A010):sec=PEEK(&A012)+256*PEEK(&A013)
+260 IF st=2 THEN PRINT"The card couldn't run it (";PEEK(&A011);")      " ELSE PRINT"Playing";sec\60;":";RIGHT$(STR$(100+sec MOD 60),2);"   "
+270 k$=INKEY$:IF k$="" THEN 250
+280 IF k$=CHR$(243) AND s<ns THEN s=s+1:GOTO 200
+290 IF k$=CHR$(242) AND s>1 THEN s=s-1:GOTO 200
+300 IF k$=" " THEN CALL &A006:GOTO 100
+310 GOTO 250
+800 r$="":FOR q=p TO p+31:c=PEEK(q):IF c=0 THEN q=p+31 ELSE IF c>31 AND c<127 THEN r$=r$+CHR$(c)
+810 NEXT:RETURN
+900 CALL &A006:CLS:PRINT"Stopped.":END
