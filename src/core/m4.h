@@ -59,7 +59,7 @@ public:
     std::string lastSync;            // what the last write-back of the raw card changed
 
     void setRom(const Bytes& image);
-    void setCard(const std::string& hostFolder);   // "" = no card
+    void setCard(const std::string& hostFolder, const std::string& historyFile = {});   // "" = no card
     void setEnabled(bool on);
     void powerOn();                  // the ESP starts afresh
     void reset();                    // a CPC reset: the ESP carries on
@@ -130,6 +130,9 @@ private:
     void respBytes(const uint8_t* p, size_t n);
     uint8_t& at(int address) { return rom[(address - 0xc000) & 0x3fff]; }
     void closeFd(int fd);
+    std::string directoryHistory;
+    void restoreDirectory();
+    void rememberDirectory();
     int commitFd(int fd);
     int openFile(int mode, const std::string& name, int& fdOut);
     long long now() const;

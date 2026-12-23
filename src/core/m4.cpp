@@ -8,6 +8,8 @@
 
 #include <cstring>
 #include <ctime>
+#include <fstream>
+#include <iomanip>
 
 namespace cpcse {
 
@@ -48,16 +50,61 @@ void M4Board::setRom(const Bytes& image) {
     for (size_t i = 0; i < image.size() && i < rom.size(); i++) rom[i] = image[i];
 }
 
-void M4Board::setCard(const std::string& hostFolder) {
+void M4Board::setCard(const std::string& hostFolder, const std::string& historyFile) {
     flush();
     dsk.reset();
     for (int fd = 1; fd < (int)fds.size(); fd++) fds[fd] = Fd{};
     sd.reset();
     storage.reset();
+    directoryHistory = historyFile;
     if (!hostFolder.empty()) {
         storage = std::make_unique<M4Storage>(hostFolder);
+        restoreDirectory();
         sd = std::make_unique<M4SdCard>(*storage);
     }
+}
+
+// Keep emulator state outside the SD folder. A different card, including
+// another relative "--m4 sd" in a different working directory, has its own key.
+static std::string cardKey(const M4Storage& card) {
+    std::error_code ec;
+    auto path = std::filesystem::canonical(card.root, ec);
+    return ec ? std::string() : path.string();
+}
+
+void M4Board::restoreDirectory() {
+    if (!storage) return;
+    if (directoryHistory.empty()) {
+        if (!storage->isDir(storage->cwd)) storage->cwd = "/";
+        return;
+    }
+    storage->cwd = "/";
+    const auto key = cardKey(*storage);
+    if (key.empty()) return;
+    std::ifstream in(directoryHistory);
+    std::string card, path;
+    while (in >> std::quoted(card) >> std::quoted(path)) {
+        if (card != key) continue;
+        if (!path.empty() && path.front() == '/' && storage->absolute(path) == path &&
+            storage->find(path) == path && storage->isDir(path)) storage->cwd = path;
+        break;
+    }
+}
+
+void M4Board::rememberDirectory() {
+    if (directoryHistory.empty()) return;
+    const auto key = cardKey(*storage);
+    if (key.empty()) return;
+    std::vector<std::pair<std::string, std::string>> recent;
+    if (storage->cwd != "/") recent.emplace_back(key, storage->cwd);
+    std::ifstream in(directoryHistory);
+    std::string card, path;
+    while (recent.size() < 32 && in >> std::quoted(card) >> std::quoted(path))
+        if (card != key) recent.emplace_back(card, path);
+    in.close();
+    std::ofstream out(directoryHistory);
+    for (const auto& entry : recent)
+        out << std::quoted(entry.first) << ' ' << std::quoted(entry.second) << '\n';
 }
 
 void M4Board::setEnabled(bool on) {
@@ -72,7 +119,7 @@ void M4Board::powerOn() {
     romOff = false; resetLine = false; ctrBoot = false;
     for (Fd& f : fds) f = Fd{};
     dirRows.clear(); dirShort.clear(); dirIndex = 0;
-    if (storage) storage->cwd = "/";
+    restoreDirectory();
     flushDsk();
     dsk.reset();
     extractKey.clear(); extractQueue.clear(); extractIndex = 0;
@@ -594,6 +641,7 @@ bool M4Board::ack(Z80* cpu) {
         case C_FSIZE: { const int fd = fdArg(); resp32(validFd(fd) ? (uint32_t)fds[fd].data.size() : 0); break; }
         // ---------------------------------------------------------- directories
         case C_CD: {
+            const std::string previous = storage ? storage->cwd : "";
             const std::string target = storage ? storage->find(str(0).empty() ? "/" : str(0)) : "";
             if (!target.empty() && storage->isDir(target)) { storage->cwd = target; resp8(0); }
             else if (!target.empty() && storage->isFile(target) && M4Storage::lower(target.substr(target.size() >= 4 ? target.size() - 4 : 0)) == ".dsk" &&
@@ -601,6 +649,8 @@ bool M4Board::ack(Z80* cpu) {
                 storage->cwd = M4Storage::parentOf(target);   // the image is a folder inside its own
                 resp8(0);
             } else resp8(0xff);                      // M4ROM.s: 0xFF prints "unknown dir"
+            // A mounted DSK restarts in its containing folder.
+            if (storage && storage->cwd != previous) rememberDirectory();
             break;
         }
         case C_GETPATH: respStr(storage ? storage->cwd : "/"); break;

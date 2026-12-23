@@ -62,6 +62,33 @@ static void copies(cpcse::M4Board& m) {
     check(*at(0xffff) == last, "copy crosses bank boundary");
 }
 
+static void directories(const std::filesystem::path& root) {
+    namespace fs = std::filesystem;
+    const std::string history = (root / "history.txt").string();
+    const auto a = root / "First";
+    const auto b = root / "Second";
+    fs::create_directories(a / "Sub");
+    fs::create_directories(b / "Sub");
+    {
+        cpcse::M4Board m(nullptr);
+        m.setCard(a.string(), history);
+        m.setEnabled(true);
+        check(send(m, 0x4308, {'S','U','B',0}) == 0, "change directory");
+        check(send(m, 0x4308, {'X',0}) != 0, "missing directory");
+        m.powerOn();
+        check(m.storage->cwd == "/Sub", "power on");
+    }
+    cpcse::M4Board next(nullptr);
+    next.setEnabled(true);
+    next.setCard(b.string(), history);
+    check(next.storage->cwd == "/", "cross-card restore");
+    next.setCard(a.string(), history);
+    check(next.storage->cwd == "/Sub", "cold restore");
+    fs::rename(a / "Sub", a / "Moved");
+    next.powerOn();
+    check(next.storage->cwd == "/", "missing path fallback");
+}
+
 int main(int argc, char** argv) try {
     if (argc != 2 || !std::filesystem::create_directory(argv[1])) return 2;
     cpcse::M4Board m(nullptr);
@@ -69,6 +96,7 @@ int main(int argc, char** argv) try {
     m.setEnabled(true);
     writes(m, argv[1]);
     copies(m);
+    directories(argv[1]);
     std::cout << "M4 packet tests passed\n";
     return 0;
 } catch (const std::exception& error) {

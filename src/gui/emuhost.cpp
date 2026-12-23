@@ -563,7 +563,8 @@ void EmuHost::applyM4() {
     if (romPath.empty()) romPath = findRom("m4");
     bool ok = false; Bytes rom = readFile(romPath, ok);
     if (!ok || rom.empty()) return;
-    if (!emu->m4->storage || emu->m4->storage->root != m4Folder) emu->m4->setCard(m4Folder);
+    if (!emu->m4->storage || emu->m4->storage->root != m4Folder)
+        emu->m4->setCard(m4Folder, homeDir() + "m4cwd.txt");
     emu->m4->setRom(rom);
     emu->memory->setUpperRom(emu->m4->romSlot, rom);   // for the debugger's views; the board answers reads
     emu->m4->setEnabled(true);
@@ -577,7 +578,7 @@ bool EmuHost::setM4(bool enabled, const std::string& folder) {
         if (romPath.empty()) romPath = findRom("m4");
         bool ok = false; Bytes rom = readFile(romPath, ok);
         if (!ok || rom.empty()) { status = "M4ROM.ROM not found in " + romDir; return false; }
-        emu->m4->setCard(folder);
+        emu->m4->setCard(folder, homeDir() + "m4cwd.txt");
         emu->m4->setRom(rom);
         emu->memory->setUpperRom(emu->m4->romSlot, rom);
         emu->m4->setEnabled(true);
