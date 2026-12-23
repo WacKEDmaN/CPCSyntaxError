@@ -533,6 +533,11 @@ bool M4Board::ack(Z80* cpu) {
             // what a CPC can fill.
             static const size_t MAX_GROW = 256u << 20;
             if (to > f.data.size() && f.canWrite && to > MAX_GROW) { resp8(M4_FR_DENIED); break; }
+            // Test model for FatFs writeback on leaving a dirty sector.
+            if (f.dirty && f.pos / 512 != to / 512) {
+                const int rc = commitFd(fd);
+                if (rc != M4_FR_OK) { f.dirty = true; resp8(rc); break; }
+            }
             if (to > f.data.size()) {
                 if (f.canWrite) { f.data.resize(to); f.dirty = true; }   // FatFs expands a file open for writing
                 else to = f.data.size();
