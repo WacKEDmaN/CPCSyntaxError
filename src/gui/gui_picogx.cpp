@@ -55,6 +55,48 @@ std::string relativeTo(const fs::path& root, const fs::path& p) {
 
 } // namespace
 
+void GuiShell::refreshPicoGxListing() {
+    auto& listing = picoGxListing;
+    if (listing.card != host.picoGxSd) picoGxDir.clear();
+    listing = {};
+    listing.card = host.picoGxSd;
+    picoGxPick.clear();
+    picoGxInfo.clear();
+
+    const fs::path root = fs::u8path(listing.card);
+    std::error_code ec;
+    listing.available = fs::is_directory(root, ec);
+    if (!listing.available) return;
+    listing.autoFlash = host.picoGxConfig("Special", "AutoFlash");
+    fs::path dir = root / fs::u8path(picoGxDir);
+    if (!fs::is_directory(dir, ec)) { picoGxDir.clear(); dir = root; }
+    listing.dir = picoGxDir;
+    std::vector<fs::path> folders, files;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::string name = it->path().filename().u8string();
+        if (name.empty() || name[0] == '.') continue;
+        if (it->is_directory(ec)) { if (holdsCartridge(it->path())) folders.push_back(it->path()); }
+        else if (it->is_regular_file(ec) && cartridgeFile(it->path())) files.push_back(it->path());
+    }
+    auto byName = [](const fs::path& a, const fs::path& b) {
+        std::string x = a.filename().u8string(), y = b.filename().u8string();
+        for (char& c : x) c = (char)std::tolower((unsigned char)c);
+        for (char& c : y) c = (char)std::tolower((unsigned char)c);
+        return x < y;
+    };
+    std::sort(folders.begin(), folders.end(), byName);
+    std::sort(files.begin(), files.end(), byName);
+
+    for (const auto& f : folders)
+        listing.folders.push_back({relativeTo(root, f), "[" + f.filename().u8string() + "]", false});
+    for (const auto& f : files) {
+        fs::path txt = f;
+        txt.replace_extension(".txt");
+        const bool info = fs::exists(txt, ec);
+        listing.files.push_back({relativeTo(root, f), (info ? "(i) " : "    ") + f.filename().u8string(), info});
+    }
+}
+
 void GuiShell::picoGxPanel() {
     ImGui::Separator();
     sectionHeading("PicoGX (SD card cartridge)");
@@ -67,14 +109,20 @@ void GuiShell::picoGxPanel() {
     FlowRow row;
     if (row.smallButton(host.picoGxSd.empty() ? "Choose its SD card folder..." : "SD card folder..."))
         browser.openDir("PicoGX SD card folder", host.picoGxSd.empty() ? host.romDir : host.picoGxSd,
-                        [this](const std::string& dir) { host.picoGxSd = dir; picoGxDir.clear(); picoGxPick.clear(); picoGxInfo.clear(); });
+                        [this](const std::string& dir) { host.picoGxSd = dir; picoGxListing.frame = -1; picoGxDir.clear(); });
     if (host.picoGxSd.empty()) {
         textWrappedDisabled("The PicoGX loads .CPR, .BIN, .DSK and .CRO files from its SD card. Choose a folder to be the card.");
         return;
     }
-    const fs::path root = fs::u8path(host.picoGxSd);
-    std::error_code ec;
-    if (!fs::is_directory(root, ec)) { textWrappedDisabled("The SD card folder is not there: %s", host.picoGxSd.c_str()); return; }
+    // A gap means the panel was closed, hidden or disabled. Keep all file
+    // system queries out of ordinary redraws, including config and sidecars.
+    auto& listing = picoGxListing;
+    const int frame = ImGui::GetFrameCount();
+    if (row.smallButton("Refresh") || listing.frame != frame - 1 ||
+        listing.card != host.picoGxSd || listing.dir != picoGxDir)
+        refreshPicoGxListing();
+    listing.frame = frame;
+    if (!listing.available) { textWrappedDisabled("The SD card folder is not there: %s", host.picoGxSd.c_str()); return; }
     textWrappedDisabled("Card: %s", host.picoGxSd.c_str());
 
     // The PicoGX's own menu: it is inside its firmware, which is not shipped here. The user's
@@ -104,34 +152,23 @@ void GuiShell::picoGxPanel() {
     }
 
     // The card's AutoFlash (developer mode) and the last cartridge, first, as the menu has it.
-    const std::string autoFlash = host.picoGxConfig("Special", "AutoFlash");
+    const std::string& autoFlash = listing.autoFlash;
     FlowRow top;
     if (!autoFlash.empty() && top.smallButton(("AutoFlash: " + autoFlash).c_str())) host.launchPicoGx(autoFlash);
-    if (!host.picoGxLast.empty() && fs::exists(root / fs::u8path(host.picoGxLast), ec)) {
+    if (listing.last != host.picoGxLast) {
+        listing.last = host.picoGxLast;
+        std::error_code ec;
+        listing.hasLast = !listing.last.empty() && fs::exists(fs::u8path(listing.card) / fs::u8path(listing.last), ec);
+    }
+    if (listing.hasLast) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_Text));
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
         if (top.smallButton(("Last: " + fs::u8path(host.picoGxLast).filename().u8string()).c_str())) host.launchPicoGx(host.picoGxLast);
         ImGui::PopStyleColor(2);
     }
 
-    // The folder shown: its sub-folders (those with a cartridge inside) and its files.
-    fs::path dir = root / fs::u8path(picoGxDir);
-    if (!fs::is_directory(dir, ec)) { picoGxDir.clear(); dir = root; }
-    std::vector<fs::path> folders, files;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        std::string name = it->path().filename().u8string();
-        if (name.empty() || name[0] == '.') continue;
-        if (it->is_directory(ec)) { if (holdsCartridge(it->path())) folders.push_back(it->path()); }
-        else if (it->is_regular_file(ec) && cartridgeFile(it->path())) files.push_back(it->path());
-    }
-    auto byName = [](const fs::path& a, const fs::path& b) {
-        std::string x = a.filename().u8string(), y = b.filename().u8string();
-        for (char& c : x) c = (char)std::tolower((unsigned char)c);
-        for (char& c : y) c = (char)std::tolower((unsigned char)c);
-        return x < y;
-    };
-    std::sort(folders.begin(), folders.end(), byName);
-    std::sort(files.begin(), files.end(), byName);
+    const auto& folders = listing.folders;
+    const auto& files = listing.files;
     ImGui::TextDisabled("/%s  (%d folder%s, %d file%s)", picoGxDir.c_str(), (int)folders.size(), folders.size() == 1 ? "" : "s",
                         (int)files.size(), files.size() == 1 ? "" : "s");
     const float listHeight = ImGui::GetTextLineHeightWithSpacing() * 12;
@@ -140,27 +177,28 @@ void GuiShell::picoGxPanel() {
             picoGxDir = fs::u8path(picoGxDir).parent_path().generic_u8string();
             picoGxPick.clear(); picoGxInfo.clear();
         }
-        for (const fs::path& f : folders) {
-            if (ImGui::Selectable(("[" + f.filename().u8string() + "]").c_str())) {
-                picoGxDir = relativeTo(root, f);
+        for (const auto& folder : folders) {
+            if (ImGui::Selectable(folder.label.c_str())) {
+                picoGxDir = folder.relative;
                 picoGxPick.clear(); picoGxInfo.clear();
             }
         }
-        for (const fs::path& f : files) {
-            const std::string rel = relativeTo(root, f);
-            fs::path txt = f;
-            txt.replace_extension(".txt");
-            const bool hasInfo = fs::exists(txt, ec);
-            const std::string label = (hasInfo ? "(i) " : "    ") + f.filename().u8string();
-            if (ImGui::Selectable(label.c_str(), picoGxPick == rel, ImGuiSelectableFlags_AllowDoubleClick)) {
-                picoGxPick = rel;
+        ImGuiListClipper clipper;
+        clipper.Begin((int)files.size());
+        while (clipper.Step()) {
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                const auto& file = files[i];
+                if (!ImGui::Selectable(file.label.c_str(), picoGxPick == file.relative, ImGuiSelectableFlags_AllowDoubleClick)) continue;
+                picoGxPick = file.relative;
                 picoGxInfo.clear();
-                if (hasInfo) {
+                if (file.hasInfo) {
+                    auto txt = fs::u8path(listing.card) / fs::u8path(file.relative);
+                    txt.replace_extension(".txt");
                     std::ifstream t(txt, std::ios::binary);
                     std::string s((std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
                     picoGxInfo = s.size() > 4000 ? s.substr(0, 4000) : s;
                 }
-                if (ImGui::IsMouseDoubleClicked(0)) host.launchPicoGx(rel);
+                if (ImGui::IsMouseDoubleClicked(0)) host.launchPicoGx(file.relative);
             }
         }
     }
