@@ -21,6 +21,7 @@ struct Snapshot {
 };
 
 Snapshot parseSna(const Bytes& input);
+Bytes m4SnapshotRam(const Bytes& input);
 Bytes createSna(GX4000* emulator, bool compressed = false);
 void applySna(GX4000* emulator, const Snapshot& snapshot);
 

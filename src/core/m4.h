@@ -50,6 +50,7 @@ public:
     // CPC PLUS only!" (m4info.txt). The flash keeps the parsed banks; ctrBoot asks the
     // machine to start them at its next instruction.
     std::vector<Bytes> cartFlash;
+    bool limitFlash256 = false;      // 32 expansion ROM slots leave 16 cartridge banks
     bool ctrBoot = false;
     Bytes rom;                       // the board's 16K ROM image (the ESP writes into it)
     Bytes hackRom;                   // the NMI hack-menu ROM (C_ROMWRITE rom 255)
@@ -59,7 +60,7 @@ public:
     std::string lastSync;            // what the last write-back of the raw card changed
 
     void setRom(const Bytes& image);
-    void setCard(const std::string& hostFolder);   // "" = no card
+    void setCard(const std::string& hostFolder, const std::string& historyFile = {});   // "" = no card
     void setEnabled(bool on);
     void powerOn();                  // the ESP starts afresh
     void reset();                    // a CPC reset: the ESP carries on
@@ -88,7 +89,9 @@ public:
         Bytes data;
         size_t pos = 0;
     };
-    std::array<Fd, 13> fds;          // 1-2 AMSDOS in/out, 3-12 FA_REALMODE
+    // Firmware 2.0.8 uses handles 1/2 for AMSDOS, 0x10..0x19 for FatFs.
+    static constexpr int FIRST_REAL_FD = 0x10;
+    std::array<Fd, FIRST_REAL_FD + 10> fds;
 
     // The .dsk the current directory is inside, if any.
     struct MountedDsk {
@@ -130,6 +133,9 @@ private:
     void respBytes(const uint8_t* p, size_t n);
     uint8_t& at(int address) { return rom[(address - 0xc000) & 0x3fff]; }
     void closeFd(int fd);
+    std::string directoryHistory;
+    void restoreDirectory();
+    void rememberDirectory();
     int commitFd(int fd);
     int openFile(int mode, const std::string& name, int& fdOut);
     long long now() const;

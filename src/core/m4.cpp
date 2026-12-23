@@ -4,14 +4,21 @@
 #include "emulator.h"
 #include "z80.h"
 #include "cpr_loader.h"
+#include "sna.h"
 
+#include <cstring>
 #include <ctime>
+#include <fstream>
+#include <iomanip>
 
 namespace cpcse {
 
 // ROM link table (M4ROM.s): rom_response, rom_config, sock_status.
 static const int RESP_BASE = 0xe800;
 static const int RESP_SIZE = 0x0c00;
+// The Z80 snapshot loader keeps packets at F200 and the header at F300.
+// Clear stale reply data without erasing this workspace between commands.
+static const int RESP_CLEAR_END = 0xf200;
 static const int CMD_MAX = 2304;
 
 // m4cmds.i
@@ -19,7 +26,7 @@ static const int C_OPEN = 0x4301, C_READ = 0x4302, C_WRITE = 0x4303, C_CLOSE = 0
     C_READDIR = 0x4306, C_EOF = 0x4307, C_CD = 0x4308, C_FREE = 0x4309, C_FTELL = 0x430a,
     C_READSECTOR = 0x430b, C_WRITESECTOR = 0x430c, C_FORMATTRACK = 0x430d, C_ERASEFILE = 0x430e,
     C_RENAME = 0x430f, C_MAKEDIR = 0x4310, C_FSIZE = 0x4311, C_READ2 = 0x4312, C_GETPATH = 0x4313,
-    C_SDREAD = 0x4314, C_SDWRITE = 0x4315, C_FSTAT = 0x4316, C_ROMSOFF = 0x4318, C_NMIOFF = 0x4319,
+    C_SDREAD = 0x4314, C_SDWRITE = 0x4315, C_FSTAT = 0x4316, C_SNAFLAT = 0x4317, C_ROMSOFF = 0x4318, C_NMIOFF = 0x4319,
     C_RAMDISOFF = 0x431a, C_WRITE2 = 0x431b, C_HTTPGET = 0x4320, C_SETNETWORK = 0x4321, C_M4OFF = 0x4322,
     C_NETSTAT = 0x4323, C_TIME = 0x4324, C_DIRSETARGS = 0x4325, C_VERSION = 0x4326, C_UPGRADE = 0x4327,
     C_HTTPGETMEM = 0x4328, C_COPYBUF = 0x4329, C_COPYFILE = 0x432a, C_ROMSUPDATE = 0x432b,
@@ -43,16 +50,61 @@ void M4Board::setRom(const Bytes& image) {
     for (size_t i = 0; i < image.size() && i < rom.size(); i++) rom[i] = image[i];
 }
 
-void M4Board::setCard(const std::string& hostFolder) {
+void M4Board::setCard(const std::string& hostFolder, const std::string& historyFile) {
     flush();
     dsk.reset();
     for (int fd = 1; fd < (int)fds.size(); fd++) fds[fd] = Fd{};
     sd.reset();
     storage.reset();
+    directoryHistory = historyFile;
     if (!hostFolder.empty()) {
         storage = std::make_unique<M4Storage>(hostFolder);
+        restoreDirectory();
         sd = std::make_unique<M4SdCard>(*storage);
     }
+}
+
+// Keep emulator state outside the SD folder. A different card, including
+// another relative "--m4 sd" in a different working directory, has its own key.
+static std::string cardKey(const M4Storage& card) {
+    std::error_code ec;
+    auto path = std::filesystem::canonical(card.root, ec);
+    return ec ? std::string() : path.string();
+}
+
+void M4Board::restoreDirectory() {
+    if (!storage) return;
+    if (directoryHistory.empty()) {
+        if (!storage->isDir(storage->cwd)) storage->cwd = "/";
+        return;
+    }
+    storage->cwd = "/";
+    const auto key = cardKey(*storage);
+    if (key.empty()) return;
+    std::ifstream in(directoryHistory);
+    std::string card, path;
+    while (in >> std::quoted(card) >> std::quoted(path)) {
+        if (card != key) continue;
+        if (!path.empty() && path.front() == '/' && storage->absolute(path) == path &&
+            storage->find(path) == path && storage->isDir(path)) storage->cwd = path;
+        break;
+    }
+}
+
+void M4Board::rememberDirectory() {
+    if (directoryHistory.empty()) return;
+    const auto key = cardKey(*storage);
+    if (key.empty()) return;
+    std::vector<std::pair<std::string, std::string>> recent;
+    if (storage->cwd != "/") recent.emplace_back(key, storage->cwd);
+    std::ifstream in(directoryHistory);
+    std::string card, path;
+    while (recent.size() < 32 && in >> std::quoted(card) >> std::quoted(path))
+        if (card != key) recent.emplace_back(card, path);
+    in.close();
+    std::ofstream out(directoryHistory);
+    for (const auto& entry : recent)
+        out << std::quoted(entry.first) << ' ' << std::quoted(entry.second) << '\n';
 }
 
 void M4Board::setEnabled(bool on) {
@@ -67,7 +119,7 @@ void M4Board::powerOn() {
     romOff = false; resetLine = false; ctrBoot = false;
     for (Fd& f : fds) f = Fd{};
     dirRows.clear(); dirShort.clear(); dirIndex = 0;
-    if (storage) storage->cwd = "/";
+    restoreDirectory();
     flushDsk();
     dsk.reset();
     extractKey.clear(); extractQueue.clear(); extractIndex = 0;
@@ -99,7 +151,7 @@ void M4Board::netTick() {
 void M4Board::completeDownload(M4Network::HttpResult& r) {
     const int command = heldFor;
     heldFor = 0;
-    std::fill(rom.begin() + (RESP_BASE - 0xc000), rom.begin() + (RESP_BASE - 0xc000) + RESP_SIZE, 0);
+    std::fill(rom.begin() + (RESP_BASE - 0xc000), rom.begin() + (RESP_CLEAR_END - 0xc000), 0);
     respOff = 3;
     if (command == C_HTTPGETMEM) {
         // m4info: data[0..1] = downloaded size, into the internal buffer.
@@ -251,7 +303,7 @@ int M4Board::openFile(int mode, const std::string& name, int& fdOut) {
         int fd = 1;
         if (mode & FA_REALMODE) {
             fd = -1;
-            for (int i = 3; i < (int)fds.size(); i++) if (!fds[i].used) { fd = i; break; }
+            for (int i = FIRST_REAL_FD; i < (int)fds.size(); i++) if (!fds[i].used) { fd = i; break; }
             if (fd < 0) return M4_FR_TOO_MANY_OPEN_FILES;
         } else closeFd(1);
         Fd o;
@@ -270,7 +322,7 @@ int M4Board::openFile(int mode, const std::string& name, int& fdOut) {
     }
     int fd = -1;
     if (mode & FA_REALMODE) {
-        for (int i = 3; i < (int)fds.size(); i++) if (!fds[i].used) { fd = i; break; }
+        for (int i = FIRST_REAL_FD; i < (int)fds.size(); i++) if (!fds[i].used) { fd = i; break; }
         if (fd < 0) return M4_FR_TOO_MANY_OPEN_FILES;
     } else {
         fd = (mode & FA_WRITE) ? 2 : 1;          // the AMSDOS input and output files
@@ -403,7 +455,9 @@ bool M4Board::ack(Z80* cpu) {
     auto fdArg = [&]() -> int { return p.empty() ? 0 : p[0]; };
     auto validFd = [&](int fd) { return fd >= 1 && fd < (int)fds.size() && fds[fd].used; };
 
-    std::fill(rom.begin() + (RESP_BASE - 0xc000), rom.begin() + (RESP_BASE - 0xc000) + RESP_SIZE, 0);
+    // ROMCP can take its source from the preceding command's response.
+    if (command != C_ROMCP)
+        std::fill(rom.begin() + (RESP_BASE - 0xc000), rom.begin() + (RESP_CLEAR_END - 0xc000), 0);
     respOff = 3;
     int err = 0;
     const bool networkCommand = (command >= C_NETSOCKET && command <= C_WIFIPOW) || command == C_NETSTAT ||
@@ -418,6 +472,17 @@ bool M4Board::ack(Z80* cpu) {
         case C_CONFIG:                               // data[0] = offset in the config area
             if (!p.empty()) for (size_t i = 1; i < p.size(); i++) at(0xf400 + ((p[0] + (int)i - 1) & 0xff)) = (uint8_t)p[i];
             break;
+        case C_ROMCP: {
+            // Firmware 2.0.8 copies within the M4 bank. Both bank bytes are
+            // reserved, and addresses can be CPC addresses or bank offsets.
+            if (p.size() < 8) break;
+            const size_t dest = (p[0] | p[1] << 8) & 0x3fff;
+            const size_t src  = (p[3] | p[4] << 8) & 0x3fff;
+            const size_t n    = (p[6] | p[7] << 8) & 0x3fff;
+            if (src + n <= rom.size() && dest + n <= rom.size())
+                std::memmove(rom.data() + dest, rom.data() + src, n);
+            break;
+        }
         case C_ROMWRITE: {                           // dest offset, size, rom (255 = hack menu, 0 = M4), data
             if (p.size() < 5) break;
             const int dest = p[0] | p[1] << 8, n = p[2] | p[3] << 8;
@@ -434,13 +499,16 @@ bool M4Board::ack(Z80* cpu) {
                     respStr("Not a CRO file.\r\n");
                     break;
                 }
-                // The M4 exposes one 512 KiB flash image. The flat cartridge reader
+                // The M4 exposes one flash image. The flat cartridge reader
                 // rejects CROs requiring additional ROM slots or selectable groups.
                 Cartridge cart = parseCartridge(data);
                 if (cart.banks.empty() || cart.bankCount <= 0 || cart.banks.size() > BANK_COUNT) {
                     respStr("Not a cartridge image for the 512 KiB M4 flash.\r\n");
                     break;
                 }
+                // CTRUP stops at the configured sector boundary. Limit only the
+                // uploaded banks, never the source file, CPR headers or other loaders.
+                if (limitFlash256 && cart.banks.size() > 16) cart.banks.resize(16);
                 cartFlash = std::move(cart.banks);
             } catch (const std::exception& ex) {
                 respStr(std::string("Cannot upload cartridge: ") + ex.what() + "\r\n");
@@ -458,7 +526,7 @@ bool M4Board::ack(Z80* cpu) {
             break;
         // The board's ROM slots are not emulated (ROMs go in the machine's own slots), so
         // the commands that manage them have nothing to act on.
-        case C_ROMCP: case C_ROMSUPDATE: case C_ROMLOW: case C_ROMSOFF: case C_RAMDISOFF: case C_NMIOFF:
+        case C_ROMSUPDATE: case C_ROMLOW: case C_ROMSOFF: case C_RAMDISOFF: case C_NMIOFF:
             break;
         case C_VERSION: respStr("M4 board v2.0.8 (CPCSyntaxError)"); break;
         case C_TIME: {
@@ -478,8 +546,28 @@ bool M4Board::ack(Z80* cpu) {
         case C_OPEN: {
             int fd = 0xff;
             err = p.size() >= 2 ? openFile(p[0], str(1), fd) : M4_FR_INVALID_NAME;
-            resp8(err ? 0xff : fd);
-            resp8(err);
+            // Real-mode OPEN reports a null handle and FF on failure.
+            // AMSDOS callers still need their specific error code.
+            if (err && !p.empty() && (p[0] & FA_REALMODE)) {
+                resp8(0); resp8(0xff);
+            } else {
+                resp8(err ? 0xff : fd);
+                resp8(err);
+            }
+            break;
+        }
+        case C_SNAFLAT: {
+            // The ROM already read the header. Serve the equivalent of the
+            // board's /m4/tmp.bin on the same handle without touching the card.
+            const int fd = fdArg();
+            if (!validFd(fd) || !fds[fd].canRead || fds[fd].canWrite) { resp8(0); break; }
+            Fd& f = fds[fd];
+            Bytes ram = m4SnapshotRam(f.data);
+            resp8(int(ram.size() / 1024));
+            if (!ram.empty()) {
+                f.data = std::move(ram);
+                f.pos = 0;
+            }
             break;
         }
         case C_READ: case C_READ2: {
@@ -507,11 +595,17 @@ bool M4Board::ack(Z80* cpu) {
             if (!validFd(fd)) { resp8(M4_FR_INVALID_OBJECT); break; }
             Fd& f = fds[fd];
             if (!f.canWrite) { resp8(M4_FR_DENIED); break; }
-            for (size_t i = 1; i < p.size(); i++) {
+            // M4ROM.s memwrite sends fd, little-endian count, then the block.
+            // Only ordinary WRITE starts its data immediately after the fd.
+            const size_t start = command == C_WRITE2 ? 3 : 1;
+            if (p.size() < start) { resp8(M4_FR_INVALID_PARAMETER); break; }
+            const size_t n = command == C_WRITE2 ? size_t(p[1] | p[2] << 8) : p.size() - start;
+            if (n > p.size() - start) { resp8(M4_FR_INVALID_PARAMETER); break; }
+            for (size_t i = start; i < start + n; i++) {
                 if (f.pos >= f.data.size()) f.data.resize(f.pos + 1);
                 f.data[f.pos++] = (uint8_t)p[i];
             }
-            f.dirty = true;
+            if (n) f.dirty = true;
             resp8(M4_FR_OK);
             break;
         }
@@ -533,6 +627,11 @@ bool M4Board::ack(Z80* cpu) {
             // what a CPC can fill.
             static const size_t MAX_GROW = 256u << 20;
             if (to > f.data.size() && f.canWrite && to > MAX_GROW) { resp8(M4_FR_DENIED); break; }
+            // Test model for FatFs writeback on leaving a dirty sector.
+            if (f.dirty && f.pos / 512 != to / 512) {
+                const int rc = commitFd(fd);
+                if (rc != M4_FR_OK) { f.dirty = true; resp8(rc); break; }
+            }
             if (to > f.data.size()) {
                 if (f.canWrite) { f.data.resize(to); f.dirty = true; }   // FatFs expands a file open for writing
                 else to = f.data.size();
@@ -551,6 +650,7 @@ bool M4Board::ack(Z80* cpu) {
         case C_FSIZE: { const int fd = fdArg(); resp32(validFd(fd) ? (uint32_t)fds[fd].data.size() : 0); break; }
         // ---------------------------------------------------------- directories
         case C_CD: {
+            const std::string previous = storage ? storage->cwd : "";
             const std::string target = storage ? storage->find(str(0).empty() ? "/" : str(0)) : "";
             if (!target.empty() && storage->isDir(target)) { storage->cwd = target; resp8(0); }
             else if (!target.empty() && storage->isFile(target) && M4Storage::lower(target.substr(target.size() >= 4 ? target.size() - 4 : 0)) == ".dsk" &&
@@ -558,6 +658,8 @@ bool M4Board::ack(Z80* cpu) {
                 storage->cwd = M4Storage::parentOf(target);   // the image is a folder inside its own
                 resp8(0);
             } else resp8(0xff);                      // M4ROM.s: 0xFF prints "unknown dir"
+            // A mounted DSK restarts in its containing folder.
+            if (storage && storage->cwd != previous) rememberDirectory();
             break;
         }
         case C_GETPATH: respStr(storage ? storage->cwd : "/"); break;

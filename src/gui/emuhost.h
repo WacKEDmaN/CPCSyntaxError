@@ -269,6 +269,8 @@ public:
 
     // M4 board (SD storage backed by a host folder) — classic CPC only.
     bool m4Enabled = false;
+    bool m4LimitFlash256 = false;
+    void applyM4FlashLimit();
     std::string m4Folder;
     bool m4Network = true;       // its WiFi is the host's network (off: no network at all)
     bool m4NetworkLan = false;   // programs that listen take connections from other computers

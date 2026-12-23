@@ -1642,7 +1642,10 @@ int GX4000::stepInstruction() {
                 memory->cartridgeOnClassic = false;
                 memory->loadCartridge(flashed.banks);
                 cartridge = std::make_shared<Cartridge>(flashed);
+                // M4 CTR resets the Plus without losing the launcher's RAM.
+                const auto saved = memory->ram;
                 reset();
+                std::copy(saved.begin(), saved.end(), memory->ram.begin());
             }
         }
     }
