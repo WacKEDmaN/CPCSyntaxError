@@ -303,7 +303,7 @@ int M4Board::openFile(int mode, const std::string& name, int& fdOut) {
         int fd = 1;
         if (mode & FA_REALMODE) {
             fd = -1;
-            for (int i = 3; i < (int)fds.size(); i++) if (!fds[i].used) { fd = i; break; }
+            for (int i = FIRST_REAL_FD; i < (int)fds.size(); i++) if (!fds[i].used) { fd = i; break; }
             if (fd < 0) return M4_FR_TOO_MANY_OPEN_FILES;
         } else closeFd(1);
         Fd o;
@@ -322,7 +322,7 @@ int M4Board::openFile(int mode, const std::string& name, int& fdOut) {
     }
     int fd = -1;
     if (mode & FA_REALMODE) {
-        for (int i = 3; i < (int)fds.size(); i++) if (!fds[i].used) { fd = i; break; }
+        for (int i = FIRST_REAL_FD; i < (int)fds.size(); i++) if (!fds[i].used) { fd = i; break; }
         if (fd < 0) return M4_FR_TOO_MANY_OPEN_FILES;
     } else {
         fd = (mode & FA_WRITE) ? 2 : 1;          // the AMSDOS input and output files
@@ -543,8 +543,14 @@ bool M4Board::ack(Z80* cpu) {
         case C_OPEN: {
             int fd = 0xff;
             err = p.size() >= 2 ? openFile(p[0], str(1), fd) : M4_FR_INVALID_NAME;
-            resp8(err ? 0xff : fd);
-            resp8(err);
+            // Real-mode OPEN reports a null handle and FF on failure.
+            // AMSDOS callers still need their specific error code.
+            if (err && !p.empty() && (p[0] & FA_REALMODE)) {
+                resp8(0); resp8(0xff);
+            } else {
+                resp8(err ? 0xff : fd);
+                resp8(err);
+            }
             break;
         }
         case C_SNAFLAT: {

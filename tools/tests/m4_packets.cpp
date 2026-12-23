@@ -62,6 +62,19 @@ static void copies(cpcse::M4Board& m) {
     check(*at(0xffff) == last, "copy crosses bank boundary");
 }
 
+static void handles(cpcse::M4Board& m) {
+    auto open = [&](int mode) { return send(m, 0x4301, {mode,'T','.','B','I','N',0}); };
+    check(open(1) == 1 && open(2) == 2, "AMSDOS handles");
+    for (int i = 0x10; i <= 0x19; ++i)
+        check(open(0x81) == i && m.rom.at(0x2804) == 0, "real-mode allocation");
+    check(open(0x81) == 0 && m.rom.at(0x2804) == 0xff, "handle exhaustion");
+    check(send(m, 0x4304, {0x14}) == 0 && open(0x81) == 0x14, "reuse released handle");
+    for (int i = 0x10; i <= 0x19; ++i) check(send(m, 0x4304, {i}) == 0, "close real handle");
+    check(send(m, 0x4304, {1}) == 0 && send(m, 0x4304, {2}) == 0, "close AMSDOS");
+    check(send(m, 0x4301, {0x81,'Z',0}) == 0 && m.rom.at(0x2804) == 255, "real missing");
+    check(send(m, 0x4301, {1,'Z',0}) == 255 && m.rom.at(0x2804) == 4, "AMSDOS missing");
+}
+
 static void directories(const std::filesystem::path& root) {
     namespace fs = std::filesystem;
     const std::string history = (root / "history.txt").string();
@@ -96,6 +109,7 @@ int main(int argc, char** argv) try {
     m.setEnabled(true);
     writes(m, argv[1]);
     copies(m);
+    handles(m);
     directories(argv[1]);
     std::cout << "M4 packet tests passed\n";
     return 0;

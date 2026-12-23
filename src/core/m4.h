@@ -88,7 +88,9 @@ public:
         Bytes data;
         size_t pos = 0;
     };
-    std::array<Fd, 13> fds;          // 1-2 AMSDOS in/out, 3-12 FA_REALMODE
+    // Firmware 2.0.8 uses handles 1/2 for AMSDOS, 0x10..0x19 for FatFs.
+    static constexpr int FIRST_REAL_FD = 0x10;
+    std::array<Fd, FIRST_REAL_FD + 10> fds;
 
     // The .dsk the current directory is inside, if any.
     struct MountedDsk {
