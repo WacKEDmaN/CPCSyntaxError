@@ -507,11 +507,17 @@ bool M4Board::ack(Z80* cpu) {
             if (!validFd(fd)) { resp8(M4_FR_INVALID_OBJECT); break; }
             Fd& f = fds[fd];
             if (!f.canWrite) { resp8(M4_FR_DENIED); break; }
-            for (size_t i = 1; i < p.size(); i++) {
+            // M4ROM.s memwrite sends fd, little-endian count, then the block.
+            // Only ordinary WRITE starts its data immediately after the fd.
+            const size_t start = command == C_WRITE2 ? 3 : 1;
+            if (p.size() < start) { resp8(M4_FR_INVALID_PARAMETER); break; }
+            const size_t n = command == C_WRITE2 ? size_t(p[1] | p[2] << 8) : p.size() - start;
+            if (n > p.size() - start) { resp8(M4_FR_INVALID_PARAMETER); break; }
+            for (size_t i = start; i < start + n; i++) {
                 if (f.pos >= f.data.size()) f.data.resize(f.pos + 1);
                 f.data[f.pos++] = (uint8_t)p[i];
             }
-            f.dirty = true;
+            if (n) f.dirty = true;
             resp8(M4_FR_OK);
             break;
         }
