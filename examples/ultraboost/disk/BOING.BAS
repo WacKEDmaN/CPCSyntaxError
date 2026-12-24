@@ -1,4 +1,4 @@
-10 ' Demo: a red and white ball bouncing in a room. The ball is a solid 3D model: the card draws it each frame out of sight below the picture (|GVIEW), takes it as a shape (|SGRAB), and a moving object bounces it over the grid
+10 ' Demo: a red and white ball bouncing in a room. The ball is a solid 3D model: the card draws it each frame out of sight below the picture (GVIEW), takes it as a shape (SGRAB), and a moving object bounces it over the grid
 20 MODE 1:INK 0,1:INK 1,24:PRINT "BOING (BASIC)":PRINT:PRINT "A spinning ball bouncing in a room,":PRINT "with its bounce on the AY.":PRINT:PRINT "1  on the V9990":PRINT "2  on the CPC screen (mode 1)":PRINT:PRINT "Any key stops it."
 30 MEMORY &3FFF:DEFINT A-Z:DIM V(149),E(1),F(359):RESTORE 5010:FOR I=0 TO 149:READ V(I):NEXT:FOR I=0 TO 59:FOR J=0 TO 3:READ F(I*6+J):NEXT:NEXT:|MDEF,0,50,0,@V(0),@E(0)
 35 ' the bounce on the AY: a thump falling in pitch (ENT 1) and dying away (ENV 1); a wall, higher and shorter
@@ -27,7 +27,7 @@
 370 |GMODEL,0,0,S,24,32,632,38,0:|SGRAB,1,0,600,64,64:|OBJ,0,2,X+18,Y+4:|OBJ,1,1,X,Y:|COBJS:|CSHOW,1
 380 X=X+DX:IF X<0 OR X>250 THEN DX=-DX:DS=-DS:X=X+DX:SOUND 130,180,12,12,2
 390 Y=Y+VY:VY=VY+2:IF Y>130 THEN Y=130:VY=-20:SOUND 129,500,30,15,1,1,2
-400 S=(S+DS) AND 255:N=N+1:IF N=25 THEN |CTEXT,0,0,3,"FPS"+STR$(INT(7500/(TIME-T!)))+" ":N=0:T!=TIME
+400 S=(S+DS) AND 255:N=N+1:IF N=25 THEN Z$="FPS"+STR$(INT(7500/(TIME-T!)))+" ":|CTEXT,0,0,3,@Z$:N=0:T!=TIME
 410 IF INKEY$="" THEN 370
 900 |MFACES,0,0,@F(0):MODE 1:INK 0,1:INK 1,24:INK 2,20:INK 3,6:BORDER 1:CLEAR:RUN"DISC"
 5000 ' the ball: 50 vertices (12 round, 4 rings, 2 poles; radius 100), then 60 faces a b c d (-1: a triangle), clockwise seen from outside

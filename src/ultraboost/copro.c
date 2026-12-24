@@ -4,6 +4,7 @@
 // core 0 runs it (copro_task) and queues the result bytes; core 1 puts them on the bus
 // (copro_poll). Both queues have one writer and one reader.
 #include "copro.h"
+#include "cpcbus.h"
 #include "cpcvid.h"
 #include "dvi.h"                         // (DVI_OUTPUTS)
 
@@ -18,7 +19,7 @@
 #include "v9990_port.h"
 #include "help_text.h"
 #include "splash.h"
-#include "sidtune.h"
+#include "song.h"
 
 // UB_HOT: the innermost drawing loops run from SRAM. The XIP cache is shared by the flash (the
 // code) and the PSRAM (VRAM, the Z-buffer, textures): streaming those pushed the code out of the
@@ -58,7 +59,6 @@ static int      staged_status = -1;
 
 // state (core 0, except the canvas, which core 1 sets)
 static uint32_t zbuf_addr = 0x280000, tex_addr = 0x300000;
-static unsigned i2c_khz = 100, spi_khz = 1000;  // the I2C and SPI clocks set (the timing model)
 // The drawing state every dot reads, as one struct: each global on its own is an address loaded
 // from a literal and then the value (the build puts each in a section of its own); members of one
 // struct share the one address. The names are kept (below).
@@ -109,6 +109,7 @@ static uint8_t  canvas_r1 = 40;                 // characters a line
 static uint8_t  out_format;                     // CMD_SET_FORMAT (core 0)
 static volatile bool canvas_new;               // core 1 changed the canvas: all of it is new
 
+static bool bus_job, bus_look, bus_show;                  // the CPC's bus being used (cpcbus.c); its result has the banking too
 static void ext_reset(void);                    // sprites, objects, the Mandelbrot job
 copro_work_t copro_work;                        // the timing model's counts (copro.h)
 static uint32_t w_tm_tris, w_tm_faces, w_tm_evals, w_tm_verts;   // the same for the 3D world (W_*)
@@ -164,8 +165,15 @@ static int fixed_len(uint8_t op) {
     case CMD_FP_FROM_INT: return 2;
     case CMD_FP_MIN: case CMD_FP_MAX: return 8;
     case CMD_MEM_WRITE: case CMD_MEM_READ: return 5;    // the header; MEM_WRITE adds its data
-    case CMD_SID_PLAY: return 7;
-    case CMD_SID_STOP: case CMD_SID_STATUS: return 0;
+    case CMD_SONG_PLAY: return 6;
+    case CMD_INFLATE: return 9;
+    case CMD_BUS_PUT: case CMD_BUS_GET: return 8;
+    case CMD_BUS_FILL: return 6;
+    case CMD_BUS_LOOK: return 0;
+    case CMD_BUS_SHOW: return 2;
+    case CMD_SONG_SPACE: return 3;
+    case CMD_SCOPE: return 10;
+    case CMD_SONG_STOP: case CMD_SONG_STATUS: return 0;
     case CMD_FONT_WRITE: return 3;                      // header (variable)
     case CMD_FONT_SAVE: return 1;
     case CMD_GTEXT: return 11;                          // header (variable): x y fg bg font size len
@@ -199,10 +207,6 @@ static int fixed_len(uint8_t op) {
     case CMD_H_VEL: return 13;
     case CMD_SPR_GRAB: return 8;
     case CMD_H_MOVE: return 0;
-    case CMD_I2C_SETUP: case CMD_SPI_CS: return 2;
-    case CMD_I2C_XFER: return 5;                        // header (variable)
-    case CMD_SPI_SETUP: case CMD_SPI_READ: return 3;
-    case CMD_SPI_WRITE: case CMD_SPI_XFER: return 2;    // header (variable)
     case CMD_VMATH: return 4;                           // header (variable)
     case CMD_MODEL_UV: return 3;                        // header (variable)
     case CMD_TEX_DEF: return 3;
@@ -272,8 +276,6 @@ static int var_header(int op) {
     case CMD_CTEXT: return 10;
     case CMD_MODEL_DEF: case CMD_MODEL_FACES: return 3;
     case CMD_P_NAMES: case CMD_P_TEXT: return 4;
-    case CMD_I2C_XFER: return 5;
-    case CMD_SPI_WRITE: case CMD_SPI_XFER: return 2;
     case CMD_VMATH: return 4;
     case CMD_MODEL_UV: return 3;
     case CMD_W_VERTS: case CMD_W_FACES: return 3;
@@ -302,8 +304,6 @@ static uint32_t var_total(int op, const uint8_t *h) {
     case CMD_MODEL_FACES: return 3u + h[1] * 6u;
     case CMD_P_NAMES: return 4u + h[3] * 2u;
     case CMD_P_TEXT: return 4u + h[3];
-    case CMD_I2C_XFER: return 5u + (uint32_t)(h[1] | h[2] << 8);
-    case CMD_SPI_WRITE: case CMD_SPI_XFER: return 2u + (uint32_t)(h[0] | h[1] << 8);
     case CMD_VMATH: return 4u + 5u * vmath_inputs(h[0] & 0x7F, h[1], (uint32_t)(h[2] | h[3] << 8));
     case CMD_MODEL_UV: return 3u + h[2] * 8u;
     case CMD_W_VERTS: return 3u + h[2] * 6u;
@@ -415,17 +415,6 @@ static double tm_cost(uint8_t op, const uint8_t *a, const copro_work_t *w) {
         return copro_vm_us[fn] > 0 ? copro_vm_us[fn] : COPRO_VM_US;
     }
     const double sdots = (double)w->dots + w->reads - w->pdots;
-    // the I2C and SPI transfers: their bits at the clock set (the card's bench, 2026-12-07: I2C an
-    // address and no answer 35.6 us at 400 kHz, 121.8 at 100; SPI 64 bytes 224.6 us at 1 MHz, 35.6 at
-    // 8 MHz, 4 bytes 4.4 us at 8 MHz: the SPI's real clock is not quite the one asked for)
-    if (op == CMD_I2C_XFER) {
-        const unsigned nw = (unsigned)(a[1] | a[2] << 8), nr = (unsigned)(a[3] | a[4] << 8);
-        return 3.0 + (12.3 + 9.0 * (nw + nr)) * 1000.0 / i2c_khz;
-    }
-    if (op == CMD_SPI_WRITE || op == CMD_SPI_READ || op == CMD_SPI_XFER) {
-        const unsigned n = (unsigned)(a[0] | a[1] << 8);
-        return 2.2 + n * (0.099 + 3381.0 / spi_khz);
-    }
     if (op == CMD_W_DRAW || op == CMD_W_MODEL || op == CMD_W_SKY || op == CMD_W_PMODEL || op == CMD_W_SPRITE || op == CMD_W_PSPRITE
         || op == CMD_W_RAY || op == CMD_W_MODELS || op == CMD_W_PARTS || op == CMD_W_LINES) {
         // fitted to the card's "wbench" (2026-12-06, 384 MHz, after the speed-ups: the lazy Z clear,
@@ -530,16 +519,25 @@ static void tm_arrived(uint32_t at, bool queue_empty) {
     tm_arr_start[tm_arr_w % TM_ARRIVALS] = start;
     tm_arr_w++;
 }
+static long long tm_scope;                      // the scope's lines take core 0 until then
 // Core 0 may start the command at `at` now: its start time is due. Sets tm_start_at.
 static bool tm_due(uint32_t at) {
     if (!tm_enabled()) return true;
-    long long start = tm_until;
+    long long start = tm_until > tm_scope ? tm_until : tm_scope;
     while (tm_arr_r != tm_arr_w && tm_arr_pos[tm_arr_r % TM_ARRIVALS] != at) tm_arr_r++;   // (dropped ones)
     if (tm_arr_r != tm_arr_w && tm_arr_start[tm_arr_r % TM_ARRIVALS] > start) start = tm_arr_start[tm_arr_r % TM_ARRIVALS];
     if (hal_now_cycles() < start) return false;
     if (tm_arr_r != tm_arr_w) tm_arr_r++;
     tm_start_at = start;
     return true;
+}
+// The scope drew a few lines: the next command waits for it, results and STATUS don't (core 1 serves them)
+static bool tm_scope_busy(void) { return tm_enabled() && hal_now_cycles() < tm_scope; }
+static void tm_scope_us(double us) {
+    if (!tm_enabled()) return;
+    us *= 1.0 / (1.0 - tm_dvi_share());
+    tm_scope = hal_now_cycles() + (long long)(us * 4.0);
+    tm_owed_us += us;
 }
 // A Mandelbrot row just drawn: the card's time for it, from when the last work ended.
 static void tm_charge_us(double us) {
@@ -556,6 +554,8 @@ static bool tm_busy(void) { return false; }
 static inline void tm_arrived(uint32_t at, bool queue_empty) { (void)at; (void)queue_empty; }
 static inline bool tm_due(uint32_t at) { (void)at; return true; }
 static inline void tm_charge_us(double us) { (void)us; }
+static inline bool tm_scope_busy(void) { return false; }
+static inline void tm_scope_us(double us) { (void)us; }
 #define TM_FRACTAL_ROW_US(cols, iters, type) 0.0
 #endif
 
@@ -723,7 +723,7 @@ static void UB_HOT(res_real)(bool neg, uint64_t mag, int frac_bits) {      // va
 }
 
 // a double as a 5-byte CPC real (any format but RAW: RAW gives it as 16.16)
-static void res_real_d(double v) {     // (flash: once a result, at the CPC's pace; 1.2K of SRAM for the SID)
+static void res_real_d(double v) {     // (flash: once a result, at the CPC's pace; 1.2K of SRAM saved)
     if (out_format != COPRO_FMT_REAL) {
         const double f = v * 65536.0;
         const int64_t i = f > 9.2e18 ? INT64_MAX : f < -9.2e18 ? INT64_MIN : (int64_t)(f + (f >= 0 ? 0.5 : -0.5));
@@ -879,6 +879,7 @@ static inline __attribute__((always_inline)) uint8_t *mem_ptr(uint32_t addr) {
     if (zv_hi_a && a >= zv_lo_a && a < zv_hi_a) zv_flush();
     return mem_ptr_nz(addr);
 }
+static uint32_t song_put;                       // bytes of a song put in (SONG_SPACE), from card memory &100000
 static uint8_t mem_rd8(uint32_t a) { copro_work.mem++; uint8_t *p = mem_ptr(a); return p ? *p : 0xFF; }
 static void texv_wrote(uint32_t a, uint32_t n);
 static void mem_wr8(uint32_t a, uint8_t v) { copro_work.mem++; texv_wrote(a, 1); uint8_t *p = mem_ptr(a); if (p) *p = v; }
@@ -1027,6 +1028,7 @@ static uint8_t *zb_base, *tx_base;               // the Z-buffer, the v7 texture
 #define TEXV_MAX 16384u
 static uint8_t texv[TEXV_MAX] __attribute__((aligned(4)));   // (shared with texs_fast's copy: texc)
 static void texc_forget(void);
+static void scope_off(void);                    // (copro_scope.inc: the scope has this memory while it is on)
 static uint32_t texv_lo, texv_hi;               // the card memory copied, [lo, hi); hi 0: none
 static bool tx_pending;                         // this command: copy it at the first span
 // The part of the Z-buffer written since its last clear, in Z-buffer dots (from the viewport's
@@ -1079,6 +1081,7 @@ static void texv_wrote(uint32_t a, uint32_t n) {
 }
 static void texv_fill(void) {                   // tx_base (PSRAM) -> texv
     tx_pending = false;
+    scope_off();
     texc_forget();                              // (the slot texture's copy shared this buffer)
     const uint32_t n = 2u << tex_w_log2 << tex_h_log2;
     if (((uintptr_t)tx_base & 3) == 0) { hal_dma_copy32(texv, tx_base, n / 4); hal_dma_wait(); }
@@ -1665,6 +1668,27 @@ static void canvas_dirty_compact(int b) {
     res8(0x81);
 }
 
+// BUS_SHOW: the changed bytes for the card to write itself (cpcbus.c, CPCBUS_LIST)
+static uint8_t show_b, show_page;
+static unsigned show_at;                        // the next word of dirty[] to look at, and 1 (0: none looked at)
+static uint32_t UB_FAST(show_list)(uint32_t *out, uint32_t max) {
+    const uint8_t *c = canvas;
+    uint32_t n = 0;
+    if (!show_at) show_at = 1;
+    while (c && show_at <= 16384 / 32) {
+        uint32_t w = dirty[show_b][show_at - 1];
+        while (w && n < max) {
+            const unsigned i = (show_at - 1) << 5 | (unsigned)__builtin_ctz(w);
+            w &= w - 1;
+            out[n++] = (uint32_t)show_page << 16 | i << 8 | c[i];
+        }
+        dirty[show_b][show_at - 1] = w;
+        if (w) return n;
+        show_at++;
+    }
+    return n;
+}
+
 static void canvas_put(uint16_t off, uint8_t v) {
     copro_work.canvas++;
     uint8_t *c = canvas;
@@ -2018,13 +2042,14 @@ static void texc_forget(void) { texc_slot = -1; }
 bool copro_idle(void) { return cmdq_r == cmdq_w && !executing; }
 void copro_mem_changed(void) { texv_hi = 0; texc_slot = -1; if (tx_base == texv) tx_base = 0; }
 // the texture copy's 16K, lent out (between commands: the next command copies again if it needs it)
-uint8_t *copro_scratch(void) { copro_mem_changed(); return texv; }
+uint8_t *copro_scratch(void) { scope_off(); copro_mem_changed(); return texv; }
 static const uint8_t *texs_fast(int slot) {
     const uint8_t *t = texs_data(slot);
     if (!t || texs_wl[slot] == 255) return t;
     const uint32_t n = 1u << texs_wl[slot] << texs_hl[slot];
     if (n > TEXC_MAX) return t;                 // too big for the copy: straight from PSRAM
     if (texc_slot != slot) {
+        scope_off();
         if (((uintptr_t)t & 3) == 0) { hal_dma_copy32(texc, t, n / 4); hal_dma_wait(); }   // (DMA: a little quicker than the CPU)
         else memcpy(texc, t, n);
         for (uint32_t i = n & ~3u; i < n; i++) texc[i] = t[i];
@@ -2662,6 +2687,7 @@ static void w_face(const float (*wp)[3], const wv_t *cv, int n, unsigned colour,
 }
 static int w_page(void) { return pg_double ? pg_draw : 0; }
 static int wvw_lo = -1;                         // the window's first vertex (-1: none)
+void *copro_small_scratch(void) { wvw_lo = -1; return &w_work; }
 static void wvw_load(int lo) {                  // the window from vertex lo
     if (lo + WVW_N > (int)WV_MAX) lo = (int)WV_MAX - WVW_N;
     if (lo < 0) lo = 0;
@@ -3030,6 +3056,7 @@ static void w_sky(int ns, int ng, int sstep, int gstep, const uint8_t *cols) {
 
 #include "copro_world2.inc"
 #include "copro_rt.inc"
+#include "copro_scope.inc"
 
 // ---------------------------------------------------------------- P1: tiles and hardware sprites
 // VRAM in P1 (V9990 manual 10.1): layer A's patterns from 0, B's from 0x40000, 32 to a 128-byte
@@ -3266,29 +3293,7 @@ static void mandel_row(void) {
 }
 #undef FRACTAL_LOOP
 
-static void ext_reset(void) { spr_reset(); model_reset(); texs_reset(); m_row = -1; w2_reset(); rt_reset(); }
-
-// ---------------------------------------------------------------- the I2C and SPI ports
-#define IO_WRITE_MAX 2048u
-static bool i2c_on, spi_on;                     // set up (core 0)
-// the bytes for and from the port, in card memory (SRAM is short; the CPU feeds the ports)
-#define IO_BUF_MEM 0x5FA000u                    // card memory: IO_WRITE_MAX out, then COPRO_IO_READ_MAX in
-#define io_wbuf (hal_card_memory() + IO_BUF_MEM)
-#define io_rbuf (hal_card_memory() + IO_BUF_MEM + IO_WRITE_MAX)
-
-static void i2c_auto(void) { if (!i2c_on) { hal_i2c_setup(100000); i2c_on = true; } }
-static void spi_auto(void) { if (!spi_on) { hal_spi_setup(1000000, 0); spi_on = true; } }
-
-// n operand bytes into io_wbuf (any past its end are read and dropped: OVF)
-static uint32_t io_take(uint32_t n) {
-    for (uint32_t i = 0; i < n; i++) { const uint8_t v = a8(); if (i < IO_WRITE_MAX) io_wbuf[i] = v; }
-    if (n > IO_WRITE_MAX) { flags |= COPRO_ST_OVF; n = IO_WRITE_MAX; }
-    return n;
-}
-static uint32_t io_read_n(uint32_t n) {
-    if (n > COPRO_IO_READ_MAX) { flags |= COPRO_ST_OVF; n = COPRO_IO_READ_MAX; }
-    return n;
-}
+static void ext_reset(void) { spr_reset(); model_reset(); texs_reset(); m_row = -1; w2_reset(); rt_reset(); cpcbus_cancel(); }
 
 // ---------------------------------------------------------------- the USB console (core 0)
 void copro_debug(copro_debug_t *d) {
@@ -3297,16 +3302,6 @@ void copro_debug(copro_debug_t *d) {
     d->status = (uint8_t)(staged_status < 0 ? 0 : staged_status);
     d->format = out_format;
     d->executing = executing != 0;
-    d->i2c_on = i2c_on;
-    d->spi_on = spi_on;
-}
-
-int copro_i2c_scan(uint8_t *found, int max) {
-    int n = 0;
-    i2c_auto();
-    for (uint8_t a = 8; a < 120; a++)
-        if (hal_i2c_xfer(a, 0, 0, 0, 0) == 0 && n < max) found[n++] = a;
-    return n;
 }
 
 // ---------------------------------------------------------------- core 0: run one command
@@ -3851,7 +3846,8 @@ static const uint8_t is_quick[256] UB_HOTDATA = {   // exec_quick's commands
     [CMD_VEC_SCALE] = 1,
     [CMD_VERSION] = 1,
 };
-static bool UB_NOLIB UB_HOT(exec_quick)(uint8_t op) {
+// (-O2, not the file's -O3: 7K of SRAM, not 15K, and as quick on average; the most a command lost is 1.5 us)
+static bool __attribute__((optimize("O2","no-tree-loop-distribute-patterns"))) UB_HOT(exec_quick)(uint8_t op) {
     switch (op) {
     case CMD_NOP: break;
     case CMD_VERSION: out_int(COPRO_VERSION_MAJOR, 1, false); out_int(COPRO_VERSION_MINOR, 1, false); break;
@@ -3948,6 +3944,7 @@ static bool UB_NOLIB UB_HOT(exec_quick)(uint8_t op) {
         for (int i = 0; i < 4; i++) v[i] = s32();
         for (int r = 0; r < 4; r++) {
             int64_t acc = 0;
+#pragma GCC unroll 4
             for (int c = 0; c < 4; c++) acc += fmul(m[r][c], v[c]);
             out_fix(acc);
         }
@@ -3975,6 +3972,7 @@ static bool UB_NOLIB UB_HOT(exec_quick)(uint8_t op) {
         for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) b[r][c] = s32();
         for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) {
             int64_t acc = 0;
+#pragma GCC unroll 4
             for (int k = 0; k < 4; k++) acc += fmul(a[r][k], b[k][c]);
             m[r][c] = acc;
         }
@@ -4558,9 +4556,10 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
             scr_ax = scr_ay = scr_bx = scr_by = 0;
             v9990_lock(); apply_scroll(0); v9990_unlock();
         }
-        pg_double = false; pg_draw = 0; flip_wait = false;
+        pg_double = false; pg_draw = 0; flip_wait = false; d2_mode = 0;
         vp_x = vp_y = vp_w = vp_h = 0;
         m_row = -1;
+        scope_off();
         break;
 
     // ---- 3D models
@@ -5179,42 +5178,6 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         break;
     }
 
-    // ---- the I2C and SPI ports (raw bytes, whatever the format)
-    case CMD_I2C_SETUP: { const uint16_t k = a16(); hal_i2c_setup(k * 1000u); i2c_on = k != 0; if (k) i2c_khz = k; break; }
-    case CMD_I2C_XFER: {
-        const uint8_t addr = a8() & 0x7F;
-        const uint16_t nw = a16();
-        const uint32_t nr = io_read_n(a16());
-        const uint32_t w = io_take(nw);
-        i2c_auto();
-        const int st = hal_i2c_xfer(addr, io_wbuf, w, io_rbuf, nr);
-        res8((uint8_t)st);
-        for (uint32_t i = 0; i < nr; i++) res8(st ? 0xFF : io_rbuf[i]);
-        break;
-    }
-    case CMD_SPI_SETUP: {
-        const uint16_t k = a16(); const uint8_t mode = a8();
-        hal_spi_setup(k * 1000u, mode & 3); spi_on = k != 0; if (k) spi_khz = k;
-        break;
-    }
-    case CMD_SPI_CS: { const uint8_t cs = a8(); const uint8_t level = a8(); spi_auto(); hal_spi_cs(cs & 1, level != 0); break; }
-    case CMD_SPI_WRITE: { const uint32_t n = io_take(a16()); spi_auto(); hal_spi_xfer(io_wbuf, 0, 0, n); break; }
-    case CMD_SPI_READ: {
-        const uint32_t n = io_read_n(a16()); const uint8_t fill = a8();
-        spi_auto();
-        hal_spi_xfer(0, fill, io_rbuf, n);
-        for (uint32_t i = 0; i < n; i++) res8(io_rbuf[i]);
-        break;
-    }
-    case CMD_SPI_XFER: {
-        uint32_t n = io_take(a16());
-        if (n > COPRO_IO_READ_MAX) { flags |= COPRO_ST_OVF; n = COPRO_IO_READ_MAX; }
-        spi_auto();
-        hal_spi_xfer(io_wbuf, 0, io_rbuf, n);
-        for (uint32_t i = 0; i < n; i++) res8(io_rbuf[i]);
-        break;
-    }
-
     // ---- card memory
     case CMD_MEM_WRITE: {
         uint32_t a = a8(); a |= (uint32_t)a8() << 8; a |= (uint32_t)a8() << 16;
@@ -5233,18 +5196,79 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         } else for (uint32_t i = 0; i < m; i++) mem_wr8(a + i, a8());
         break;
     }
-    case CMD_SID_PLAY: {                        // a .sid file in card memory, played by the card (sidtune.c)
-        uint32_t a = a8(); a |= (uint32_t)a8() << 8; a |= (uint32_t)a8() << 16;
-        uint32_t n = a8(); n |= (uint32_t)a8() << 8; n |= (uint32_t)a8() << 16;
-        const int song = a8();
-        const uint8_t *p = n ? mem_ptr(a) : 0, *e = n ? mem_ptr(a + n - 1) : 0;
-        res8((uint8_t)(p && e == p + n - 1 && a >= 0x80000 ? sidtune_start(p, n, song) : SIDTUNE_NOT_SID));
+    case CMD_SONG_SPACE: {
+        const uint32_t n = a16();
+        if (!a8()) { song_stop(); song_put = 0; }
+        const uint32_t at = song_put + n <= 0x280000u ? 0x100000u + song_put : 0;   // (room left to unpack)
+        if (at) song_put += n;
+        res8((uint8_t)at); res8((uint8_t)(at >> 8)); res8((uint8_t)(at >> 16));
         break;
     }
-    case CMD_SID_STOP: sidtune_stop(); break;
-    case CMD_SID_STATUS: {
-        const uint16_t r = sidtune_rate(), sec = (uint16_t)(r ? sidtune_frames() / r : 0);
-        res8(sidtune_state()); res8(sidtune_error()); res8((uint8_t)sec); res8((uint8_t)(sec >> 8));
+    case CMD_SONG_PLAY: case CMD_INFLATE: {     // (programs' card memory: &080000-&37FFFF)
+        uint32_t v[3] = { 0, 0, 0 };
+        for (int i = 0; i < (op == CMD_INFLATE ? 3 : 2); i++) { v[i] = a8(); v[i] |= (uint32_t)a8() << 8; v[i] |= (uint32_t)a8() << 16; }
+        if (op == CMD_SONG_PLAY && !v[1]) { v[0] = 0x100000u; v[1] = song_put; }
+        const bool ok = v[0] >= 0x80000u && v[1] && v[1] < 0x300000u && v[0] + v[1] <= 0x380000u;
+        if (op == CMD_SONG_PLAY) {
+            res8((uint8_t)(ok ? song_start(mem_ptr(v[0]), v[1], mem_ptr(v[0]) + (0x380000u - v[0])) : SONG_BAD));
+        } else {
+            const uint32_t n = ok && v[2] >= 0x80000u && v[2] < 0x380000u ? inflate(mem_ptr(v[0]), v[1], mem_ptr(v[2]), 0x380000u - v[2]) : 0;
+            res8((uint8_t)n); res8((uint8_t)(n >> 8)); res8((uint8_t)(n >> 16));
+        }
+        break;
+    }
+    case CMD_BUS_PUT: case CMD_BUS_GET: {       // (a job: copro_task does its holds)
+        uint32_t a = a8(); a |= (uint32_t)a8() << 8; a |= (uint32_t)a8() << 16;
+        cpcbus_job_t j = { .kind = op == CMD_BUS_PUT ? CPCBUS_PUT : CPCBUS_GET };
+        j.cpc = a16(); j.n = a16(); j.bank = a8();
+        if (op == CMD_BUS_PUT && a >= 0xFF0000u) {      // the canvas
+            const uint32_t at = a & 0xFFFFu;
+            j.card = canvas && at + j.n <= 0x4000u ? canvas + at : 0;
+        } else if (op == CMD_BUS_PUT ? a + j.n <= hal_card_memory_size() : a >= 0x80000u && a + j.n <= 0x380000u) j.card = mem_ptr(a);
+        if (!j.card) { res8(CPCBUS_BAD); break; }
+        if (op == CMD_BUS_GET) texv_wrote(a, j.n);
+        if (!j.n) res8(CPCBUS_OK); else { cpcbus_start(&j); bus_job = true; }
+        break;
+    }
+    case CMD_BUS_FILL: {
+        cpcbus_job_t j = { .kind = CPCBUS_FILL };
+        j.cpc = a16(); j.n = a16(); j.value = a8(); j.bank = a8();
+        if (!j.n) res8(CPCBUS_OK); else { cpcbus_start(&j); bus_job = true; }
+        break;
+    }
+    case CMD_BUS_SHOW: {
+        const uint8_t how = a8(), page = a8();
+        if (canvas_new) { canvas_new = false; mark_all(); }
+        if (!canvas) { res8(CPCBUS_BAD); break; }
+        // (the CPC's picture on HDMI takes half of core 0: 16K is 115 ms then, and the Z80 does it in 92)
+        if ((how & 2) && cpcvid_screen) { res8(CPCBUS_IN_USE); break; }
+        cpcbus_job_t j = { .kind = CPCBUS_LIST, .bank = CPCBUS_AS_IS, .at_once = true, .list = show_list };
+        show_b = how & 1; show_page = page & 0xC0; show_at = 0;
+        bus_show = true;
+        if (how & 2) { j.kind = CPCBUS_PUT; j.card = canvas; j.cpc = (uint16_t)(show_page << 8); j.n = 16384; bus_show = false; }
+        cpcbus_start(&j);
+        bus_job = true;
+        break;
+    }
+    case CMD_BUS_LOOK: {
+        const cpcbus_job_t j = { .kind = CPCBUS_LOOK, .bank = CPCBUS_AS_IS };
+        bus_look = bus_job = true;
+        cpcbus_start(&j);
+        break;
+    }
+    case CMD_SONG_STOP: song_stop(); break;
+    case CMD_SCOPE: {
+        const unsigned kind = a16();
+        sc_ax = s16(); sc_ay = s16(); sc_aw = s16(); sc_ah = s16();
+        if (kind > 3 || (kind && (!fd_vram || fd_bpp < 8))) flags |= COPRO_ST_OVF;
+        else if (kind) scope_on((int)kind); else scope_off();
+        break;
+    }
+    case CMD_SONG_STATUS: {
+        song_info_t i;
+        song_info(&i);
+        res8(i.state); res8(i.kind); res8(i.pos); res8(i.length); res8((uint8_t)i.seconds); res8((uint8_t)(i.seconds >> 8));
+        for (int k = 0; k < 32; k++) res8((uint8_t)i.title[k]);
         break;
     }
     case CMD_MEM_READ: {
@@ -5328,6 +5352,20 @@ void UB_HOT(copro_task)(void) {
         flip_wait = false;
         executing = 0;
     }
+    if (bus_job) {                              // the CPC's bus: a hold at a time
+        executing = 1;
+        if (!cpcbus_step()) return;
+        const int r = cpcbus_result();
+        if (r && bus_show && show_at) memset(dirty[show_b], 0xFF, sizeof dirty[0]);    // (some may be written, some not)
+        bus_job = bus_show = false;
+        res8((uint8_t)r);
+        if (bus_look) res8(cpcbus_banks == 2);
+        bus_look = false;
+        executing = 0;
+    }
+    if (sc_kind && rt_y < 0 && m_row < 0 && !tm_busy() && !tm_scope_busy()) {   // the scope: a few lines, then the commands waiting
+        if (scope_turn()) { tm_scope_us(TM_SCOPE_US); v9990_touch(); }
+    }
     bool rt_only = false;                       // (the raytracer's job: only RT_STATUS / RT_STOP between bands)
     if (rt_y >= 0) {
         executing = 1;
@@ -5349,13 +5387,13 @@ void UB_HOT(copro_task)(void) {
         if (m_row < 0) executing = 0;
         return;
     }
-    while (cmdq_r != cmdq_w && m_row < 0 && !flip_wait) {
+    while (cmdq_r != cmdq_w && m_row < 0 && !flip_wait && !bus_job) {
         executing = 1;
         const uint32_t at = cmdq_r;
         if (!tm_due(at)) break;                 // (the timing model: the card has not got to it yet)
         const uint8_t op = cmdq[at & (CMDQ_SIZE - 1)];
         const uint32_t len = (uint32_t)(cmdq[(at + 1) & (CMDQ_SIZE - 1)] | cmdq[(at + 2) & (CMDQ_SIZE - 1)] << 8);
-        if (rt_only && op != CMD_RT_STATUS && op != CMD_RT_PROGRESS && op != CMD_RT_STOP) break;
+        if (rt_only && op != CMD_BUS_SHOW && op != CMD_RT_STATUS && op != CMD_RT_PROGRESS && op != CMD_RT_STOP) break;
         arg_at = at + 3;
         if (list_rec >= 0 && op != CMD_LIST_END) {   // LIST_BEGIN: kept in the list, not run
             uint8_t *lm = mem_ptr(LIST_MEM + (uint32_t)list_rec * LIST_SIZE);
@@ -5381,7 +5419,7 @@ void UB_HOT(copro_task)(void) {
 #endif
         if (copro_work.dots + copro_work.mem != drew) v9990_touch();
         cmdq_r = at + 3 + len;                  // the bytes are free only now
-        executing = flip_wait;                  // a flip stays BUSY until it is on screen
+        executing = flip_wait || bus_job;       // a flip stays BUSY until it is on screen, a bus job until it is done
     }
     if (rt_y >= 0) executing = 1;
 }
@@ -5392,7 +5430,8 @@ static void late_reset(void) {
     pg_double = false; pg_draw = 0; pg_cur = -1; flip_wait = false;
     scr_ax = scr_ay = scr_bx = scr_by = 0;
     con_on = false;
+    scope_off();
+    bus_job = bus_look = bus_show = false;
     canvas_quiet = false;
     for (int n = 0; n < HSPR_MAX; n++) { hs_on[n] = false; hs_vx[n] = hs_vy[n] = 0; }
-    if (spi_on) { hal_spi_cs(0, true); hal_spi_cs(1, true); }   // no device left selected
 }

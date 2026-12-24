@@ -36,5 +36,8 @@ desktop.ini
 # Your own .sid files for the Ultraboost's SID player, and their discs: other people's music
 /examples/ultraboost/sid/
 /examples/ultraboost/sidplay_*.dsk
+# Your own songs for the Ultraboost's song player, and their discs
+/examples/ultraboost/songs/
+/examples/ultraboost/music_*.dsk
 # The M4's last folder for each card, beside the executable
 m4cwd.txt

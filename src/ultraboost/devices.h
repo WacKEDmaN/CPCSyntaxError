@@ -11,8 +11,8 @@ UB_EXTERN_C_BEGIN
 #define PORT_COPRO_BASE  0x40   // &FF40-&FF4F coprocessor
 #define PORT_ROM_MGR     0x50   // &FF50-&FF57 ROM manager (rom.h)
 #define PORT_V9990_BASE  0x60   // &FF60-&FF6F V9990 / GFX9000
-#define PORT_TEST        0x7E   // read = last byte written
-#define PORT_ID          0x7F   // read = CARD_ID; write BOOT_MARK = the CPC booted (the ROM's init)
+#define PORT_TEST        0x5E   // read = last byte written
+#define PORT_ID          0x5F   // read = CARD_ID; write BOOT_MARK = the CPC booted (the ROM's init)
 #define BOOT_MARK        0xA5   // (a hard or a soft reset: the V9990, coprocessor and HDMI start again)
 #define CARD_ID          0x55
 
@@ -34,6 +34,8 @@ typedef struct {
     uint32_t rom_selects;               // OUT &DFxx (an upper ROM selected)
     uint32_t card_writes, card_reads;   // the card's own ports, &FF40-&FF7F
     uint32_t resets;                    // CPC /RESET seen going low
+    uint32_t slow;                      // events done more than 3 us after they happened
+    uint32_t wait_max;                  // the longest (bus ticks)
     uint32_t boots;                     // the ROM's init said the CPC booted (BOOT_MARK)
 } devices_stats_t;
 extern volatile devices_stats_t devices_stats;

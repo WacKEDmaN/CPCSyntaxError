@@ -1,0 +1,21 @@
+10 MODE 1:INK 0,0:INK 1,26:INK 2,20:INK 3,15:BORDER 0:MEMORY &2FFF
+20 IF INP(&FF5F)<>&55 THEN PRINT"MUSIC needs the Ultraboost card.":END
+30 DIM f$(30),t$(30),k$(30),l(30):n=0:RESTORE 1000:s%=0:v=3
+40 READ a$,b$,c$,d:IF a$<>"*" THEN n=n+1:f$(n)=a$:t$(n)=b$:k$(n)=c$:l(n)=d:GOTO 40
+50 ON BREAK GOSUB 900
+100 CLS:PEN 2:PRINT"ULTRABOOST MUSIC":PEN 1:PRINT"played by the card's OPL4, on HDMI":PRINT
+110 FOR i=1 TO n:PEN 2:PRINT USING"##";i;:PEN 1:PRINT"  ";LEFT$(t$(i),30);TAB(37);:PEN 3:PRINT k$(i):NEXT:PEN 1
+120 PRINT:INPUT"Which";k:IF k<1 OR k>n THEN 100
+200 |SONGOFF:PRINT:PRINT"Loading ";t$(k);" ";:r=l(k):j=0
+210 m=MIN(r,24576):LOAD f$(k)+".S"+RIGHT$(STR$(101+j),2),&3000
+220 IF j=0 THEN |SONGPUT,&3000,m ELSE |SONGPUT,&3000,m,1
+230 PRINT".";:j=j+1:r=r-m:IF r>0 THEN 210
+240 |GFX:|SCOPE,v:|SONG:CLS:PEN 2:PRINT"ULTRABOOST MUSIC":PRINT:PEN 3:PRINT t$(k):PEN 1:PRINT
+250 PRINT"SPACE  the list     N  the next":PRINT"ESC    stop"
+255 PRINT:PRINT"The V9990 screen, on HDMI:":PRINT"1 waves   2 spectrum   3 both   0 none"
+260 |SONGGET,@s%:LOCATE 1,12:IF s%<0 THEN PRINT"Finished.     " ELSE PRINT"Playing";STR$(s%\60);":";RIGHT$(STR$(100+s% MOD 60),2);"  "
+270 a$=UPPER$(INKEY$):IF a$=" " THEN 100
+275 IF a$>="0" AND a$<="3" AND a$<>"" THEN v=VAL(a$):|SCOPE,0:|GCLS,0:IF v>0 THEN |SCOPE,v
+280 IF a$="N" THEN k=k MOD n+1:GOTO 200
+290 GOTO 260
+900 |SONGOFF:|SCOPE,0:|GFX,0:CLS:PRINT"Stopped.":END

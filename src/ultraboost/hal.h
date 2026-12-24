@@ -28,20 +28,8 @@ uint32_t hal_card_memory_size(void);
 // gives where the bytes are; a write erases and programs whole 4K sectors (offset and
 // length multiples of 4K; the data in SRAM). Core 0.
 const uint8_t *hal_store_read(uint32_t offset);
+const uint8_t *hal_wave_rom(void);              // the OPL4's sample ROM (Yamaha's YRW801, 2 MB), or 0: none given
 bool hal_store_write(uint32_t offset, const uint8_t *data, uint32_t len);
-
-// The card's I2C port (I2C0: SDA GP44, SCL GP45) and SPI port (SPI1: MISO GP40, SCK GP42,
-// MOSI GP43; chip selects GP41 and GP46, driven as plain outputs). 3.3 V only. Core 0; each
-// call runs to the end.
-void hal_i2c_setup(uint32_t hz);        // 0: off (the pins let go)
-// One transaction to the 7-bit address: nw bytes written, then (a repeated start) nr bytes
-// read, then a stop. nw = nr = 0: the address alone (is anybody there?).
-// -> 0 done, 1 not acknowledged, 2 timeout
-int  hal_i2c_xfer(uint8_t addr, const uint8_t *w, uint32_t nw, uint8_t *r, uint32_t nr);
-void hal_spi_setup(uint32_t hz, uint8_t mode);  // mode 0-3 (CPOL = b1, CPHA = b0); hz 0: off
-void hal_spi_cs(int cs, bool level);    // cs 0: GP41, 1: GP46
-// n bytes each way: w 0 sends `fill` each time; r 0 drops what comes back
-void hal_spi_xfer(const uint8_t *w, uint8_t fill, uint8_t *r, uint32_t n);
 
 // A DMA channel for SRAM, core 0; to or from card memory (PSRAM) the CPU does it at once instead: a
 // DMA waiting for the PSRAM held up the HDMI's channel, and the picture broke up (hal_pico.c).
@@ -54,5 +42,13 @@ void hal_dma_copy32(void *dst, const void *src, uint32_t words);
 void hal_dma_copy16(void *dst, const void *src, uint32_t halves);   // (2-aligned, counted in 16-bit halves)
 void hal_dma_wait(void);
 bool hal_dma_busy(void);
+
+// The CPC's bus driven by the card (cpcbus.c's holds; core 0): nothing else between take and give.
+int  hal_bus_take(void);                // the Z80 stopped: 1; 0 no answer (/BUSAK stays high), -1 not now
+void hal_bus_give(void);                // every line let go, then the Z80 runs again
+void hal_bus_write(uint16_t a, uint8_t d);      // the CPC's memory, as the Z80 would
+uint8_t hal_bus_read(uint16_t a);
+void hal_bus_out(uint16_t port, uint8_t d);     // only where the same write twice does no harm (the Gate Array)
+bool hal_bus_settle(void);              // the screen model has every write the Z80 made; false: not in time
 
 UB_EXTERN_C_END

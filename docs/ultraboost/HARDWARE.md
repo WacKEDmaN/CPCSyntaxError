@@ -18,7 +18,7 @@ The firmware (`firmware/src/pins.h`) and this document must agree. If a pin move
 ## What the card is
 
 - One **Waveshare Core2350B2** module: RP2350B, 48 GPIO, 16 MB flash, 8 MB PSRAM.
-- A **CPC expansion connector**: the 31 signals the card uses, +5 V and GND.
+- A **CPC expansion connector**: the 38 signals the card uses, +5 V and GND.
 - An **Adafruit DVI Breakout** (product 4984) for the V9990's DVI picture. It plugs into the
   card and is driven straight from GPIO 12-19 (HSTX). It carries the HDMI socket and the series
   resistors.
@@ -26,8 +26,8 @@ The firmware (`firmware/src/pins.h`) and this document must agree. If a pin move
   board. There is no LED on the card: the module has its own on GPIO39, and the firmware
   drives that one.
 
-There is **no level shifter and no glue logic**. Every CPC signal goes straight to a 5 V
-tolerant RP2350 pin (GPIO 0-11 and 20-39; see "5 V signals" below). The bus is decoded by the
+Most CPC signals go straight to a 5 V tolerant RP2350 pin (GPIO 0-11 and 20-38; see "5 V signals" below).
+Six slow ones go through an 8-channel **level shifter module**, and RAMDIS through a diode ("The full bus" below). The bus is decoded by the
 RP2350's PIO state machines.
 
 ## Parts
@@ -45,9 +45,8 @@ RP2350's PIO state machines.
 | 2 | Push buttons | RUN (reset the module) and BOOTSEL |
 | 4 | 2 x 8 female header, 2.54 mm (J6-J9) | The module's socket: soldered into its 64 holes as a pinwheel (each takes 2 rows of 8 along one side), the module plugs in |
 | 1 | 1 x 3 pin header, 2.54 mm (J3) | SWD (for a Pico Probe) |
-| 1 | 1 x 4 pin header, 2.54 mm (J4) | I2C port |
-| 1 | 1 x 7 pin header, 2.54 mm (J5) | SPI port |
-| 2 | 4.7 kohm resistors, 1/4 W axial (R2, R3) | I2C pull-ups to 3V3 (leave them out if every I2C module has its own) |
+| 1 | 8-channel level shifter module, BSS138 type | /BUSRQ, /BUSAK, /NMI, READY, /RESET, BUS RESET. One small 3-legged transistor a channel and `103` resistors. Not the one-chip TXS0108E or TXB0108 kind |
+| 1 | Schottky diode, BAT85 or 1N5817 | RAMDIS only: leave it off until the card gets RAM expansion |
 
 ## The CPC expansion port (50 way)
 
@@ -98,7 +97,7 @@ silkscreen and Waveshare's pin picture.
 | 25 | D1 | in/out | **GP22** | |
 | 26 | D0 | in/out | **GP21** | |
 | 27 | +5 V | power | VBUS, **through the Schottky diode** | see "Power" |
-| 28 | *MREQ | - | - | not used |
+| 28 | *MREQ | in, out later | **GP37** | straight, 5 V tolerant pin |
 | 29 | *M1 | - | - | not used |
 | 30 | *RFSH | - | - | not used |
 | 31 | *IORQ | in | **GP34** | |
@@ -106,23 +105,23 @@ silkscreen and Waveshare's pin picture.
 | 33 | *WR | in | **GP36** | |
 | 34 | *HALT | - | - | not used |
 | 35 | *INT | out, open drain | **GP38** | the V9990's interrupt. Devices on /INT must be open-collector |
-| 36 | *NMI | - | - | not used |
-| 37 | *BUSRQ | - | - | not used (DMA would need it, with /MREQ and /BUSAK) |
-| 38 | *BUSAK | - | - | not used |
-| 39 | READY | - | - | not used (see "/WAIT" below) |
-| 40 | *BUS RESET | - | - | not used (an input to the CPC: low resets it) |
-| 41 | *RESET | in | **GP37** | the CPC's reset, out to the card |
+| 36 | *NMI | out, open drain | **GP42** | through the level shifter, channel 3 |
+| 37 | *BUSRQ | out, open drain | **GP40** | through the level shifter, channel 1 |
+| 38 | *BUSAK | in | **GP41** | through the level shifter, channel 2 |
+| 39 | READY | in | **GP43** | through the level shifter, channel 4 |
+| 40 | *BUS RESET | out, open drain | **GP46** | through the level shifter, channel 6: low resets the CPC |
+| 41 | *RESET | in | **GP45** | through the level shifter, channel 5: the CPC's reset, out to the card |
 | 42 | *ROMEN | in | **GP11** | the Gate Array's ROM read |
 | 43 | ROMDIS | out | **GP20** | high = the CPC's own upper ROM off. The CPC has a 1 kohm pull-down on it |
 | 44 | *RAMRD | - | - | not used |
-| 45 | RAMDIS | - | - | not used |
+| 45 | RAMDIS | out | **GP44** | through a diode, for later: high = the CPC's RAM off |
 | 46 | CURSOR | - | - | not used |
 | 47 | LPEN | - | - | not used |
 | 48 | *EXP | - | - | not used |
 | 49 | GND | - | GND | |
 | 50 | CLK (4 MHz) | - | - | not used |
 
-That is 31 signals, plus +5 V and both GNDs. **Do not connect** anything marked "not used".
+That is 38 signals, plus +5 V and both GNDs. **Do not connect** anything marked "not used".
 Several of those are outputs of the CPC, and some module pins are already taken.
 
 ## The module, pin by pin
@@ -140,19 +139,19 @@ Several of those are outputs of the CPC, and some module pins are already taken.
 | GP34 | /IORQ | in | CPC 31 |
 | GP35 | /RD | in | CPC 32 |
 | GP36 | /WR | in | CPC 33 |
-| GP37 | /RESET | in | CPC 41 |
+| GP37 | /MREQ | in (out later) | CPC 28 |
 | GP38 | /INT | out, open drain | CPC 35 |
 | GP39 | LED | out | the module's own red LED (LED1 + 470 ohm R10 to GND, on the module): on = running, 3 blinks over and over = no PSRAM. Not wired on the card |
-| GP40 | SPI MISO (SPI1 RX) | in | J5 pin 5 |
-| GP41 | SPI CS (SPI1 CSn) | out | J5 pin 6 |
-| GP42 | SPI SCK | out | J5 pin 3 |
-| GP43 | SPI MOSI (SPI1 TX) | out | J5 pin 4 |
-| GP44 | I2C SDA (I2C0) | in/out | J4 pin 4, 4.7 kohm to 3V3 |
-| GP45 | I2C SCL (I2C0) | out | J4 pin 3, 4.7 kohm to 3V3 |
-| GP46 | spare GPIO | | J5 pin 7 (a second chip select, or anything) |
+| GP40 | /BUSRQ | out, open drain | level shifter LV1, HV1 to CPC 37 |
+| GP41 | /BUSAK | in | LV2, HV2 to CPC 38 |
+| GP42 | /NMI | out, open drain | LV3, HV3 to CPC 36 |
+| GP43 | READY | in | LV4, HV4 to CPC 39 |
+| GP44 | RAMDIS | out | diode (stripe at the CPC) to CPC 45; not fitted yet |
+| GP45 | /RESET | in | LV5, HV5 to CPC 41 |
+| GP46 | BUS RESET | out, open drain | LV6, HV6 to CPC 40 |
 | GP47 | PSRAM CS | | **inside the module: do not connect** |
 | VBUS | 5 V in | | from CPC pin 27 through the Schottky diode |
-| 3V3 | 3.3 V out | | not used |
+| 3V3 (marked 3V) | 3.3 V out | | the level shifter's LV |
 | 3V3_EN | regulator enable | | leave open |
 | GND | ground | | every GND pad to the ground plane |
 | RUN | module reset | | push button to GND |
@@ -163,8 +162,8 @@ Several of those are outputs of the CPC, and some module pins are already taken.
 
 ### Why the pins are where they are
 
-- **5 V tolerance:** every CPC wire is on GP0-11 or GP20-39. GP40-47 are the ADC pins, and the
-  RP2350 pin table does not mark them 5 V tolerant, so they get 3.3 V things only.
+- **5 V tolerance:** every wire straight to the CPC is on GP0-11 or GP20-38. GP40-47 are the ADC pins, and the
+  RP2350 pin table does not mark them 5 V tolerant, so their signals go through the level shifter.
 - **The ROM path in one PIO block:** one PIO block sees 32 pins, and the numbering wraps at 32.
   D0-D7, A0-A13, /ROMEN and ROMDIS (24 pins) must all be in one block. The only 24 free,
   5 V tolerant pins in one window are GP20-31 and GP0-11, contiguous mod 32. So A0-A2 are on
@@ -207,7 +206,7 @@ Outputs: the card drives 3.3 V highs into the CPC's 5 V TTL and NMOS inputs. Tha
   The CPC holds the line low with a 1 kohm pull-down, so GP20 must source about 3.3 mA. The pad
   is at the RP2350's default 4 mA drive, which should hold it above 2.6 V. **Check at bring-up**
   that ROMDIS reaches a clean high. If not, raise the pad's drive strength in `bus.c`.
-- **D0-D7 (GP21-28):** driven only during a read of a card ROM or of a card port (&FF40-&FF7F),
+- **D0-D7 (GP21-28):** driven only during a read of a card ROM or of a card port (&FF40-&FF5F),
   and released at the end of the cycle. They also use the default drive strength (4 mA, slow
   slew). If the data looks marginal on a scope, raise both in `bus.c`.
 - **/INT (GP38):** open drain. Low while the V9990's enabled interrupt is pending (`|GINT,1`),
@@ -216,9 +215,9 @@ Outputs: the card drives 3.3 V highs into the CPC's 5 V TTL and NMOS inputs. Tha
   any canvas ROMs), the coprocessor and the V9990, as a real reset would.
 - **ROM numbers:** the Ultraboost ROM is built in as ROM 5 (`firmware/roms/05_ultraboost.rom`).
   The 464 scans only ROMs 1-7, and ROM 5 stays clear of an M4 board (ROM 6).
-- **Address decode:** the card answers I/O reads only at &FF40-&FF7F. It watches every I/O write
+- **Address decode:** the card answers I/O reads only at &FF40-&FF5F. It watches every I/O write
   with A13 = 0 for the ROM select (&DFxx), as the CPC decodes it. A device that decodes &FFxx
-  only partly (the Amdrum) clashes with &FF40-&FF7F.
+  only partly (the Amdrum) clashes with &FF40-&FF5F.
 
 ### /WAIT (not built)
 
@@ -288,35 +287,31 @@ The picture is 640x480 with each of 240 lines shown twice. The V9990's visible f
 included) is scaled to fit. At 60 Hz (`|GFX`, the default) its 240 lines fit exactly. At 50 Hz
 (`|GFX,50`) the middle 240 of PAL's 290 are shown.
 
-## I2C and SPI ports (the spare pins)
+## The full bus (GP37, GP40-GP46)
 
-GP40-GP46 are the only pins not on the CPC bus. They come out on two headers at the card's
-right-hand edge, each pin labelled on the silkscreen:
+Since 24 December 2026 these pins carry the rest of the CPC's bus, so that the card can take it over
+([FULL_BUS_PLAN.md](FULL_BUS_PLAN.md): how, and what it is for). They were the I2C and SPI ports; those, and
+their commands, are gone. The firmware pulls /BUSRQ only when a command wants the CPC's memory (`|BPUT`, `|BGET`, `|BFILL`,
+`|BUS`, `|CSHOW`, `|SONGPUT`); /NMI, BUS RESET and RAMDIS are not used yet. **Not tried on a real CPC yet**: start with the
+USB console's `busrq`, then `cpeek` and `cpoke` (FULL_BUS_PLAN.md, steps 4 and 5).
 
-| J4 (I2C, I2C0) | | J5 (SPI, SPI1) | |
+| Pico side | Module | Module | CPC side |
 |---|---|---|---|
-| 1 | GND | 1 | GND |
-| 2 | 3V3 | 2 | 3V3 |
-| 3 | SCL (GP45) | 3 | SCK (GP42) |
-| 4 | SDA (GP44) | 4 | MOSI (GP43) |
-| | | 5 | MISO (GP40) |
-| | | 6 | CS (GP41) |
-| | | 7 | GP46 (second CS or a spare GPIO) |
+| pad 3V (under VBUS) | LV | HV | pin 27, +5 V, **before** the Schottky diode |
+| GND | GND | GND | GND |
+| GP40 | LV1 | HV1 | 37 /BUSRQ |
+| GP41 | LV2 | HV2 | 38 /BUSAK |
+| GP42 | LV3 | HV3 | 36 /NMI |
+| GP43 | LV4 | HV4 | 39 READY |
+| GP45 | LV5 | HV5 | 41 /RESET |
+| GP46 | LV6 | HV6 | 40 BUS RESET |
 
-- **3.3 V only.** These are the RP2350B's ADC pins and are not 5 V tolerant. Only connect 3.3 V
-  modules (or ones with their own level shifting).
-- **Power:** 3V3 comes from the module's own regulator (an ME6217C33 LDO, which also runs the
-  RP2350B, its flash and PSRAM). Keep what you hang on it small: sensors, a small display. Check
-  the ME6217's datasheet before adding anything hungry.
-- **I2C pull-ups:** R2 (SDA) and R3 (SCL), 4.7 kohm to 3V3. J4's order (GND, 3V3, SCL, SDA)
-  matches the common 0.96 in OLED modules.
-- **Firmware:** the ROM's `|I2C...` and `|SPI...` RSXs drive them (the README's "The I2C and SPI
-  ports"). Pins in `firmware/src/pins.h`.
-
-Every 5 V tolerant pin (GP0-11, GP20-39) is in use. GP39 is the module's own
-LED (LED1 + 470 ohm to GND, on the module, from Waveshare's Core2350B schematic), so it is not
-free either: it could carry a 5 V signal only with that LED taken off the module. GP47 is the
-PSRAM chip select (through a 0 ohm link on the module): never use it.
+- **LV is 3.3 V, HV is 5 V.** Swapped, they can put 5 V on pins that don't take it.
+- **HV before the diode:** then USB power never reaches the CPC through the module.
+- **A card without the module** works as before: the seven lines rest at their idle level, /BUSAK never answers, and
+  the commands that can do without the bus do.
+- **The KiCad board is not changed yet**: it still has the I2C and SPI headers and /RESET on GP37. **Don't order it
+  for this firmware.** `PINOUT.html` describes that board too. The hand-wiring sheets in `mx4/` are up to date.
 
 The SWD header (J3: DIO, GND, CLK) is on the board for a Pico Probe; debugging the bus code is
 much easier with it.
@@ -445,17 +440,17 @@ hardware\tools\ubcon.ps1 -List            # the serial ports, and the RP2350 dri
 | Command | Shows |
 |---|---|
 | `info` | firmware build, clock, PSRAM size, uptime, temperature, the heap (size, in use) |
-| `pins` | every CPC signal's level now (and the I2C/SPI pins) |
+| `pins` | every CPC signal's level now  |
 | `wires` | the wiring test's levels (`wiretest.ps1`): every line pulled up; `wires 1` finds shorts (the CPC's end loose), `wires 0` off |
 | `watch [ms]` | how often each signal changed in that time: a line that never changes while the CPC runs is open or shorted |
 | `stats` | bus records, ROM selects, card port reads and writes, resets, and the rates since the last `stats` |
 | `log [n]` | the last n bus records (port, data, what it is: PPI, ROM select, the card's ports ...) |
 | `pio` | the six PIO state machines (running, where, FIFOs, overflow flags), the DMA channels, the record rings |
 | `roms` | the card's ROMs and the one selected now |
-| `ports` | what the CPC reads from &FF40-&FF7F now |
+| `ports` | what the CPC reads from &FF40-&FF5F now |
 | `copro` | the coprocessor's queues and status |
 | `v9990` | the V9990's registers |
-| `i2cscan` | what answers on J4 |
+| `busbench` | made-up CPC I/O cycles, each byte written and read back 4 us later: wrong reads (should be 0) and how fast the card answers. Only with no CPC connected |
 | `psram` | tests the top 1 MB of the PSRAM (put back afterwards) |
 | `screen n [o]` | what the HDMI output shows: 0 the V9990, 1 the CPC's screen; o: 0 720x576 at 50 Hz, 1 640x480 at 60 Hz, 2 800x600 at 60 Hz, 3 1280x720 at 50 Hz, 4 the same with a short blanking (267 MHz, not 372), 5 1280x720 at 60 Hz, 6 720x576 at 60 Hz, 7 is 4 at 60 Hz; no o: as it is |
 | `aspect s [save]` | the picture's shape: 0 4:3 at the full height, 1 16:9 at the full width, 2 exact dots; `save` keeps it and the output in flash for every start |
@@ -464,8 +459,9 @@ hardware\tools\ubcon.ps1 -List            # the serial ports, and the RP2350 dri
 | `sound core 0\|1` | where the samples are made: core 1 (the default, in its loop) or core 0 (an interrupt every 16 lines), to compare |
 | `tone [hz]` | a steady tone on HDMI from the card's own sound chip (`tone 0`: off) |
 | `jingle` | the start-up jingle now |
-| `sid <hex address> <length> [song]` / `sid stop` / `sid` | play a C64 tune (.sid) already in card memory (`wr` puts one there), stop it, or how it goes (its 6502's share of core 1) |
-| `pctest [0-4]` | PlayCity, the PSG and the SID (Speak&SID's &FAC0) written through the bus's own path (the bus need not be wired): 1 a tune, 2 the heaviest load, 3 the tune at 1 MHz, 4 a SID tune; 0 off |
+| `song <hex address> <length>` / `song stop` / `song` | play a MOD, VGM or VGZ already in card memory (`wr` puts one there), stop it, or how it goes (the OPL4's share of core 1, and whether the YRW801 sample ROM is in the flash) |
+| `opl [0-8]` | the OPL4's cost with made-up loads |
+| `pctest [0-3]` | PlayCity and the PSG written through the bus's own path (the bus need not be wired): 1 a tune, 2 the heaviest load, 3 the tune at 1 MHz; 0 off |
 | `gfxtest n` | the V9990 with a colour picture, 1-6 (`hardware/test_screens/test_screens.png`) |
 | `dviwatch` | since the last `dviwatch`: how low the HDMI's queue got (under 3 words: the picture is about to break up) and the pictures' times |
 | `cpctest` | draws a test picture through the CPC screen copy, as a CPC's writes would (inks, mode 1, four bars and a grid), for a bare module; ignores /RESET from then. `cpctest 2`: a full overscan screen (48 x 34 characters) with a red frame on its outermost dots. `cpctest 3` (after `cpctest`): a bar that moves a byte each CPC frame |
@@ -508,7 +504,7 @@ the card hears the bus, even before any card port is used.
      drop) shows that DVI works.
 3. **The bus, stage 1: listening.** CPC off. Wire everything in the table except **/ROMEN (CPC 42)** and
    **ROMDIS (CPC 43)**. Without /ROMEN the card never drives ROM data (`bus.pio`, rom_addr): it drives
-   D0-D7 only when a program reads &FF40-&FF7F. Meter first: no short between neighbouring pins, nor
+   D0-D7 only when a program reads &FF40-&FF5F. Meter first: no short between neighbouring pins, nor
    from any to GND or +5 V, and the diode the right way round.
    - A hand-wired MX4 card: `hardware/mx4/wiring_top.png` and `wiring_back.png` show both ends, the module and the header (the back is
      mirrored). Find +5 V on the MX4 socket with a meter before the card goes in: it must be at pin 27.
@@ -524,22 +520,20 @@ the card hears the bus, even before any card port is used.
    - From BASIC: the first three lines of step 4. They are the first time the card drives the bus.
 4. **Stage 2: the ROM.** CPC off, then USB out. Add /ROMEN and ROMDIS, **both together**: with /ROMEN alone the
    card and the CPC's own ROM would drive the data lines against each other. USB in, CPC on: the banner shows
-   "Ultraboost v0.1 (2 free ROM slots)". If the CPC hangs, switch off and look at those two and D0-D7.
+   "Ultraboost v0.1 (1 free ROM slots)". If the CPC hangs, switch off and look at those two and D0-D7.
    From BASIC:
 
    ```
-   OUT &FF7E,170:PRINT INP(&FF7E)     ' 170 = I/O writes and reads work
-   PRINT HEX$(INP(&FF7F))             ' 55  = the card's ID
-   PRINT INP(&FF57)                   ' 3   = ROM slots
+   OUT &FF5E,170:PRINT INP(&FF5E)     ' 170 = I/O writes and reads work
+   PRINT HEX$(INP(&FF5F))             ' 55  = the card's ID
+   PRINT INP(&FF57)                   ' 2   = ROM slots
    |UB                                ' the card's ROM answers
    |COPRO                             ' the coprocessor: version 2.7
    |SCREEN,0:|GFX:|GBOX,20,20,100,60,&FC   ' the V9990 on HDMI, a yellow box
    ```
 
-5. **The test disc:** `RUN"DISC"`, then SELFTEST (83 checks, each read back), then the demos and
-   games. SELFTEST's six I2C/SPI checks expect what the emulator has: a 24C02 EEPROM at
-   address &50 on J4 (a 24C02 module, A0-A2 low), and J5's MOSI wired to MISO. Without those
-   they say SKIP.
+5. **The test disc:** `RUN"DISC"`, then SELFTEST (77 checks, each read back), then the demos and
+   games.
 6. **Measure:**
    - the card's current;
    - ROMDIS and D0-D7 on a scope during ROM reads (levels and timing against /ROMEN and /RD);

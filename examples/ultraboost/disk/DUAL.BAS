@@ -1,4 +1,4 @@
-10 ' Demo: three 3D shapes on BOTH screens at once, the V9990 and the CPC's (mode 1), each double buffered. One |BMODEL a shape draws it on both: into the V9990's hidden page and into the canvas, in the same place
+10 ' Demo: three 3D shapes on BOTH screens at once, the V9990 and the CPC's (mode 1), each double buffered. One BMODEL a shape draws it on both: into the V9990's hidden page and into the canvas, in the same place
 20 MODE 1:PRINT "DUAL (BASIC)":PRINT:PRINT "A cube, a pyramid and an octahedron on":PRINT "the V9990 AND the CPC screen at once."
 30 PRINT "One |BMODEL a shape draws it on both;":PRINT "|CSHOW,1 flips the CPC's screens and":PRINT "|GFLIP,0 the V9990's pages."
 40 PRINT:PRINT "Any key stops it.":MEMORY &3FFF:DEFINT A-Z:DIM V(23),E(23)
@@ -7,7 +7,7 @@
 70 ' angles: only the low byte counts (256 = a full turn), so A runs 0-765 by 3s and B, C start again with it
 80 B=0:C=0:FOR A=0 TO 765 STEP 3
 90 |BMODEL,0,A,B,C,46,112,80,&FC,1:|BMODEL,1,B,C,A,128,112,80,&1C,2:|BMODEL,2,C,A,B,210,112,80,&E3,3
-100 |CSHOW,1:|GFLIP,0:B=B+2:C=C+1:N=N+1:IF N=25 THEN F$="FPS"+STR$(INT(7500/(TIME-T!)))+" ":|GTEXT,0,0,&FF,F$:|CTEXT,0,0,3,F$:N=0:T!=TIME
+100 |CSHOW,1:|GFLIP,0:B=B+2:C=C+1:N=N+1:IF N=25 THEN F$="FPS"+STR$(INT(7500/(TIME-T!)))+" ":|GTEXT,0,0,&FF,@F$:|CTEXT,0,0,3,@F$:N=0:T!=TIME
 110 IF INKEY$<>"" THEN 130
 120 NEXT:GOTO 80
 130 |GFX,0:MODE 1:INK 0,1:INK 1,24:INK 2,20:INK 3,6:BORDER 1:CLEAR:RUN"DISC"

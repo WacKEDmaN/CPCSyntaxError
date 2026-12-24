@@ -1,6 +1,6 @@
 10 ' ULTRABOOST TEST DISC - menu. RUN"DISC"
 20 MODE 2:DIM F$(42)
-30 IF INP(&FF7F)<>&55 THEN PRINT "No Ultraboost card answers at &FF7F.":PRINT "Fit the card, then RUN";CHR$(34);"DISC";CHR$(34):END
+30 IF INP(&FF5F)<>&55 THEN PRINT "No Ultraboost card answers at &FF5F.":PRINT "Fit the card, then RUN";CHR$(34);"DISC";CHR$(34):END
 35 |INKS:|GFX:|GFX,0
 40 PRINT TAB(30);"ULTRABOOST TEST DISC":PRINT TAB(17);"BASIC and machine code (MC) versions side by side"
 50 RESTORE 200:N=0
@@ -13,6 +13,7 @@
 210 DATA INFO,"Card info: |UB |ROMS |COPRO"
 220 DATA GFXTEST,"V9990 drawing commands"
 230 DATA CANVAS,"CPC canvas, modes 0 1 2"
+235 DATA BUS,"CPC memory by the card, a film"
 240 DATA MATHS,"Coprocessor maths vs BASIC"
 250 DATA V9990,"V9990 hardware + commands"
 260 DATA ROMDEMO,"Pseudo ROM: |HELLO"

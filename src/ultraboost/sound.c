@@ -8,7 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "bus.h"
-#include "sid.h"
+#include "opl4io.h"
+#include "scope.h"
 #if defined(UB_DEVICE) && UB_DEVICE
 #include "pico/stdlib.h"
 #include "hardware/irq.h"
@@ -25,7 +26,7 @@
 #endif
 
 volatile bool sound_hdmi = true, sound_jingle_on = true;
-volatile bool sound_cpc_mix = true, sound_pc_mix = true, sound_sid_mix = true;
+volatile bool sound_cpc_mix = true, sound_pc_mix = true;
 int16_t sound_ring[SOUND_RING][2];   // (2.7 ms: the vertical blank, 1.6 ms, sends none)
 volatile uint32_t sound_wr, sound_rd, sound_under;
 
@@ -46,7 +47,7 @@ typedef struct {
 } ay_t;
 
 #define CHIPS 4                                 // the CPC's, PlayCity's right and left, the card's
-enum { AY_CPC, AY_PC_R, AY_PC_L, AY_CARD, SND_SID };   // (SND_SID: the queue's, for sid.c; not an ay_t)
+enum { AY_CPC, AY_PC_R, AY_PC_L, AY_CARD };
 static ay_t SOUND_X chip[CHIPS];
 
 // the DAC's 16 levels (a measured AY-3-8910's, in parts of the loudest), scaled for the mix
@@ -137,7 +138,7 @@ static void UB_FAST(ay_sample)(ay_t *c, uint32_t out[3]) {
 // (one producer, core 1; one consumer, sound_fill on core 0)
 // A write in 4 bytes (SRAM is short): b31-16 its time in 16ths of a bus tick (0.75 MHz: it wraps in 87 ms,
 // and a write waits SOUND_LAG at most), b15-13 the chip, b12-8 the register (AY: 16 PlayCity's clock, 17 the
-// whole chip quiet; SID 0-28, 31 the whole chip quiet), b7-0 the value
+// whole chip quiet), b7-0 the value
 // (the emulator: 8 bytes, the time whole, as it takes the samples only once a frame)
 #if defined(UB_DEVICE) && UB_DEVICE
 typedef uint32_t wq_t;
@@ -167,8 +168,6 @@ static __attribute__((noinline, optimize("Os"))) void UB_FAST(queue)(uint32_t t,
     wq_in = i + 1;
 }
 
-void sound_sid_queue(uint32_t t, unsigned reg, uint8_t v) { queue(t, SND_SID, reg, v); }   // (sidtune.c: its tune's writes; core 1)
-
 // The CPC's PPI as the PSG sees it: port A the data, port C bits 7 and 6 its BDIR BC1
 // (11 select a register, 10 write it, 01 read, 00 nothing)
 static uint8_t ppi_a, ppi_c, psg_sel, pc_sel[2];
@@ -197,7 +196,7 @@ __attribute__((optimize("Os"))) void UB_FAST(sound_io_write)(uint16_t a, uint8_t
         }
         return;
     }
-    if (a >= 0x3AC0 && a < 0x3AC0 + SID_REGS) { queue(ev_t, SND_SID, a - 0x3AC0u, d); return; }   // a SID as Speak&SID's: &FAC0 + register
+    if (a >= 0x3F00) { opl4io_write(a, d, t); return; }   // the OPL4's ports (&FFC4-&FFC7, &FF7E, &FF7F)
     switch (a) {                                // PlayCity (&F8xx, &F9xx: A13-A0 0x38xx, 0x39xx)
     case 0x3984: pc_sel[0] = d & 15; break;
     case 0x3988: pc_sel[1] = d & 15; break;
@@ -223,7 +222,7 @@ static __attribute__((noinline, optimize("Os"))) void UB_FAST(pc_reset)(uint32_t
 
 void sound_reset(void) {                        // (core 1: the CPC's /RESET; in flash: rare, and core 1 waits elsewhere while the flash is written)
     queue(bus_now(), AY_CPC, 17, 0);
-    queue(bus_now(), SND_SID, 31, 0);
+    opl4io_reset();
     pc_reset(bus_now());
 }
 
@@ -307,7 +306,6 @@ static void requests(void) {                    // (sound_fill)
 #define TICKS_PER_SAMPLE (BUS_TICK_HZ / SOUND_RATE)
 static __attribute__((noinline)) void play(wq_t w) {   // a queued write done
     const unsigned reg = WQ_REG(w);
-    if (WQ_CHIP(w) == SND_SID) { if (reg == 31) sid_reset(); else if (reg == 30) sid_clock(WQ_VAL(w) ? 985248u : 1000000u); else sid_write(reg, WQ_VAL(w)); return; }
     if (reg == 16) { const uint32_t hz = playcity_hz(WQ_VAL(w)); ay_clock(&chip[AY_PC_R], hz); ay_clock(&chip[AY_PC_L], hz); }
     else if (reg == 17) ay_quiet(&chip[WQ_CHIP(w)]);
     else ay_write(&chip[WQ_CHIP(w)], reg, WQ_VAL(w));
@@ -317,6 +315,10 @@ static uint32_t s_t;                            // the next sample's time
 static bool s_started;
 volatile uint32_t sound_made, sound_peak;
 
+static uint32_t s_k;                            // (which of the block's 8 samples: the scope's)
+#if !(defined(UB_DEVICE) && UB_DEVICE)
+static int32_t s_out;                           // (the chips left out of this mix, L + R: the scope's spectrum shows them all)
+#endif
 // the writes up to s_t played, then one sample made (L R), s_t moved on
 static void UB_FAST(make_sample)(int16_t out[2]) {
     while (wq_out != wq_in) {                   // the writes up to this sample
@@ -332,13 +334,16 @@ static void UB_FAST(make_sample)(int16_t out[2]) {
     ay_sample(&chip[AY_CPC], a);
     ay_sample(&chip[AY_PC_R], r);
     ay_sample(&chip[AY_PC_L], l);
+    if (scope_live) scope_ay(s_k, a, r, l);
     int32_t L = 0, R = 0;
+#if !(defined(UB_DEVICE) && UB_DEVICE)
+    s_out = (sound_cpc_mix ? 0 : (int32_t)(a[0] + a[1] + a[2]) * 2) + (sound_pc_mix ? 0 : (int32_t)(r[0] + r[1] + r[2] + l[0] + l[1] + l[2]) * 4 / 3);
+#endif
     if (sound_cpc_mix) { L = (int32_t)(a[0] + a[1] / 2); R = (int32_t)(a[2] + a[1] / 2); }   // the CPC's: A left, B both, C right
     if (sound_pc_mix) {                                                                      // PlayCity's
         R += (int32_t)(r[0] + r[1] + r[2]) * 2 / 3;
         L += (int32_t)(l[0] + l[1] + l[2]) * 2 / 3;
     }
-    { const int32_t m = sid_sample(); if (sound_sid_mix) { L += m; R += m; } }   // the SID, in the middle
     if (jingle_ms != 0xFFFFFFFFu || tone_hz) {
         ay_sample(&chip[AY_CARD], c);
         const int32_t m = (int32_t)(c[0] + c[1] + c[2]);
@@ -357,6 +362,10 @@ static void UB_FAST(make_sample)(int16_t out[2]) {
     { const uint32_t m = (uint32_t)(L < 0 ? -L : L) > (uint32_t)(R < 0 ? -R : R) ? (uint32_t)(L < 0 ? -L : L) : (uint32_t)(R < 0 ? -R : R); if (m > sound_peak) sound_peak = m; }
     sound_made++;
     s_t += TICKS_PER_SAMPLE;
+}
+
+static inline void add_opl(int16_t *s, const int32_t *o) {   // the OPL4's sample into the others'
+    for (int e = 0; e < 2; e++) { const int32_t v = s[e] + o[e]; s[e] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 }
 
 // (no sound sent: the writes kept, nothing made); else false when time to make from s_t
@@ -418,44 +427,7 @@ static void tune_frame(uint32_t f, int at2) {   // 50 times a second
     psgw(8, (uint8_t)(in < 3 ? 8 : 6));
     tst_age++;
 }
-// the SID's: its frequency register at 1 MHz (f x 2^24 / 1 MHz) for a MIDI note, from the same table
-static void sidw(unsigned r, uint8_t v) { tout((uint16_t)(0x3AC0u + r), v); }
-static void sid_note(int vc, int midi) {
-    int n = midi - 60, sh = 0;
-    while (n < 0) { n += 12; sh--; }
-    while (n >= 12) { n -= 12; sh++; }
-    const uint32_t b = 16777216u / oct[n], f = sh >= 0 ? b << sh : b >> -sh;
-    sidw(7u * (unsigned)vc, (uint8_t)f); sidw(7u * (unsigned)vc + 1, (uint8_t)(f >> 8));
-}
-static void sid_frame(uint32_t f) {             // pctest 4: a tune on the SID, 50 times a second
-    static const uint8_t mel[32] = { 69, 0, 72, 0, 76, 0, 74, 72, 71, 0, 72, 0, 74, 0, 0, 0,
-                                     69, 0, 72, 0, 76, 0, 79, 77, 76, 0, 74, 0, 72, 0, 71, 0 };
-    static const uint8_t root[4] = { 45, 41, 48, 43 };
-    const uint32_t s = f / 6, in = f % 6, ci = (s / 16) % 4;
-    if (f == 0) {
-        sidw(24, 0x1F);                         // low pass, volume 15
-        sidw(23, 0xA2);                         // resonance 10, voice 2 through the filter
-        sidw(5, 0x0A); sidw(6, 0x84);           // the lead: quick attack, sustain 8, release 4
-        sidw(12, 0x08); sidw(13, 0x30);         // the bass
-        sidw(19, 0x06); sidw(20, 0x00);         // the drums
-    }
-    const uint32_t pw = 0x300u + ((f * 24u) & 0x7FFu);   // the lead's pulse width sweeping (PWM)
-    sidw(2, (uint8_t)pw); sidw(3, (uint8_t)(pw >> 8));
-    if (in == 0 && mel[s % 32]) { sid_note(0, mel[s % 32]); sidw(4, 0x40); sidw(4, 0x41); }
-    if (in == 0 && s % 2 == 0) { sid_note(1, root[ci] + (s % 4 == 2 ? 12 : 0)); sidw(11, 0x20); sidw(11, 0x21); }
-    const uint32_t fc = 150u + ((f * 6u) % 900u);   // the bass's cutoff sweeping up, again and again
-    sidw(21, (uint8_t)(fc & 7u)); sidw(22, (uint8_t)(fc >> 3));
-    if (s % 4 == 0 && in < 3) { sid_note(2, 45 - 7 * (int)in); if (!in) { sidw(18, 0x10); sidw(18, 0x11); } }   // a kick: a falling triangle
-    else if (s % 4 == 2 && in == 0) { sidw(14, 0x00); sidw(15, 0x50); sidw(18, 0x80); sidw(18, 0x81); }   // a snare: noise
-    else if (in == 3) sidw(18, 0x10);           // (gate off)
-}
-
 static void heavy_start(void) {
-    for (unsigned vc = 0; vc < 3; vc++) {       // the SID too: all three voices at their busiest (noise and pulse, ring and sync), quiet
-        sidw(7 * vc, 0xFF); sidw(7 * vc + 1, 0xFF); sidw(7 * vc + 2, 0x00); sidw(7 * vc + 3, 0x08);
-        sidw(7 * vc + 5, 0x00); sidw(7 * vc + 6, 0xF0); sidw(7 * vc + 4, 0xC7);
-    }
-    sidw(21, 7); sidw(22, 0xFF); sidw(23, 0xF7); sidw(24, 0x71);   // all through the filter, every mode, volume 1
     for (int left = 0; left < 2; left++) {
         for (unsigned r = 0; r < 6; r++) pcw(left, r, (uint8_t)(r & 1 ? 0 : 1 + r / 2));
         pcw(left, 6, 1); pcw(left, 7, 0x00);        // tone and noise on all three
@@ -471,7 +443,6 @@ void sound_test_poll(void) {                    // core 1, while sound_test_run
         tst_was = m; tst_frame = 0; tst_age = 99; tst_t = tst_d = now;
         tout(0x38FF, 0);
         for (unsigned r = 0; r < 14; r++) psgw(r, r == 7 ? 0x3F : 0);
-        for (unsigned r = 0; r < SID_REGS; r++) sidw(r, 0);
         if (m == 3) { tout(0x3880, 0x05); tout(0x3880, 1); }   // the CTC: a time constant follows, 1 (the CPC's 1 MHz)
         if (m == 2) heavy_start();
     }
@@ -489,7 +460,7 @@ void sound_test_poll(void) {                    // core 1, while sound_test_run
     if ((int32_t)(now - tst_t) >= 0) {
         tst_t += BUS_TICK_HZ / 50u;
         if ((int32_t)(now - tst_t) > (int32_t)(BUS_TICK_HZ / 10)) tst_t = now;
-        if (m == 4) sid_frame(tst_frame++); else tune_frame(tst_frame++, m != 3);
+        tune_frame(tst_frame++, m != 3);
     }
 }
 
@@ -510,11 +481,21 @@ void UB_FAST(sound_poll1)(void) {
         if (due < (int32_t)(8 * TICKS_PER_SAMPLE)) return;                   // (not yet: the usual)
         if (due > (int32_t)SOUND_CATCHUP) s_t = now - SOUND_LAG;              // (far behind: from now)
     } else if (!fill_start(now)) return;
-    for (unsigned k = 0; k < 8 && sound_wr - sound_rd < SOUND_RING; k++) {
-        make_sample(sound_ring[sound_wr % SOUND_RING]);
+    if (SOUND_RING - (sound_wr - sound_rd) < 8) return;   // (the ring full: in a moment)
+    int32_t o4[8][2];
+    memset(o4, 0, sizeof o4);
+    scope_begin();
+    opl4io_block(o4, s_t + 8 * TICKS_PER_SAMPLE);
+    for (unsigned k = 0; k < 8; k++) {
+        int16_t *const s = sound_ring[sound_wr % SOUND_RING];
+        s_k = k;
+        make_sample(s);
+        add_opl(s, o4[k]);
+        if (scope_live) scope_mix(k, s[0] + s[1]);
         __compiler_memory_barrier();
         sound_wr++;
     }
+    scope_end();
     const uint32_t took = bus_now() - now;
     sound_fill_ticks += took;
     if (took > sound_fill_max) sound_fill_max = took;
@@ -542,7 +523,8 @@ void sound_init(void) {
     ay_clock(&chip[AY_PC_R], 2000000);
     ay_clock(&chip[AY_PC_L], 2000000);
     ay_clock(&chip[AY_CARD], 1000000);
-    sid_reset();
+    opl4io_init();
+    opl4io_reset();
     fill_irq = (uint)user_irq_claim_unused(true);
     irq_set_exclusive_handler(fill_irq, sound_fill);
     irq_set_priority(fill_irq, 0x80);           // under the scan-out (0) and over the live rows (0xC0)
@@ -556,15 +538,31 @@ void sound_init(void) {
     ay_clock(&chip[AY_PC_R], 2000000);
     ay_clock(&chip[AY_PC_L], 2000000);
     ay_clock(&chip[AY_CARD], 1000000);
-    sid_reset();
+    opl4io_init();
+    opl4io_reset();
     wq_in = wq_out = 0; s_started = false; jingle_ms = 0xFFFFFFFFu; tone_hz = 0; tone_req = -1; jingle_req = false;
     ppi_a = ppi_c = psg_sel = 0; pc_sel[0] = pc_sel[1] = 0; ctc_tc_next = false;
 }
 void sound_kick(void) {}
+float sound_host_opl4 = 1.0f;
 unsigned sound_host_make(uint32_t now, int16_t *out, unsigned max) {
     unsigned n = 0;
     if (!fill_start(now)) return 0;
-    while (n < max && (int32_t)(now - SOUND_LAG - s_t) >= 0) { make_sample(out + 2 * n); n++; }
+    while (n + 8 <= max && (int32_t)(now - SOUND_LAG - s_t) >= (int32_t)(8 * TICKS_PER_SAMPLE)) {   // (8 at a time, as the card)
+        int32_t o4[8][2];
+        memset(o4, 0, sizeof o4);
+        scope_begin();
+        opl4io_block(o4, s_t + 8 * TICKS_PER_SAMPLE);
+        for (unsigned k = 0; k < 8; k++, n++) {
+            int16_t *const s = out + 2 * n;
+            const int32_t o[2] = { (int32_t)((float)o4[k][0] * sound_host_opl4), (int32_t)((float)o4[k][1] * sound_host_opl4) };
+            s_k = k;
+            make_sample(s);
+            if (scope_live) scope_mix(k, s[0] + s[1] + o4[k][0] + o4[k][1] + s_out);   // (the scope: at the card's level)
+            add_opl(s, o);
+        }
+        scope_end();
+    }
     return n;
 }
 #endif
@@ -573,11 +571,8 @@ void sound_status(char *out, int n) {
     const ay_t *c = &chip[AY_CPC];
     snprintf(out, (size_t)n,
              "HDMI sound %s, jingle %s; made %lu, taken %lu, short %lu, queue full %lu, writes late %lu, loudest %lu\n"
-             "CPC's AY: %02X%02X %02X%02X %02X%02X N%02X M%02X V%02X %02X %02X E%02X%02X S%02X\n"
-             "SID: %02X%02X %02X %02X%02X %02X | %02X%02X %02X %02X%02X %02X | %02X%02X %02X %02X%02X %02X | FC %02X%02X R %02X M %02X\n",
+             "CPC's AY: %02X%02X %02X%02X %02X%02X N%02X M%02X V%02X %02X %02X E%02X%02X S%02X\n",
              sound_hdmi ? "on" : "off (DVI)", sound_jingle_on ? "on" : "off", (unsigned long)sound_made, (unsigned long)sound_rd,
              (unsigned long)sound_under, (unsigned long)sound_wq_full, (unsigned long)sound_wq_late, (unsigned long)sound_peak,
-             c->r[1], c->r[0], c->r[3], c->r[2], c->r[5], c->r[4], c->r[6], c->r[7], c->r[8], c->r[9], c->r[10], c->r[12], c->r[11], c->r[13],
-             sid_reg[1], sid_reg[0], sid_reg[4], sid_reg[3], sid_reg[2], sid_reg[5], sid_reg[8], sid_reg[7], sid_reg[11], sid_reg[10], sid_reg[9], sid_reg[12],
-             sid_reg[15], sid_reg[14], sid_reg[18], sid_reg[17], sid_reg[16], sid_reg[19], sid_reg[22], sid_reg[21], sid_reg[23], sid_reg[24]);
+             c->r[1], c->r[0], c->r[3], c->r[2], c->r[5], c->r[4], c->r[6], c->r[7], c->r[8], c->r[9], c->r[10], c->r[12], c->r[11], c->r[13]);
 }

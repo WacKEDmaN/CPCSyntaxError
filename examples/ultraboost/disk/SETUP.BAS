@@ -41,5 +41,5 @@
 920 DATA 2,"HDMI starts as",2,"the V9990","the CPC's screen","CPC, V9990 when used"
 930 DATA 3,"Start-up logo",1,"off","on"
 
-940 DATA 6,"HDMI sound",1,"off (plain DVI)","on: CPC + PlayCity"
+940 DATA 6,"HDMI sound",1,"off (plain DVI)","on: CPC PlayCity OPL4"
 950 DATA 7,"Start jingle",1,"off","on"

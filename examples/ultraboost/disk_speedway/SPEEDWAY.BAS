@@ -1,7 +1,7 @@
 10 ' SPEEDWAY (speedway.dsk): the track menu. RUN"SPEEDWAY"
 20 ' SWART.BIN sends the title's logo to the card; SWINDY / SWDAYT / SWBATH.BIN: the game (asm/speedway.asm)
 30 MEMORY &3FFF:MODE 2:BORDER 1:INK 0,1:INK 1,24:PAPER 0:PEN 1:CLS
-40 IF INP(&FF7F)<>&55 THEN PRINT "No Ultraboost card answers at &FF7F.":PRINT "Fit the card, then RUN";CHR$(34);"SPEEDWAY";CHR$(34):END
+40 IF INP(&FF5F)<>&55 THEN PRINT "No Ultraboost card answers at &FF5F.":PRINT "Fit the card, then RUN";CHR$(34);"SPEEDWAY";CHR$(34):END
 50 A$="SWART.BIN":|MCRUN,@A$
 60 LOCATE 30,3:PRINT "S P E E D W A Y":LOCATE 20,5:PRINT "Three real tracks, eight cars, fuel, tyres and pit stops"
 70 LOCATE 20,9:PRINT "Choose the track:"

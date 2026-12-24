@@ -16,7 +16,8 @@
 ;;   |GFX[,0]            V9990 on in B1 (and clear it); |GFX,0 turns its display off;
 ;;                       |GFX,16: B1 at 16 bits a dot (BD16: G5 R5 B5, 32768 colours; HDMI shows them all)
 ;;   |GBUF,1             double buffer: moving objects and models draw into the hidden page,
-;;                       everything else into both; |GBUF,0 back to one page
+;;                       everything else into both; |GBUF,2: everything into the hidden page;
+;;                       |GBUF,0 back to one page
 ;;   |GFLIP              show the page just drawn (double buffered), and wait until it is on
 ;;                       screen: once a frame, after |GOBJS / |GMODEL. One page: just the wait
 ;;   |GCLS,c             clear to colour c
@@ -80,26 +81,9 @@
 ;;   |CDIV,a,b,@r        a / b (a real gives the fraction; an integer is rounded as BASIC rounds)
 ;;   |CSQR,n,@r          the square root of n (n >= 0)
 ;;   |COPRO              coprocessor version and status
-;; The card's I2C and SPI ports (3.3 V devices only). A byte is 0-255; @v% is a simple
-;; integer variable; mem is CPC memory (what is sent must be below &C000). Errors print
-;; "No I2C answer" (nobody acknowledged) or "I2C timeout".
-;;   |I2C,khz            the I2C speed (100 or 400; 0 = off). The first I2C command turns it
-;;                       on at 100 kHz
-;;   |I2CW,addr,b1[,b2..] write up to 32 bytes to the device at 7-bit address addr
-;;   |I2CR,addr,@v%      read a byte          |I2CREG,addr,reg,@v%  read register reg
-;;   |I2CWM,addr,mem,n   write n bytes (up to 2048) from mem, in one transaction
-;;   |I2CRM,addr,mem,n[,reg]  read n bytes (up to 1000) into mem (from register reg)
-;;   |I2CSCAN            list the addresses that answer
-;;   |SPI,khz[,mode]     the SPI speed and mode 0-3 (0 khz = off). The first SPI command turns
-;;                       it on at 1000 kHz, mode 0
-;;   |SPICS,level[,cs]   chip select cs (0: CS on GP41, the default; 1: GP46) low (0) or high
-;;   |SPIW,b1[,b2..]     send up to 32 bytes  |SPIX,out,@in%  send a byte, read the one back
-;;   |SPIWM,mem,n        send n bytes from mem |SPIRM,mem,n[,fill]  read n bytes into mem
-;;                       (fill, &FF if not given, is sent for each)
-;;
 ;; Card ports (firmware/src/rom.h): &FF50 ROM number, &FF51/&FF52 offset, &FF53 data
 ;; (auto-increments), &FF54 command (1 MAP, 2 UNMAP), &FF55 status (b0 mapped,
-;; b1 failed, b2 built in), &FF56 free slots, &FF57 slots, &FF7F card ID (&55).
+;; b1 failed, b2 built in), &FF56 free slots, &FF57 slots, &FF5F card ID (&55).
 ;; Coprocessor (firmware/src/copro.h): &FF40 command, &FF41 operands, &FF42 results,
 ;; &FF43 status (b0 BUSY, b1 READY). V9990: &FF63 register data, &FF64 register select.
 ;;
@@ -157,10 +141,6 @@ WS_DONE     equ 17              ; the control code this action completed (&FF no
 WS_TMP      equ 18
 WS_ROMNO    equ 19              ; this ROM's number (the hooks' far calls)
 WS_WIN      equ 20              ; the window: left, right, top, bottom (physical)
-WS_IOADDR   equ 24              ; the I2C / SPI RSXs: the device address
-WS_IOREG    equ 25              ;   the register
-WS_IOHAS    equ 26              ;   1: a register was given
-WS_IOFILL   equ 27              ;   the SPI fill byte
 WS_INT      equ 28              ; |GINT's interrupt handler (int_tmpl, patched): 38 bytes
 WS_VSIZE    equ 66              ; |VSIZE: the vectors' size (0 = 3)
 WS_VD       equ 67              ; the maths RSXs: the vector size now
@@ -192,7 +172,7 @@ P_ROM_CMD   equ &FF54
 P_ROM_STAT  equ &FF55
 P_ROM_FREE  equ &FF56
 P_ROM_SLOTS equ &FF57
-P_CARD_ID   equ &FF7F
+P_CARD_ID   equ &FF5F
 
 CMD_MAP     equ 1
 CMD_UNMAP   equ 2
@@ -241,6 +221,7 @@ C_M_GET     equ &A3
 C_DIRTY     equ &A8
 C_MODEL_DEF equ &B0
 C_DRAW_RESET equ &AE
+C_DRAW_MODE equ &AD
 C_GFX_FLIP  equ &AB
 C_GFX_DBUF  equ &AC
 C_MODEL_DRAW equ &B1
@@ -263,13 +244,6 @@ C_CON_CHAR  equ &C9
 C_CON_SCROLL equ &CA
 C_CON_CLEAR equ &CB
 P_V9990_IRQ equ &FF66
-C_I2C_SETUP equ &E0             ; the I2C and SPI ports
-C_I2C_XFER  equ &E1
-C_SPI_SETUP equ &E8
-C_SPI_CS    equ &E9
-C_SPI_WRITE equ &EA
-C_SPI_READ  equ &EB
-C_SPI_XFER  equ &EC
 C_COS       equ &21
 C_ATAN2     equ &22
 C_FP_DIV    equ &24
@@ -301,6 +275,18 @@ C_RT_DRAW   equ &1E
 C_HDMI      equ &2B             ; shape keep: the HDMI picture's shape
 C_SCREEN    equ &15             ; screen output: what the HDMI output shows
 C_MEM_WRITE equ &80
+C_SONG_PLAY equ &82
+C_SONG_STOP equ &83
+C_SONG_STAT equ &84
+C_SONG_SPACE equ &86
+C_SCOPE     equ &87             ; kind x y w h (2 each): the sound drawn on the V9990
+C_BUS_PUT   equ &E8             ; card(3) cpc(2) n(2) bank -> 1 byte, 0 done
+C_BUS_GET   equ &E9
+C_BUS_FILL  equ &EA             ; cpc(2) n(2) value bank -> 1 byte
+C_BUS_SHOW  equ &EC             ; how page -> 1 byte: 0 done, else the Z80 does it
+C_BUS_LOOK  equ &EB             ; -> 1 byte, then 1: banked RAM
+P_OPL4_FM   equ &FFC4           ; the OPL4: register (+1 its data); +2, +3 the second bank
+P_OPL4_WAVE equ &FF7E           ; its sample part: register (+1 its data)
 C_TEX_DEF   equ &B4             ; textures
 C_TEX_GRAB  equ &B5
 C_MODEL_UV  equ &B3
@@ -344,6 +330,9 @@ C_TRI_PERSP equ &48
         jp rsx_ctext
         jp rsx_tstyle
         jp rsx_cshow
+        jp rsx_bput
+        jp rsx_bget
+        jp rsx_bfill
         jp rsx_glist
         jp rsx_gscroll
         jp rsx_gtri
@@ -470,21 +459,18 @@ C_TRI_PERSP equ &48
         jp rsx_roms
         jp rsx_romload
         jp rsx_romoff
-        jp rsx_i2c
-        jp rsx_i2cw
-        jp rsx_i2cr
-        jp rsx_i2creg
-        jp rsx_i2cwm
-        jp rsx_i2crm
-        jp rsx_i2cscan
-        jp rsx_spi
-        jp rsx_spics
-        jp rsx_spiw
-        jp rsx_spix
-        jp rsx_spiwm
-        jp rsx_spirm
         jp rsx_fractal
         jp rsx_help
+        jp rsx_opl
+        jp rsx_opw
+        jp rsx_fmins
+        jp rsx_fmnote
+        jp rsx_songput
+        jp rsx_song
+        jp rsx_songoff
+        jp rsx_songget
+        jp rsx_bus
+        jp rsx_scope
 
 name_table:
         str "ULTRABOOST"        ; str: bit 7 set on the last character
@@ -521,6 +507,9 @@ name_table:
         str "CTEXT"
         str "TSTYLE"
         str "CSHOW"
+        str "BPUT"
+        str "BGET"
+        str "BFILL"
         str "GLIST"
         str "GSCROLL"
         str "GTRI"
@@ -647,21 +636,18 @@ name_table:
         str "ROMS"
         str "ROMLOAD"
         str "ROMOFF"
-        str "I2C"
-        str "I2CW"
-        str "I2CR"
-        str "I2CREG"
-        str "I2CWM"
-        str "I2CRM"
-        str "I2CSCAN"
-        str "SPI"
-        str "SPICS"
-        str "SPIW"
-        str "SPIX"
-        str "SPIWM"
-        str "SPIRM"
         str "FRACTAL"
         str "HELP"
+        str "OPL"
+        str "OPW"
+        str "FMINS"
+        str "FMNOTE"
+        str "SONGPUT"
+        str "SONG"
+        str "SONGOFF"
+        str "SONGGET"
+        str "BUS"
+        str "SCOPE"
         db 0
 
 ;; ---------------------------------------------------------------- |HELP[,"name"]
@@ -1610,6 +1596,12 @@ rsx_gbuf:
         jr z,gb_op
         ld a,1
 gb_op:  call operand
+        ld a,C_DRAW_MODE        ; 2: plain drawing into the hidden page only (else into both)
+        call command
+        ld a,(ix+0)
+        and 2
+        rrca
+        call operand
         jp wait_idle
 
 ;; draw_reset: the card forgets the last program's objects, models' drawings, SPR_MAP,
@@ -2048,6 +2040,27 @@ cs_go:
         jr z,cs_copy
         ld e,1
 cs_copy:
+        push de
+        call drain
+        ld a,C_BUS_SHOW         ; the card writes it into the screen itself, if it can
+        call command
+        ld a,e
+        inc a
+        ld a,2                  ; everything
+        jr z,cs_how
+        ld a,e
+cs_how: call operand
+        ld a,(iy+WS_DEST)
+        call operand
+        ld bc,P_COPRO_STAT
+cs_wait: in a,(c)               ; (its answer, not BUSY: the raytracer may be at work)
+        and ST_DATA
+        jr z,cs_wait
+        pop de
+        ld bc,P_COPRO_RES
+        in a,(c)
+        or a
+        jr z,cs_back
         push iy
         pop hl
         ld bc,WS_CODE
@@ -4179,444 +4192,6 @@ con_clear:
         ld a,(iy+WS_TMP)
         jp operand
 
-;; ================================================================ the I2C and SPI ports
-;; |I2C,khz
-rsx_i2c:
-        cp 1
-        jp nz,err_params
-        ld a,C_I2C_SETUP
-        call command
-        ld a,(ix+0)
-        call operand
-        ld a,(ix+1)
-        jp operand
-
-;; |SPI,khz[,mode]
-rsx_spi:
-        ld e,0                  ; mode 0
-        cp 1
-        jr z,sp_go
-        cp 2
-        jp nz,err_params
-        ld e,(ix+0)
-sp_go:  call first_param        ; HL -> khz
-        ld a,C_SPI_SETUP
-        call command
-        ld a,(hl)
-        call operand
-        inc hl
-        ld a,(hl)
-        call operand
-        ld a,e
-        jp operand
-
-;; |SPICS,level[,cs]
-rsx_spics:
-        ld e,0                  ; cs 0
-        cp 1
-        jr z,sc_go
-        cp 2
-        jp nz,err_params
-        ld e,(ix+0)
-sc_go:  call first_param        ; HL -> level
-        ld d,(hl)
-        ld a,C_SPI_CS
-        call command
-        ld a,e
-        call operand
-        ld a,d
-        jp operand
-
-;; |SPIW,b1[,b2..b32]
-rsx_spiw:
-        or a
-        jp z,err_params
-        cp 33
-        jp nc,err_params
-        ld e,a
-        call first_param        ; HL -> b1
-        ld a,C_SPI_WRITE
-        call command
-        ld a,e
-        call operand
-        xor a
-        call operand
-;; send_bytes: HL -> a parameter, E = how many: their low bytes, in the order typed
-send_bytes:
-        ld a,(hl)
-        call operand
-        dec hl
-        dec hl
-        dec e
-        jr nz,send_bytes
-        ret
-
-;; |I2CW,addr,b1[,b2..b32]
-rsx_i2cw:
-        cp 2
-        jp c,err_params
-        cp 34
-        jp nc,err_params
-        ld e,a
-        call first_param        ; HL -> addr
-        call io_begin
-        ld a,C_I2C_XFER
-        call command
-        ld a,(hl)
-        call operand            ; addr
-        dec hl
-        dec hl
-        dec e                   ; the bytes
-        ld a,e
-        call operand            ; nw
-        xor a
-        call operand
-        call operand            ; nr = 0
-        call operand
-        call send_bytes
-        jp i2c_status
-
-;; |I2CR,addr,@v% and |I2CREG,addr,reg,@v%
-rsx_i2cr:
-        cp 2
-        jp nz,err_params
-        call int_target
-        ret nc
-        ld a,(ix+2)
-        ld e,0                  ; no register
-        jr ir_go
-rsx_i2creg:
-        cp 3
-        jp nz,err_params
-        call int_target
-        ret nc
-        ld a,(ix+4)
-        ld e,1
-ir_go:  ld d,a                  ; D = addr
-        call io_begin
-        ld a,C_I2C_XFER
-        call command
-        ld a,d
-        call operand            ; addr
-        ld a,e
-        call operand            ; nw: 0 or 1
-        xor a
-        call operand
-        inc a
-        call operand            ; nr = 1
-        xor a
-        call operand
-        dec e
-        jr nz,ir_res            ; no register
-        ld a,(ix+2)
-        call operand            ; the register
-ir_res: call i2c_status
-        ret nz
-        ld bc,P_COPRO_RES
-        in a,(c)
-        jr store_byte
-
-;; |SPIX,out,@in%
-rsx_spix:
-        cp 2
-        jp nz,err_params
-        call int_target
-        ret nc
-        call io_begin
-        ld a,C_SPI_XFER
-        call command
-        ld a,1
-        call operand            ; n = 1
-        xor a
-        call operand
-        ld a,(ix+2)
-        call operand
-        call wait_idle
-        ld bc,P_COPRO_RES
-        in a,(c)
-;; store_byte: A into the integer variable @v% (IX+0) as 0-255
-store_byte:
-        ld l,(ix+0)
-        ld h,(ix+1)
-        ld (hl),a
-        inc hl
-        ld (hl),0
-        ret
-
-;; |I2CSCAN: every address 8-119 (the others are reserved) asked in turn
-rsx_i2cscan:
-        or a
-        jp nz,err_params
-        call io_begin
-        ld hl,msg_i2cscan
-        call print_str
-        ld de,8*256+0           ; D = the address, E = how many answered
-isc_loop:
-        ld a,C_I2C_XFER
-        call command
-        ld a,d
-        call operand
-        xor a
-        call operand            ; nw = 0
-        call operand
-        call operand            ; nr = 0
-        call operand
-        call wait_idle
-        ld bc,P_COPRO_RES
-        in a,(c)
-        or a
-        jr nz,isc_next          ; nobody
-        inc e
-        ld a," "
-        call TXT_OUTPUT
-        ld a,"&"
-        call TXT_OUTPUT
-        ld a,d
-        call print_hex
-isc_next:
-        inc d
-        ld a,d
-        cp 120
-        jr c,isc_loop
-        ld a,e
-        or a
-        ld hl,msg_none
-        call z,print_str
-        ld hl,msg_crlf
-        jp print_str
-
-;; |I2CWM,addr,mem,n
-rsx_i2cwm:
-        cp 3
-        jp nz,err_params
-        ld a,(ix+4)
-        ld (iy+WS_IOADDR),a
-        ld e,(ix+0)
-        ld d,(ix+1)             ; n
-        ld l,(ix+2)
-        ld h,(ix+3)             ; mem
-        ld a,d
-        or e
-        ret z
-        call wm_check
-        ret nc
-        push hl
-        ld hl,2048
-        or a
-        sbc hl,de
-        pop hl
-        jp c,err_arg            ; more than 2048
-        call io_begin
-        ld a,C_I2C_XFER
-        call command
-        ld a,(iy+WS_IOADDR)
-        call operand
-        ld a,e
-        call operand            ; nw
-        ld a,d
-        call operand
-        xor a
-        call operand            ; nr = 0
-        call operand
-        call write_mem
-        jp i2c_status
-
-;; |I2CRM,addr,mem,n[,reg]
-rsx_i2crm:
-        ld (iy+WS_IOHAS),0
-        cp 3
-        jr z,irm_ok
-        cp 4
-        jp nz,err_params
-        ld (iy+WS_IOHAS),1
-        ld c,(ix+0)
-        ld (iy+WS_IOREG),c
-irm_ok: call first_param        ; HL -> addr
-        ld a,(hl)
-        ld (iy+WS_IOADDR),a
-        dec hl
-        dec hl
-        call next_arg           ; DE = mem
-        push de
-        call next_arg           ; DE = n
-        pop hl                  ; HL = mem
-        ld a,d
-        or e
-        ret z
-        call rm_check
-        ret nc
-        push hl
-        ld hl,1000
-        or a
-        sbc hl,de
-        pop hl
-        jp c,err_arg            ; more than 1000
-        call io_begin
-        ld a,C_I2C_XFER
-        call command
-        ld a,(iy+WS_IOADDR)
-        call operand
-        ld a,(iy+WS_IOHAS)
-        call operand            ; nw: 0 or 1
-        xor a
-        call operand
-        ld a,e
-        call operand            ; nr
-        ld a,d
-        call operand
-        ld a,(iy+WS_IOHAS)
-        or a
-        jr z,irm_go
-        ld a,(iy+WS_IOREG)
-        call operand
-irm_go: push hl
-        push de
-        call i2c_status
-        pop de
-        pop hl
-        ret nz
-        jp read_mem
-
-;; |SPIWM,mem,n: in pieces of up to 1024 bytes
-rsx_spiwm:
-        cp 2
-        jp nz,err_params
-        ld e,(ix+0)
-        ld d,(ix+1)             ; n
-        ld l,(ix+2)
-        ld h,(ix+3)             ; mem
-        ld a,d
-        or e
-        ret z
-        call wm_check
-        ret nc
-swm_loop:
-        call io_begin
-        push de                 ; still to send
-        ld a,d
-        cp 4
-        jr c,swm_k              ; under 1024: all of it
-        ld de,1024
-swm_k:  ld a,C_SPI_WRITE
-        call command
-        ld a,e
-        call operand
-        ld a,d
-        call operand
-        push de
-        call write_mem
-        pop bc                  ; sent
-        pop de
-        ex de,hl
-        or a
-        sbc hl,bc
-        ex de,hl                ; DE = what is left
-        ld a,d
-        or e
-        jr nz,swm_loop
-        ret
-
-;; |SPIRM,mem,n[,fill]: in pieces of up to 768 bytes
-rsx_spirm:
-        ld (iy+WS_IOFILL),&FF
-        cp 2
-        jr z,srm_ok
-        cp 3
-        jp nz,err_params
-        ld c,(ix+0)
-        ld (iy+WS_IOFILL),c
-srm_ok: call first_param        ; HL -> mem
-        call next_arg           ; DE = mem
-        push de
-        call next_arg           ; DE = n
-        pop hl
-        ld a,d
-        or e
-        ret z
-        call rm_check
-        ret nc
-srm_loop:
-        call io_begin
-        push de                 ; still to read
-        ld a,d
-        cp 3
-        jr c,srm_k              ; under 768: all of it
-        ld de,768
-srm_k:  ld a,C_SPI_READ
-        call command
-        ld a,e
-        call operand
-        ld a,d
-        call operand
-        ld a,(iy+WS_IOFILL)
-        call operand
-        push de
-        call wait_idle
-        call read_mem
-        pop bc                  ; read
-        pop de
-        ex de,hl
-        or a
-        sbc hl,bc
-        ex de,hl
-        ld a,d
-        or e
-        jr nz,srm_loop
-        ret
-
-;; ---- helpers
-;; io_begin: the coprocessor idle and no old results waiting. Keeps DE, HL.
-io_begin:
-        call wait_idle
-        jp drain
-
-;; next_arg: DE = the parameter at HL; HL -> the next one typed
-next_arg:
-        ld e,(hl)
-        inc hl
-        ld d,(hl)
-        dec hl
-        dec hl
-        dec hl
-        ret
-
-;; int_target: (IX+0) a simple integer variable: Carry set. Otherwise a message, Carry clear
-int_target:
-        ld l,(ix+0)
-        ld h,(ix+1)
-        call num_target
-        ret nc
-        cp FMT_INT
-        scf
-        ret z
-        call err_intvar
-        or a
-        ret
-
-;; i2c_status: wait for the command, then its status byte. Z: done. NZ: the message printed
-;; and the rest of its results dropped
-i2c_status:
-        call wait_idle
-        ld bc,P_COPRO_RES
-        in a,(c)
-        or a
-        ret z
-        push af
-        call drain
-        pop af
-        ld hl,msg_err_i2c
-        dec a
-        jr z,is_msg
-        ld hl,msg_err_i2ct
-is_msg: call print_str
-        or 1                    ; NZ
-        ret
-
-;; write_mem: HL, DE: DE bytes from HL as operands (HL moves on, DE = 0)
-write_mem:
-        ld c,P_COPRO_DATA and &FF
-        ;; fall into out_block
-
 ;; out_block: DE bytes (0: none) from HL to port &FF00+C. Out: HL moves on, DE = 0.
 ;; OUTI takes B down before it writes, so B = 0 makes the port &FFxx: 7 us a byte in
 ;; blocks of 8 (a LD/OUT/INC/DEC DE loop takes 15).
@@ -4663,11 +4238,6 @@ ob_l:   ld b,0
         dec d
         jr nz,ob_l
         ret
-
-;; read_mem: HL, DE: DE result bytes into memory from HL (HL moves on, DE = 0)
-read_mem:
-        ld c,P_COPRO_RES and &FF
-        ;; fall into in_block
 
 ;; in_block: DE bytes (0: none) from port &FF00+C into HL... Out: HL moves on, DE = 0.
 ;; INI takes B down after it reads, so B = &FF each time.
@@ -4734,22 +4304,6 @@ wc_ok:  pop hl
 wc_bad: pop hl
         push hl
         ld hl,msg_err_mem
-        call print_str
-        pop hl
-        or a
-        ret
-
-;; rm_check: HL..HL+DE-1 does not run past &FFFF: Carry set. Otherwise a message, Carry clear
-rm_check:
-        push hl
-        dec de
-        add hl,de
-        inc de
-        pop hl
-        ccf
-        ret c
-        push hl
-        ld hl,msg_err_range
         call print_str
         pop hl
         or a
@@ -5545,6 +5099,552 @@ tl_go:  ld (iy+WS_BY),e
         ld (iy+WS_BN+1),h
         jr tl_lp
 
+;; ---------------------------------------------------------------- the OPL4 and songs
+;; |OPL,reg,value: an FM register (0-511: &100 on is the second bank)
+rsx_opl:
+        cp 2
+        jp nz,err_params
+        ld l,(ix+2)
+        ld h,(ix+3)
+        ld a,(ix+0)
+;; fm_out: FM register HL = A (BC changed)
+fm_out: push af
+        ld bc,P_OPL4_FM
+        bit 0,h
+        jr z,fo_1
+        ld c,(P_OPL4_FM + 2) and &FF
+fo_1:   out (c),l
+        inc c
+        pop af
+        out (c),a
+        ret
+;; |OPW,reg,value: a register of its sample part (0-255)
+rsx_opw:
+        cp 2
+        jp nz,err_params
+        ld hl,&105              ; an OPL4 now, not an OPL3
+        ld a,3
+        call fm_out
+        ld bc,P_OPL4_WAVE
+        ld a,(ix+2)
+        out (c),a
+        inc c
+        ld a,(ix+0)
+        out (c),a
+        ret
+
+;; fm_chan: A = a channel 0-17 -> HL = its register offset (&000-&008, &100-&108), carry clear;
+;; else "Improper argument" printed and carry set
+fm_chan:
+        ld h,0
+        cp 9
+        jr c,fc_1
+        inc h
+        sub 9
+        cp 9
+        jr c,fc_1
+        call err_arg
+        scf
+        ret
+fc_1:   ld l,a
+        or a
+        ret
+;; |FMINS,channel,@i%(0): 11 numbers, an AdLib instrument (an SBI file's order): &20 &40 &60 &80 &E0, each
+;; the modulator's then the carrier's, then &C0
+rsx_fmins:
+        cp 2
+        jp nz,err_params
+        ld a,(ix+2)
+        call fm_chan
+        ret c
+        push hl
+        ld hl,&105              ; an OPL3's 18 channels and 8 waveforms
+        ld a,1
+        call fm_out
+        pop hl
+        ld e,(ix+0)
+        ld d,(ix+1)             ; DE -> the numbers
+        push hl
+        ld a,l                  ; the channel's operators: 0 1 2 8 9 10 16 17 18
+        ld c,0
+fi_1:   cp 3
+        jr c,fi_2
+        sub 3
+        ld b,a
+        ld a,c
+        add a,8
+        ld c,a
+        ld a,b
+        jr fi_1
+fi_2:   add a,c
+        ld l,a
+        ld c,&20                ; the register group
+fi_3:   push bc
+        push hl
+        ld a,l
+        add a,c
+        ld l,a
+        ld a,(de)
+        inc de
+        inc de
+        call fm_out             ; the modulator's
+        inc l
+        inc l
+        inc l
+        ld a,(de)
+        inc de
+        inc de
+        call fm_out             ; the carrier's
+        pop hl
+        pop bc
+        ld a,c
+        add a,&20
+        ld c,a
+        cp &A0
+        jr nz,fi_4
+        ld c,&E0
+fi_4:   or a                    ; (&E0 + &20: done)
+        jr nz,fi_3
+        pop hl
+        ld a,l
+        add a,&C0
+        ld l,a
+        ld a,(de)
+        and 15
+        or &30                  ; both sides
+        jp fm_out
+
+;; |FMNOTE,channel,note: a MIDI note (12-107, 60 middle C), or -1: the key up
+rsx_fmnote:
+        cp 2
+        jp nz,err_params
+        ld a,(ix+2)
+        call fm_chan
+        ret c
+        ld a,l
+        add a,&B0
+        ld l,a
+        xor a
+        call fm_out             ; the key up
+        ld a,(ix+1)
+        rla
+        ret c
+        ld a,(ix+0)
+        cp 108
+        jp nc,err_arg
+        sub 12
+        jp c,err_arg
+        ld d,0                  ; D = octave (the block), A = the note in it
+fn_1:   cp 12
+        jr c,fn_2
+        sub 12
+        inc d
+        jr fn_1
+fn_2:   push hl
+        add a,a
+        ld l,a
+        ld h,0
+        ld bc,fn_table
+        add hl,bc
+        ld e,(hl)
+        inc hl
+        ld a,(hl)               ; AE = the F-number
+        pop hl
+        ld b,a
+        ld a,d
+        add a,a
+        add a,a
+        or b
+        or &20                  ; the key down
+        ld d,a
+        ld a,l
+        sub &10
+        ld l,a
+        ld a,e
+        call fm_out
+        ld a,l
+        add a,&10
+        ld l,a
+        ld a,d
+        jp fm_out
+fn_table:
+        dw 346,367,389,412,436,462,490,519,550,582,617,654
+
+;; ================================================================ the CPC's memory by the bus
+;; The card stops the Z80 for a millisecond at a time and reads or writes the CPC's memory itself
+;; (firmware/src/cpcbus.c). A block is 16K of card memory, 0-191, from &080000; block 255 the canvas.
+;; |BPUT,block,address,n[,bank]     card -> CPC
+;; |BGET,block,address,n[,bank]     CPC -> card (the RAM, whatever ROM is over it)
+rsx_bput:
+        ld d,C_BUS_PUT
+        jr bu_two
+rsx_bget:
+        ld d,C_BUS_GET
+bu_two: call bus_bank           ; E = the bank, IX -> the last of the three
+        ret nc
+        ld a,(ix+5)
+        or a
+        jp nz,err_arg
+        ld a,(ix+4)             ; block: &080000 + 16K * block
+        ld l,a
+        inc a
+        jr z,bu_canvas
+        ld a,l
+        cp 192
+        jp nc,err_arg
+        rrca
+        rrca
+        and &C0
+        ld h,a                  ; the address's middle byte
+        ld a,l
+        rrca
+        rrca
+        and &3F
+        add a,8
+        ld l,a                  ; and its high one
+        jr bu_go
+bu_canvas:
+        ld a,d
+        cp C_BUS_PUT
+        jp nz,err_arg
+        ld a,(iy+WS_CANVAS)
+        cp &FF
+        jp z,err_canvas
+        ld hl,&00FF
+bu_go:  push de
+        push hl
+        call wait_idle
+        call drain
+        pop hl
+        pop de
+        ld a,d
+        call command
+        xor a
+        call operand
+        ld a,h
+        call operand
+        ld a,l
+        call operand
+        call bus_words          ; the address and the length
+bu_end: ld a,e
+        call operand            ; the bank
+;; bus_done: the job's result; 0 done, or why not
+bus_done:
+        call wait_idle
+        ld bc,P_COPRO_RES
+        in a,(c)
+bus_say:
+        or a
+        ret z
+        ld hl,msg_err_bus
+        dec a
+        jr z,bu_msg
+        ld hl,msg_err_inuse
+        dec a
+        jr z,bu_msg
+        ld hl,msg_err_bank
+        dec a
+        jr z,bu_msg
+        ld hl,msg_err_arg
+bu_msg: jp print_str
+
+;; |BFILL,address,n,byte[,bank]
+rsx_bfill:
+        ld d,C_BUS_FILL
+        call bus_bank
+        ret nc
+        push de
+        call wait_idle
+        call drain
+        pop de
+        ld a,d
+        call command
+        inc ix
+        inc ix
+        call bus_words
+        dec ix
+        dec ix
+        ld a,(ix+0)
+        call operand
+        jr bu_end
+
+;; bus_words: (IX+2) then (IX+0) as operands
+bus_words:
+        ld a,(ix+2)
+        call operand
+        ld a,(ix+3)
+        call operand
+        ld a,(ix+0)
+        call operand
+        ld a,(ix+1)
+        jp operand
+
+;; bus_bank: A = 3 parameters: E = 255 (the banking as it is); 4: the last, 0-7, taken off.
+;; Carry clear: neither (said so). Keeps D
+bus_bank:
+        ld e,255
+        cp 3
+        jr z,bb_ok
+        cp 4
+        jr nz,bb_n
+        ld e,(ix+0)
+        ld a,(ix+1)
+        or a
+        jr nz,bb_bad
+        ld a,e
+        cp 8
+        jr nc,bb_bad
+        inc ix
+        inc ix
+bb_ok:  scf
+        ret
+bb_n:   call err_params
+        or a
+        ret
+bb_bad: call err_arg
+        or a
+        ret
+
+;; |BUS[,@r%]: can the card take the bus, and what CPC is it on?
+;; r% = 0: no answer (or in use), 1: 64K, 2: with banked RAM (a 6128)
+rsx_bus:
+        cp 2
+        jp nc,err_params
+        push af
+        call wait_idle
+        call drain
+        ld a,C_BUS_LOOK
+        call command
+        call wait_idle
+        ld bc,P_COPRO_RES
+        in e,(c)
+        in d,(c)
+        pop af
+        or a
+        jr z,bs_say
+        ld a,e
+        or a
+        ld a,0
+        jr nz,bs_put
+        ld a,d
+        inc a
+bs_put: ld e,a
+        ld d,0
+        push ix
+        pop hl
+        jp store_int
+bs_say: ld a,e
+        or a
+        jp nz,bus_say
+        ld hl,msg_bus_64
+        dec d
+        jp nz,print_str
+        ld hl,msg_bus_bank
+        jp print_str
+
+;; |SONGPUT,address,n[,1]: n bytes of a song file (MOD, VGM, VGZ or gzipped) from CPC memory (below &C000)
+;; into the card; with ,1 on after what was put before
+rsx_songput:
+        ld (iy+WS_K),0
+        cp 2
+        jr z,sgp_1
+        cp 3
+        jp nz,err_params
+        ld a,(ix+0)
+        ld (iy+WS_K),a
+        inc ix
+        inc ix
+sgp_1:   ld e,(ix+0)
+        ld d,(ix+1)
+        ld l,(ix+2)
+        ld h,(ix+3)
+        call wm_check
+        ret nc
+        ld a,d
+        or e
+        ret z
+        ld (iy+WS_BS),l
+        ld (iy+WS_BS+1),h
+        ld (iy+WS_BN),e
+        ld (iy+WS_BN+1),d
+        call wait_idle
+        ld a,C_SONG_SPACE       ; -> where in the card's memory
+        call command
+        ld a,e
+        call operand
+        ld a,d
+        call operand
+        ld a,(iy+WS_K)
+        call operand
+        call wait_idle
+        ld bc,P_COPRO_RES
+        in a,(c)
+        ld (iy+WS_BD),a
+        in a,(c)
+        ld (iy+WS_BD+1),a
+        in a,(c)
+        ld (iy+WS_K),a
+        or a
+        jp z,err_full           ; no room
+        call sgp_bus
+        ret z
+sgp_lp:  ld l,(iy+WS_BN)
+        ld h,(iy+WS_BN+1)
+        ld a,h
+        or l
+        ret z
+        ld de,2048
+        or a
+        sbc hl,de
+        jr nc,sgp_go
+        add hl,de
+        ex de,hl
+        ld hl,0
+sgp_go:  ld (iy+WS_BN),l         ; left after this part
+        ld (iy+WS_BN+1),h
+        push de
+        call wait_idle
+        ld a,C_MEM_WRITE
+        call command
+        ld a,(iy+WS_BD)
+        call operand
+        ld a,(iy+WS_BD+1)
+        call operand
+        ld a,(iy+WS_K)
+        call operand
+        pop de
+        push de
+        ld a,e
+        call operand
+        ld a,d
+        call operand
+        ld l,(iy+WS_BS)
+        ld h,(iy+WS_BS+1)
+        call vm_send
+        ld (iy+WS_BS),l
+        ld (iy+WS_BS+1),h
+        pop de
+        ld l,(iy+WS_BD)
+        ld h,(iy+WS_BD+1)
+        add hl,de
+        ld (iy+WS_BD),l
+        ld (iy+WS_BD+1),h
+        jr nc,sgp_lp
+        inc (iy+WS_K)
+        jr sgp_lp
+
+;; sgp_bus: all of it read by the card itself (BUS_GET). Zero: done; not: the Z80 sends it
+sgp_bus: call drain
+        ld a,C_BUS_GET
+        call command
+        push iy
+        pop hl
+        ld de,WS_BD
+        add hl,de
+        ld a,(hl)
+        call operand
+        inc hl
+        ld a,(hl)
+        call operand
+        ld a,(iy+WS_K)
+        call operand
+        ld a,(iy+WS_BS)
+        call operand
+        ld a,(iy+WS_BS+1)
+        call operand
+        ld a,(iy+WS_BN)
+        call operand
+        ld a,(iy+WS_BN+1)
+        call operand
+        ld a,255
+        call operand
+        call wait_idle
+        ld bc,P_COPRO_RES
+        in a,(c)
+        or a
+        ret
+
+;; |SONG: play what |SONGPUT put; it goes on by itself
+rsx_song:
+        or a
+        jp nz,err_params
+        call wait_idle
+        ld a,C_SONG_PLAY
+        call command
+        ld e,6
+sg_1:   xor a                   ; (length 0: what was put)
+        call operand
+        dec e
+        jr nz,sg_1
+        call wait_idle
+        ld bc,P_COPRO_RES
+        in a,(c)
+        or a
+        ret z
+        ld hl,msg_song
+        jp print_str
+msg_song: db "Not a song this card can play",13,10,0
+rsx_songoff:
+        call wait_idle
+        ld a,C_SONG_STOP
+        jp command
+
+;; |SONGGET,@s%: seconds played, -1 when nothing plays
+rsx_songget:
+        cp 1
+        jp nz,err_params
+        ld l,(ix+0)
+        ld h,(ix+1)
+        push hl
+        call num_target
+        pop hl
+        ret nc
+        cp FMT_INT
+        jp nz,err_intvar
+        push hl
+        call wait_idle
+        ld a,C_SONG_STAT
+        call command
+        call wait_idle
+        ld bc,P_COPRO_RES
+        in d,(c)                ; playing
+        in a,(c)
+        in a,(c)
+        in a,(c)
+        in l,(c)
+        in h,(c)
+        ld e,32                 ; (its title: not wanted)
+sgt_1:  in a,(c)
+        dec e
+        jr nz,sgt_1
+        ex de,hl
+        ld a,h
+        or a
+        jr nz,sgt_2
+        ld de,-1
+sgt_2:  pop hl
+        ld (hl),e
+        inc hl
+        ld (hl),d
+        ret
+
+;; |SCOPE,kind[,x,y,w,h]: the card draws the sound on the V9990 by itself, each picture: 1 the wave of
+;; each channel that plays, 2 the spectrum, 3 both, 0 no more. In the box, or the whole screen
+rsx_scope:
+        ld de,C_SCOPE*256+5
+        cp e
+        jp z,words_cmd
+        ld e,1
+        cp e
+        jp nz,err_params
+        call words_cmd
+        ld e,8
+sco_1:  xor a                   ; (w 0: the viewport)
+        call operand
+        dec e
+        jr nz,sco_1
+        ret
+
 ;; tex_def: B = slot, D = w, E = h: TEX_DEF. Carry set: fine; else "Improper argument"
 tex_def:
         push de
@@ -5767,12 +5867,12 @@ msg_err_intvar: db "Use integer variables: @x%",13,10,0
 msg_err_arg:    db "Improper argument",13,10,0
 msg_err_div0:   db "Division by zero",13,10,0
 msg_err_ovf:    db "Overflow",13,10,0
-msg_err_i2c:    db "No I2C answer",13,10,0
-msg_err_i2ct:   db "I2C timeout",13,10,0
+msg_err_bus:    db "The CPC's bus did not answer",13,10,0
+msg_err_inuse:  db "Disc or tape in use",13,10,0
+msg_err_bank:   db "This CPC has no banked RAM",13,10,0
+msg_bus_64:     db "The card can take the bus. 64K CPC",13,10,0
+msg_bus_bank:   db "The card can take the bus. 128K CPC",13,10,0
 msg_err_mem:    db "Memory to send must be below &C000",13,10,0
-msg_err_range:  db "Memory range past &FFFF",13,10,0
-msg_i2cscan:    db "I2C:",0
-msg_none:       db " none",0
 msg_copro1:     db "Coprocessor v",0
 msg_copro2:     db ", status &",0
 msg_crlf:       db 13,10,0

@@ -1,4 +1,4 @@
-10 ' The CPC canvas: the coprocessor draws into card ROM 13, |CSHOW copies it to the screen
+10 ' The CPC canvas: the coprocessor draws into card ROM 13, CSHOW copies it to the screen
 20 MODE 1:PRINT "CPC CANVAS":PRINT
 30 PRINT "The coprocessor draws into card ROM 13"
 40 PRINT "in CPC screen layout. |CSHOW copies it"

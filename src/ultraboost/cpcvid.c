@@ -23,6 +23,7 @@ cpcvid_stats_t cpcvid_stats;
 static uint8_t *ram;                            // the copy of the 64K (card memory)
 static uint8_t crtc[18], crtc_sel;
 static uint8_t ga_pen, ga_mode_req, ga_ram;
+volatile uint8_t cpcvid_ga_rom = 0x81, cpcvid_ga_ram = 0xC0, cpcvid_no_banks;
 static uint16_t pen_cv[17];                     // pens 0-15 and the border (16): colour values (cv_rgb)
 static bool asic_unlocked;
 static uint8_t asic_rmr2, unlock_at;
@@ -440,9 +441,9 @@ void CV_HOT(cpcvid_write)(uint16_t addr, uint8_t data, bool io, uint32_t t) {
             break;
         case 2:
             if (asic_unlocked && (data & 0x20)) asic_rmr2 = data;   // the Plus's RMR2
-            else ga_mode_req = data & 3;
+            else { ga_mode_req = data & 3; cpcvid_ga_rom = data; }
             break;
-        default: ga_ram = data & 7; break;      // (a 464 has no banking: these do nothing there)
+        default: cpcvid_ga_ram = data; ga_ram = cpcvid_no_banks ? 0 : data & 7; break;   // (a 464 has no banking: these do nothing there)
         }
     }
     if (!(addr & 0x4000)) {                     // the CRTC (A14 = 0): A9 A8 = 00 select, 01 write
@@ -469,6 +470,7 @@ void cpcvid_reset(void) {
     for (int i = 0; i < 18; i++) crtc[i] = crtc0[i];
     crtc_sel = 0;
     ga_pen = 0; ga_mode_req = 1; ga_ram = 0; mode = 1;
+    cpcvid_ga_rom = 0x81; cpcvid_ga_ram = 0xC0;
     edges_for[0] = edges_for[1] = 0;
     for (int i = 0; i < 17; i++) pen_cv[i] = 0x1014;    // (black)
     asic_unlocked = false; asic_rmr2 = 0; unlock_at = 0;

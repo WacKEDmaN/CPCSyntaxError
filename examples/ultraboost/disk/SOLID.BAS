@@ -1,11 +1,11 @@
-10 ' Demo: three SOLID 3D shapes on both screens at once. |MFACES gives each model its faces (vertices clockwise seen from outside, a V9990 colour and a CPC ink); the card leaves out the faces turned away and lights the V9990's by their angle
+10 ' Demo: three SOLID 3D shapes on both screens at once. MFACES gives each model its faces (vertices clockwise seen from outside, a V9990 colour and a CPC ink); the card leaves out the faces turned away and lights the V9990's by their angle
 20 MODE 1:PRINT "SOLID (BASIC)":PRINT:PRINT "A cube, a pyramid and an octahedron,":PRINT "solid and lit, on the V9990 AND the":PRINT "CPC screen at once (|MFACES, |BMODEL)."
 30 PRINT:PRINT "Any key stops it.":MEMORY &3FFF:DEFINT A-Z:DIM V(23),E(23),F(47)
 40 FOR M=0 TO 2:READ NV,NE,NF:FOR I=0 TO NV*3-1:READ V(I):NEXT:FOR I=0 TO NE*2-1:READ E(I):NEXT:FOR I=0 TO NF*6-1:READ F(I):NEXT:|MDEF,M,NV,NE,@V(0),@E(0):|MFACES,M,NF,@F(0),1:NEXT
 50 |GFX:MODE 1:INK 0,0:INK 1,24:INK 2,6:INK 3,20:BORDER 0:|CANVAS,13:|CCLS:|GBUF,1:|TSTYLE,0,1,0:N=0:T!=TIME
 60 B=0:C=0:FOR A=0 TO 765 STEP 3
 70 |BMODEL,0,A,B,C,46,112,80,0,1:|BMODEL,1,B,C,A,128,112,80,0,1:|BMODEL,2,C,A,B,210,112,80,0,1
-80 |CSHOW,1:|GFLIP,0:B=B+2:C=C+1:N=N+1:IF N=25 THEN F$="FPS"+STR$(INT(7500/(TIME-T!)))+" ":|GTEXT,0,0,&FF,F$:|CTEXT,0,0,3,F$:N=0:T!=TIME
+80 |CSHOW,1:|GFLIP,0:B=B+2:C=C+1:N=N+1:IF N=25 THEN F$="FPS"+STR$(INT(7500/(TIME-T!)))+" ":|GTEXT,0,0,&FF,@F$:|CTEXT,0,0,3,@F$:N=0:T!=TIME
 90 IF INKEY$<>"" THEN 110
 100 NEXT:GOTO 60
 110 FOR M=0 TO 2:|MFACES,M,0,@F(0):NEXT:|GFX,0:MODE 1:INK 0,1:INK 1,24:INK 2,20:INK 3,6:BORDER 1:CLEAR:RUN"DISC"

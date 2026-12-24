@@ -194,6 +194,19 @@ bool convertImage(const ImgConvert& job, std::string& why, std::vector<std::stri
         }
     }
 
+    // img2cpc -shi (interlaceHardSprites): the sprites in pairs, the first in bits 0-3 and the
+    // second in bits 4-7, under the first one's name; an odd last sprite has pen 0 beside it.
+    if (job.hardwareSprites && job.interlacedSprites) {
+        std::vector<Tile> pairs;
+        for (size_t i = 0; i < tiles.size(); i += 2) {
+            Tile t = std::move(tiles[i]);
+            for (size_t p = 0; p < t.data.size(); p++)
+                t.data[p] = (uint8_t)((t.data[p] & 0x0F) | (i + 1 < tiles.size() ? (tiles[i + 1].data[p] & 0x0F) << 4 : 0));
+            pairs.push_back(std::move(t));
+        }
+        tiles = std::move(pairs);
+    }
+
     const bool masks = job.transparentIndex >= 0 && !job.hardwareSprites;
     const std::string paletteId = base.empty() ? "palette" : base + "_palette";
     const std::string tilesetId = base.empty() ? "tileset" : base + "_tileset";

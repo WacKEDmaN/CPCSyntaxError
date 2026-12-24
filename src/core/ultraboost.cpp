@@ -22,7 +22,6 @@
 #include "cpcvid.h"
 #include "dvi.h"            // (the picture's size on the output: dvi_picture)
 #include "sound.h"
-#include "sidtune.h"          // the card's HDMI sound (sound.c: its chips, the CPC's PSG and PlayCity copied)
 
 // ---------------------------------------------------------------- the host's bus + HAL
 // What bus.c and hal_pico.c are on the card.
@@ -31,17 +30,13 @@ const uint8_t* selectedImage = nullptr;     // the slot rom_addr serves, or none
 bool intLine = false;
 std::vector<rom_builtin_t> builtinTable;
 std::function<long long()> cardClock;
+cpcse::UltraboostCard::BusMaster* cardBus = nullptr;      // the machine, for the card as its bus's master
+bool busMayTake = false;                                // between two instructions (UltraboostCard::advance)
 std::function<long long()> cardMicros;                  // the hardware's microseconds (bus_now: sound.c's clock)
+std::vector<uint8_t> waveRom;                           // Yamaha's YRW801, when the user has one (setWaveRom)
 std::vector<uint8_t> cardMemory(8u * 1024 * 1024, 0);   // the card's PSRAM
 std::vector<uint8_t> cardStore(1024u * 1024u, 0xFF);    // the card's flash store (1 MB)
 std::string cardStoreFile;                              // where it is kept between runs
-// The card's I2C and SPI ports, each with a device on it to test against:
-// I2C: a 24C02-style EEPROM (256 bytes) at address &50; the first byte written sets its
-// pointer, the rest are stored from there, reads come from there (both move it on).
-// SPI: a loopback (MISO joined to MOSI): every byte read is the byte sent.
-constexpr uint8_t kEepromAddr = 0x50;
-std::vector<uint8_t> eeprom(256, 0xFF);
-uint8_t eepromPtr = 0;
 // The frame store dvi.c lends cpcvid on the card (the frame buffer less the CPC's line buffers)
 std::vector<uint8_t> cpcStore(153600 - 2 * (8 + 2 + 1 + 1280 + 2) * 4);
 }
@@ -83,6 +78,7 @@ bool hal_reset_low(void) { return false; }      // the host calls devices_reset(
 long long hal_now_cycles(void) { return cardClock ? cardClock() : 0; }
 void hal_v9990_lock(void) {}
 void hal_v9990_unlock(void) {}
+const uint8_t* hal_wave_rom(void) { return waveRom.size() == 0x200000 ? waveRom.data() : nullptr; }   // (the OPL4's sample ROM)
 uint8_t* hal_card_memory(void) { return cardMemory.data(); }
 uint32_t hal_card_memory_size(void) { return (uint32_t)cardMemory.size(); }
 const uint8_t* hal_store_read(uint32_t offset) { return offset < cardStore.size() ? cardStore.data() + offset : nullptr; }
@@ -93,19 +89,6 @@ bool hal_store_write(uint32_t offset, const uint8_t* data, uint32_t len) {
     return true;
 }
 
-void hal_i2c_setup(uint32_t) {}
-int hal_i2c_xfer(uint8_t addr, const uint8_t* w, uint32_t nw, uint8_t* r, uint32_t nr) {
-    static const bool bare = std::getenv("CPCSE_UB_BARE") != nullptr;   // (a card with nothing fitted)
-    if (addr != kEepromAddr || bare) return 1;  // nobody there: not acknowledged
-    if (nw) {
-        eepromPtr = w[0];
-        for (uint32_t i = 1; i < nw; i++) eeprom[eepromPtr++] = w[i];
-    }
-    for (uint32_t i = 0; i < nr; i++) r[i] = eeprom[eepromPtr++];
-    return 0;
-}
-void hal_spi_setup(uint32_t, uint8_t) {}
-void hal_spi_cs(int, bool) {}
 void hal_dma_fill32(void* dst, uint32_t word, uint32_t words) {   // (the card: a DMA channel)
     uint32_t* d = static_cast<uint32_t*>(dst);
     for (uint32_t i = 0; i < words; i++) d[i] = word;
@@ -114,15 +97,29 @@ void hal_dma_copy32(void* dst, const void* src, uint32_t words) { std::memcpy(ds
 void hal_dma_wait(void) {}
 void hal_dma_copy16(void* dst, const void* src, uint32_t halves) { std::memcpy(dst, src, (size_t)halves * 2); }
 bool hal_dma_busy(void) { return false; }
-void hal_spi_xfer(const uint8_t* w, uint8_t fill, uint8_t* r, uint32_t n) {
-    static const bool bare = std::getenv("CPCSE_UB_BARE") != nullptr;   // nothing on MISO: it reads high
-    if (r) for (uint32_t i = 0; i < n; i++) r[i] = bare ? 0xFF : w ? w[i] : fill;   // the loopback
+
+// The CPC's bus driven by the card (firmware: hal_bus.c), each access 2 us and a bit as there.
+// CPCSE_UB_NOBUS=1: a card without the level shifter (/BUSAK never answers)
+int hal_bus_take(void) {
+    static const bool none = std::getenv("CPCSE_UB_NOBUS") != nullptr;
+    if (none) return 0;
+    if (!busMayTake || !cardBus || !cardBus->hold) return -1;
+    cardBus->hold(true);
+    cardBus->run(1);                    // (the Z80 at the end of its machine cycle)
+    return 1;
 }
+void hal_bus_give(void) { cardBus->hold(false); }
+// 2.6 us each, 5.4 with the CPC's picture on HDMI, as the card does it (the console's "bustest", 2026-12-24)
+static void busTime() { static int n = 0; n += cpcvid_screen ? 54 : 26; cardBus->run(n / 10); n %= 10; }
+void hal_bus_write(uint16_t a, uint8_t d) { cardBus->write(a, d); busTime(); }
+uint8_t hal_bus_read(uint16_t a) { busTime(); return (uint8_t)cardBus->read(a); }
+void hal_bus_out(uint16_t port, uint8_t d) { cardBus->out(port, d); busTime(); }
+bool hal_bus_settle(void) { cardBus->run(5); return true; }   // (the screen model takes each write as it is made)
 }
 
 namespace cpcse {
 
-static bool isCardPort(int port) { return (port & 0xffc0) == 0xff40; }   // &FF40-&FF7F
+static bool isCardPort(int port) { return (port & 0xffc0) == 0xff40 || (port & 0xfffc) == 0xffc4; }   // &FF40-&FF7F, and its OPL4's &FFC4-&FFC7
 
 // The card whose machine's clock the firmware's globals use: the card fitted (powered up) last;
 // each card keeps its own machine's clock (ownClock) to take them back. A machine that is deleted
@@ -136,6 +133,7 @@ UltraboostCard::~UltraboostCard() {
     delete chip;
     if (clockOwner != this) return;
     clockOwner = nullptr;
+    cardBus = nullptr;
     cardClock = nullptr;
     selectedImage = nullptr;
 }
@@ -150,14 +148,16 @@ void UltraboostCard::advance(long long cycles) {
     if (!enabled || !chip) return;
     chip->advanceTo(cycles);
     intLine = chip->intAsserted();      // what stage_all gives hal_set_int (the card's only /INT)
-    sidtune_poll();                     // core 1's: a C64 tune's 6502 code, what is due
     // Core 0 looks for work all the time on the card. The timing model (copro.c) starts each
     // command, and each Mandelbrot row, at the card's own time; until then this returns at once.
+    busMayTake = true;
     copro_task();
+    busMayTake = false;
 }
 
 bool UltraboostCard::v9990Displaying() const { return enabled && chip && chip->displaying() && (chip->reg(8) & 0x80); }
 
+void UltraboostCard::setWaveRom(std::vector<uint8_t> rom) { waveRom = std::move(rom); }
 int UltraboostCard::setRomFolder(const std::string& folder) {
     romFolder = folder;
     images.clear();
@@ -184,6 +184,7 @@ int UltraboostCard::setRomFolder(const std::string& folder) {
 void UltraboostCard::powerUp() {
     cardClock = ownClock;               // this card's machine's clock, whatever machine was made since
     clockOwner = this;
+    cardBus = &busMaster;
     builtinTable.clear();
     for (const Image& i : images)
         builtinTable.push_back({ (uint8_t)i.number, i.name.c_str(), i.data.data(), (uint32_t)i.data.size() });
@@ -195,8 +196,6 @@ void UltraboostCard::powerUp() {
     cardStoreFile = storeFile;
     if (!storeFile.empty()) { std::ifstream f(storeFile, std::ios::binary); if (f) f.read((char*)cardStore.data(), (std::streamsize)cardStore.size()); }
     selectedImage = nullptr;
-    std::fill(eeprom.begin(), eeprom.end(), 0xFF);   // a blank EEPROM at each power-on
-    eepromPtr = 0;
     // The card's V9990, as its firmware makes one (v9990_port.cpp make_chip): its own chip.
     if (!chip) { chip = new ub::V9990(); chip->setEnabled(true); }
     v9990_attach(chip);
@@ -209,9 +208,9 @@ void UltraboostCard::powerUp() {
 
 // The HDMI output's sound up to now: 48 kHz stereo pairs appended to out. The chips the machine plays
 // itself are left out (withCpc false: the CPC's own AY; withPlayCity false: a PlayCity card is fitted).
-void UltraboostCard::hdmiSound(std::vector<int16_t>& out, bool withCpc, bool withPlayCity) {
+void UltraboostCard::hdmiSound(std::vector<int16_t>& out, bool withCpc, bool withPlayCity, double opl4Level) {
     if (!enabled) return;
-    sound_cpc_mix = withCpc; sound_pc_mix = withPlayCity;
+    sound_cpc_mix = withCpc; sound_pc_mix = withPlayCity; sound_host_opl4 = (float)opl4Level;
     int16_t buf[2 * 1024];
     for (unsigned n; (n = sound_host_make(bus_now(), buf, 1024)) > 0; ) out.insert(out.end(), buf, buf + 2 * n);
 }
@@ -238,6 +237,12 @@ int UltraboostCard::readPort(int port) {
     copro_task();                       // core 0
     devices_poll();
     return value;
+}
+
+void UltraboostCard::otherRead(int port, int value) {
+    if (!enabled || (port & 0xc000) != 0xc000) return;
+    const bus_event_t ev{ true, (uint16_t)(port & 0x3fff), (uint8_t)value, eventTicks(microsClock) };
+    devices_event(&ev);
 }
 
 void UltraboostCard::memoryWrite(int address, int value) {

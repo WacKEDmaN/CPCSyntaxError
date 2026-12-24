@@ -8,7 +8,8 @@
 #include "cpcvid.h"
 #include "splash.h"
 #include "sound.h"                     // HDMI sound (the emulator builds it too)
-#include "sidtune.h"
+#include "opl4io.h"
+#include "cpcbus.h"
 
 static bool reset_was_low;
 volatile bool devices_ignore_reset;    // the bench: /RESET not looked at (devices.h)
@@ -26,6 +27,7 @@ void devices_init(void) {
     devices_reset();
     copro_init();                       // power-on only: fonts kept in flash
     cpcvid_init();                      // the CPC's screen copy: cleared
+    cpcbus_init();
 }
 
 void devices_reset(void) {
@@ -37,7 +39,6 @@ void devices_reset(void) {
     v9990_reset();
     cpcvid_reset();
     sound_reset();
-    sidtune_stop();                     // (a C64 tune the card was playing)
     devices_set_int(false);
 }
 
@@ -47,6 +48,7 @@ void devices_reset(void) {
 // floats, so the start-up screen is not tied to it.
 void devices_cpc_booted(void) {
     devices_stats.boots++;
+    cpcbus_booted();
     copro_reset();
     v9990_reset();
     cpcvid_reset();
@@ -65,7 +67,9 @@ void UB_FAST(devices_event)(const bus_event_t *ev) {
         rom_cpc_select(ev->data);       // A13 = 0: upper ROM select (&DFxx), as the CPC decodes it
         return;
     }
+    cpcbus_saw_io(a, ev->data, ev->is_read);
     if (!ev->is_read) sound_io_write(a, ev->data, ev->t);   // the PSG (through the PPI), PlayCity
+    if (ev->is_read && a >= 0x3F7E) opl4io_after_read(a);
     if ((a & 0x3FC0) != 0x3F40) return; // not &FF40-&FF7F
     if (ev->is_read) devices_stats.card_reads++; else devices_stats.card_writes++;
 
@@ -77,20 +81,21 @@ void UB_FAST(devices_event)(const bus_event_t *ev) {
         break;
     case PORT_ROM_MGR:
         if (p < 8) { if (ev->is_read) rom_after_read(p); else rom_write(p, ev->data); }
+        else if (ev->is_read) break;
+        else if (port == PORT_TEST) bus_set_read(PORT_TEST, ev->data);
+        else if (port == PORT_ID && ev->data == BOOT_MARK) devices_cpc_booted();
         break;
     case PORT_V9990_BASE:
         if (ev->is_read) v9990_after_read(p); else v9990_write(p, ev->data);
         break;
-    default:
-        if (port == PORT_TEST && !ev->is_read) bus_set_read(PORT_TEST, ev->data);
-        else if (port == PORT_ID && !ev->is_read && ev->data == BOOT_MARK) devices_cpc_booted();
-        break;
+    default: break;
     }
 }
 
 void UB_FAST(devices_poll)(void) {
     copro_poll();                       // results core 0 made
     v9990_poll();                       // the chip moved on (status, /INT)
+    opl4io_poll();                      // the OPL4's timers
     bool low = hal_reset_low() && !devices_ignore_reset;
     if (low && !reset_was_low) { devices_stats.resets++; devices_reset(); }
     reset_was_low = low;

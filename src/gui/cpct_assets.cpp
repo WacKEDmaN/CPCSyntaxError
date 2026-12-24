@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <sstream>
 
@@ -91,8 +92,10 @@ void readMk(const fs::path& file, Vars& vars, std::vector<Call>& calls) {
         if (hash != std::string::npos) l.erase(hash);
         l = trim(l);
         if (l.empty()) continue;
-        const size_t call = l.find("$(call ");
+        size_t call = l.find("$(call ");
         if (l.rfind("$(eval", 0) == 0 && call != std::string::npos) {
+          // (a line can hold more than one: asteroidCartridge's cartridge.mk)
+          for (; call != std::string::npos; ) {
             // the arguments of $(call ...): commas at depth 0 split them
             size_t i = call + 7;
             int depth = 0;
@@ -112,7 +115,9 @@ void readMk(const fs::path& file, Vars& vars, std::vector<Call>& calls) {
             c.mk = file.u8string();
             c.line = first;
             calls.push_back(c);
-            continue;
+            call = l.find("$(call ", i);
+          }
+          continue;
         }
         // an assignment: NAME op value
         size_t eq = l.find('=');
@@ -227,6 +232,53 @@ std::vector<fs::path> projectMks(const fs::path& root) {
     return mks;
 }
 
+// The CARTRIDGE lines of a project (cfg/modules/cartridge.mk): what goes in which bank. The
+// module's own limits, with its words; `bad` gets the line at fault.
+const int CART_BANK = 16384, CART_BOOT = 256;
+struct CartFile { int bank; std::string file; const Call* call; int offset = 0, size = 0; };
+struct CartPlan { std::string header; int programBanks = 1; std::vector<CartFile> files; };
+CartPlan cartPlan(const std::vector<Call>& calls, const std::function<void(const Call*, const std::string&)>& bad) {
+    CartPlan plan;
+    auto number = [](const std::string& s) { char* e = nullptr; const long v = std::strtol(s.c_str(), &e, 10); return s.empty() || *e || v < 0 || v > 99 ? -1 : (int)v; };
+    for (const Call& c : calls) {
+        if (c.macro != "CARTRIDGE") continue;
+        const auto arg = [&](size_t i) { return i < c.args.size() ? c.args[i] : std::string(); };
+        const std::string cmd = arg(0);
+        if (cmd == "SET_HEADER") plan.header = arg(1);
+        else if (cmd == "PROGRAM_BANKS") {
+            const int n = number(arg(1));
+            if (n < 1 || n > 8) bad(&c, "PROGRAM_BANKS '" + arg(1) + "': 1-8");
+            else if (!plan.files.empty()) bad(&c, "PROGRAM_BANKS must come before ADD_BANK_FILE");
+            else plan.programBanks = n;
+        } else if (cmd == "ADD_BANK_FILE") {
+            const int bank = number(arg(2));
+            if (bank < 1 || bank > 31) bad(&c, "'" + arg(2) + "' is not a valid bank for '" + arg(1) + "': 1-31 (the bank 0 is the boot and the program)");
+            else if (!arg(3).empty() && arg(3) != "LOWER" && arg(3) != "UPPER") bad(&c, "'" + arg(3) + "' is not a valid ROM for '" + arg(1) + "': LOWER or UPPER");
+            else if (bank < plan.programBanks) bad(&c, "bank '" + arg(2) + "' of '" + arg(1) + "' is used by the program (PROGRAM_BANKS " + std::to_string(plan.programBanks) + ")");
+            else if (arg(3) == "LOWER" && bank > 7) bad(&c, "'" + arg(1) + "' is read by the lower ROM: bank '" + arg(2) + "' must be 1-7");
+            else plan.files.push_back({ bank, arg(1), &c });
+        } else bad(&c, "'" + cmd + "' is not a valid command. Valid commands: {ADD_BANK_FILE SET_HEADER PROGRAM_BANKS}");
+    }
+    return plan;
+}
+// Each file's place: one after the other in its bank, in the order of the lines (cpct_mkcart).
+void cartPlaces(CartPlan& plan, const fs::path& root, const std::function<void(const Call*, const std::string&)>& bad) {
+    std::map<int, int> used;
+    std::error_code ec;
+    for (CartFile& f : plan.files) {
+        const uintmax_t size = fs::file_size(root / fs::u8path(f.file), ec);
+        if (ec) { bad(f.call, "Bank " + std::to_string(f.bank) + ": file '" + f.file + "' not found"); continue; }
+        f.offset = used[f.bank];
+        if (size > (uintmax_t)(CART_BANK - f.offset)) {
+            bad(f.call, "Bank " + std::to_string(f.bank) + ": '" + f.file + "' (" + std::to_string(size) + " bytes) does not fit: " + std::to_string(f.offset) +
+                        " bytes already used, " + std::to_string(CART_BANK - f.offset) + " free of " + std::to_string(CART_BANK));
+            continue;
+        }
+        f.size = (int)size;
+        used[f.bank] = f.offset + f.size;
+    }
+}
+
 // make's 16-bit address as cpc2cdt and iDSK read it: 0x hex or decimal; -1 if neither
 int address16(const std::string& s) {
     char* end = nullptr;
@@ -237,6 +289,95 @@ int address16(const std::string& s) {
 }
 
 } // namespace
+
+CartridgeProject cartridgeProject(const std::string& projectRoot, const std::string& cpctFolder, const std::string& projName) {
+    CartridgeProject r;
+    const fs::path root = fs::u8path(projectRoot);
+    Vars vars;
+    vars.v["PROJNAME"] = projName;
+    vars.v["OBJDIR"] = "obj";
+    if (!cpctFolder.empty()) { vars.v["CPCT_PATH"] = cpctFolder + "/"; vars.v["CPCT_SRC"] = cpctFolder + "/src"; }
+    std::vector<Call> ignored;
+    readMk(root / "cfg" / "build_config.mk", vars, ignored);
+    auto var = [&](const char* name, const std::string& fallback) {
+        auto it = vars.v.find(name);
+        return it == vars.v.end() ? fallback : trim(vars.expand(it->second));
+    };
+    const std::string cpr = var("CPR", "");
+    const std::vector<std::string> target = words(var("TARGET", ""));
+    if (cpr.empty() || std::find(target.begin(), target.end(), cpr) == target.end()) return r;
+    r.wanted = true;
+    r.cprPath = (root / fs::u8path(cpr)).u8string();
+    r.crt0Source = (root / fs::u8path(var("CART_CRT0_SRC", "cart/cpct_cart_crt0.s"))).u8string();
+    r.crt0Object = (root / fs::u8path(var("CART_CRT0", var("OBJDIR", "obj") + "/cart/cpct_cart_crt0.rel"))).u8string();
+    return r;
+}
+
+MediaResult makeProjectCartridge(const std::string& projectRoot, const std::string& cpctFolder, const CartridgeProject& project,
+                                 const std::vector<uint8_t>& image, int codeLoc) {
+    MediaResult r;
+    const fs::path root = fs::u8path(projectRoot);
+    auto bad = [&](const Call* c, const std::string& text) {
+        CBuildMessage m;
+        if (c) { m.file = c->mk; m.line = c->line; }
+        m.text = "CARTRIDGE: " + text;
+        r.messages.push_back(m);
+        r.ok = false;
+    };
+    Vars vars;
+    if (!cpctFolder.empty()) { vars.v["CPCT_PATH"] = cpctFolder + "/"; vars.v["CPCT_SRC"] = cpctFolder + "/src"; }
+    std::vector<Call> calls;
+    std::error_code ec;
+    for (const fs::path& mk : projectMks(root)) if (fs::exists(mk, ec)) readMk(mk, vars, calls);
+    CartPlan plan = cartPlan(calls, bad);
+    if (r.ok) cartPlaces(plan, root, bad);
+    if (!r.ok) return r;
+
+    // the program: the start-up code's 256 bytes, then what is at codeLoc
+    if (codeLoc < CART_BOOT) { bad(nullptr, "Z80CODELOC must be at least 0x0100: the boot of the crt0 and the interrupt vectors are below. Change it in cfg/build_config.mk"); return r; }
+    const int length = (int)image.size() - codeLoc;
+    if (length <= 0) { bad(nullptr, "the linked binary does not contain the program"); return r; }
+    const int room = plan.programBanks * CART_BANK - CART_BOOT;
+    if (length > room) {
+        bad(nullptr, "The program does not fit in the " + std::to_string(plan.programBanks) + " bank(s) of the program: " + std::to_string(length) + " bytes, " +
+                     std::to_string(room) + " available after the boot");
+        return r;
+    }
+    for (int a = CART_BOOT; a < codeLoc; a++) if (image[(size_t)a]) { bad(nullptr, "The boot of the crt0 is longer than " + std::to_string(CART_BOOT) + " bytes"); return r; }
+    std::vector<uint8_t> program(image.begin(), image.begin() + CART_BOOT);
+    // image_len of the crt0 (.org 0x3E, 0xFFFF = to be filled in): the length the boot copies
+    if (program[0x3e] == 0xff && program[0x3f] == 0xff) { program[0x3e] = (uint8_t)length; program[0x3f] = (uint8_t)(length >> 8); }
+    program.insert(program.end(), image.begin() + codeLoc, image.end());
+
+    std::map<int, std::vector<uint8_t>> banks;
+    for (size_t at = 0, k = 0; at < program.size(); at += CART_BANK, k++)
+        banks[(int)k].assign(program.begin() + (long)at, program.begin() + (long)std::min(program.size(), at + CART_BANK));
+    for (const CartFile& f : plan.files) {
+        std::ifstream in(root / fs::u8path(f.file), std::ios::binary);
+        const std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (!in || (int)data.size() != f.size) { bad(f.call, "'" + f.file + "' could not be read"); return r; }
+        banks[f.bank].insert(banks[f.bank].end(), data.begin(), data.end());
+    }
+    // the .cpr: RIFF "AMS!", a "cbNN" of 16K for each bank up to the last (RASM's BUILDCPR
+    // writes the unused ones between them too, empty)
+    for (int n = 0, last = banks.rbegin()->first; n < last; n++) banks[n];
+    std::string cpr = "RIFF....AMS!";
+    auto put32 = [&](size_t at, size_t v) { for (int i = 0; i < 4; i++) cpr[at + (size_t)i] = (char)(v >> (8 * i)); };
+    for (auto& [n, data] : banks) {
+        char id[8];
+        std::snprintf(id, sizeof id, "cb%02d", n);
+        cpr += std::string(id, 4) + "....";
+        put32(cpr.size() - 4, CART_BANK);
+        r.log += "cartridge: bank " + std::to_string(n) + (n < plan.programBanks ? " (program)" : "") + ", " + std::to_string(data.size()) + " bytes of " + std::to_string(CART_BANK) + "\n";
+        data.resize(CART_BANK, 0);
+        cpr.append((const char*)data.data(), data.size());
+    }
+    put32(4, cpr.size() - 8);
+    std::ofstream out(fs::u8path(project.cprPath), std::ios::binary);
+    out.write(cpr.data(), (std::streamsize)cpr.size());
+    if (!out) bad(nullptr, "could not write " + project.cprPath);
+    return r;
+}
 
 MediaResult makeProjectMedia(const std::string& projectRoot, const std::string& cpctFolder, const std::string& projName,
                              const std::vector<uint8_t>& bin, int load, int run) {
@@ -394,7 +535,7 @@ AssetResult convertProjectAssets(const std::string& projectRoot, const std::stri
     // module state, with each module's defaults
     std::vector<int> i2sPal = { 1, 24, 20, 6, 26, 0, 2, 8, 10, 12, 14, 16, 18, 22, 24, 16 };  // cpct_img2tileset's
     std::vector<uint32_t> i2sRgb;   // SET_PALETTE_PLUS (used instead of i2sPal when set)
-    bool i2sHs = false;             // SET_IMG_FORMAT spritehardware (img2cpc -sh)
+    bool i2sHs = false, i2sShi = false;   // SET_IMG_FORMAT spritehardware / spritehardwareinterlaced (img2cpc -sh / -shi)
     int i2sMode = 0;
     bool i2sMask = false, i2sBin = false, i2sZg = false, i2sScr = false;
     std::string i2sFolder = "src/", i2sExtra;
@@ -461,7 +602,7 @@ AssetResult convertProjectAssets(const std::string& projectRoot, const std::stri
             else if (cmd == "SET_MASK") i2sMask = arg(1) == "interlaced";
             else if (cmd == "SET_OUTPUT") i2sBin = arg(1) == "bin";
             else if (cmd == "SET_FOLDER") i2sFolder = arg(1);
-            else if (cmd == "SET_IMG_FORMAT") { i2sZg = arg(1) == "zgtiles"; i2sScr = arg(1) == "screen"; i2sHs = arg(1) == "spritehardware"; }
+            else if (cmd == "SET_IMG_FORMAT") { i2sZg = arg(1) == "zgtiles"; i2sScr = arg(1) == "screen"; i2sShi = arg(1) == "spritehardwareinterlaced"; i2sHs = i2sShi || arg(1) == "spritehardware"; }
             else if (cmd == "SET_EXTRAPAR") i2sExtra = arg(1);
             else if (cmd == "CONVERT") {
                 // (file, width, height, name, palette name, tileset name)
@@ -472,6 +613,7 @@ AssetResult convertProjectAssets(const std::string& projectRoot, const std::stri
                 job.firmwarePalette = i2sPal;
                 job.rgbPalette = i2sRgb;
                 job.hardwareSprites = i2sHs;
+                job.interlacedSprites = i2sShi;
                 job.tileW = std::atoi(arg(2).c_str());
                 job.tileH = std::atoi(arg(3).c_str());
                 job.baseName = arg(4);
@@ -538,6 +680,7 @@ AssetResult convertProjectAssets(const std::string& projectRoot, const std::stri
                                  ".h\"\n \nconst u16 " + cid + "[" + std::to_string(rgb.size()) + "] = {\n   " + asic + "\n};\n");
                 note("Plus palette " + cid);
                 r.converted++;
+            } else if (cmd == "SET_SH_INTERLACE") {   // in the module's list of commands, with nothing behind it (2026-11)
             } else problem(&c, "unknown command " + cmd, true);
         } else if (c.macro == "TMX2C" || (c.macro == "TMX2DATA" && arg(0) == "CONVERT")) {
             const bool data = c.macro == "TMX2DATA";
@@ -902,12 +1045,38 @@ AssetResult convertProjectAssets(const std::string& projectRoot, const std::stri
             writeText(outs[0], s);
             note("packed " + std::to_string(files.size()) + " file(s) with " + method + " -> " + outfile + ".s (" + unS + " -> " + czS + " bytes)");
             r.converted++;
-        } else if (c.macro == "CDTMAN" || c.macro == "FILE2SECTOR" || c.macro == "APKMAN") {
-            // the tape and the disc are made after the link (makeProjectMedia); APKMAN packs
+        } else if (c.macro == "CDTMAN" || c.macro == "FILE2SECTOR" || c.macro == "CARTRIDGE" || c.macro == "APKMAN") {
+            // the tape, the disc and the cartridge are made after the link (makeProjectMedia,
+            // makeProjectCartridge; the cartridge's C header below); APKMAN packs
             // an Android APK, which has no use here
         } else {
             problem(&c, "not a step this build knows; left out", false);
         }
+    }
+
+    // CARTRIDGE SET_HEADER (cpct_mkcart -n -H): the place of each file of the banks, for the C
+    // sources; made here, once every file it names is converted.
+    auto cartBad = [&](const Call* c, const std::string& text) { problem(c, text, true); };
+    CartPlan plan = cartPlan(calls, cartBad);
+    if (r.ok) cartPlaces(plan, root, cartBad);
+    if (r.ok && !plan.header.empty()) {
+        std::string h = "// Generated by cpct_mkcart - do not edit\n#ifndef _CART_BANKS_H_\n#define _CART_BANKS_H_\n"
+                        "// For each file: bank, offset in the bank, size, address in the upper ROM (0xC000 + offset)\n";
+        for (const CartFile& f : plan.files) {
+            std::string n = noExt(fs::u8path(f.file).filename().u8string());
+            for (char& ch : n) { ch = (char)std::toupper((unsigned char)ch); if (!((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))) ch = '_'; }
+            char b[64];
+            h += "#define CART_" + n + "_BANK   " + std::to_string(f.bank) + "\n";
+            std::snprintf(b, sizeof b, "_OFS    0x%04X\n", f.offset);
+            h += "#define CART_" + n + b + "#define CART_" + n + "_SIZE   " + std::to_string(f.size) + "\n";
+            std::snprintf(b, sizeof b, "_UPPER  0x%04X\n", 0xc000 + f.offset);
+            h += "#define CART_" + n + b;
+        }
+        h += "#endif\n";
+        const fs::path hFile = root / fs::u8path(plan.header);
+        if (!force && readAll(hFile) == h) r.upToDate++;
+        else if (writeText(hFile, h)) { note("cartridge header " + plan.header); r.converted++; }
+        else problem(nullptr, "could not write " + plan.header, true);
     }
 
     // BIN2C: every .bin under the source folder becomes a .c beside it (cfg/global_functions.mk:

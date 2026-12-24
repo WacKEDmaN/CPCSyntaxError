@@ -6,9 +6,9 @@
 60 PRINT "CPC screen (double buffer); a key: menu":PRINT:PRINT "Press a key":|WAITKEY
 70 MEMORY &3FFF:DEFINT A-Z
 80 ' shape 0 for the V9990 (colours), shape 1 for the CPC (inks)
-90 |SMAP,1,&1C:|SMAP,2,&FC:|SMAP,3,&FF:|SDEF,0,12,12:RESTORE 1000:FOR R=0 TO 11:READ A$:|SROW,0,R,A$:NEXT
-100 |SMAP,1,1:|SMAP,2,2:|SMAP,3,3:|SDEF,1,12,12:RESTORE 1000:FOR R=0 TO 11:READ A$:|SROW,1,R,A$:NEXT
-110 ' each object moves by itself (|OVEL): a loop is just |GOBJS, once a frame
+90 |SMAP,1,&1C:|SMAP,2,&FC:|SMAP,3,&FF:|SDEF,0,12,12:RESTORE 1000:FOR R=0 TO 11:READ A$:|SROW,0,R,@A$:NEXT
+100 |SMAP,1,1:|SMAP,2,2:|SMAP,3,3:|SDEF,1,12,12:RESTORE 1000:FOR R=0 TO 11:READ A$:|SROW,1,R,@A$:NEXT
+110 ' each object moves by itself (OVEL): a loop is just GOBJS, once a frame
 120 |GFX:|MRESET:|GMANDEL,32:FOR I=0 TO 7:|OBJ,I,0,RND*230,RND*180:|OVEL,I,RND*4+1,RND*4-2,0,0,243,199:NEXT
 125 |GBUF,1
 130 |GOBJS:|GFLIP:IF INKEY$="" THEN 130

@@ -39,6 +39,7 @@ RUNS = [  # name, program, keys after the RUN, frames
     ("maths2", "MATHS", " ", 2500),
     ("v9990", "V9990", " ", 6000),
     ("romdemo", "ROMDEMO", " ", 1500),
+    ("bus", "BUS", "", 2600),
     ("cube", "CUBE", "", 2500),
     ("discs", "DISCS", "", 2000),
     ("qix", "QIX", "", 2500),
@@ -77,7 +78,7 @@ RUNS = [  # name, program, keys after the RUN, frames
     ("bricks", "BRICKS", " ", 1500),
     ("bricks_mc", "BRICKSMC", " ", 600),
     ("darkbase", "DARKBASE", " ", 1200),
-    ("raytrace", "RAYTRACE", "1", 900),
+    ("raytrace", "RAYTRACE", "34", 1800),
     ("texcube", "TEXCUBE", "", 900),
     ("vectors", "VECTORS", "", 1500),
     ("setup", "SETUP", "", 900),
@@ -89,7 +90,7 @@ RUNS = [  # name, program, keys after the RUN, frames
 ]
 
 # HDMI black at the end of the run, rightly: they draw on the CPC's screen, or are done
-CPC_ONLY = set("info maths1 maths2 canvas_m0 canvas_m1 canvas_m2 qix qix_mc snake dodge mandel_cpc blobs_cpc "
+CPC_ONLY = set("info bus maths1 maths2 canvas_m0 canvas_m1 canvas_m2 qix qix_mc snake dodge mandel_cpc blobs_cpc "
                "sprites_cpc cube_cpc cube_mc_cpc boing_cpc boing_mc_cpc scroll selftest".split())
 MAP_MOST = 3500
 

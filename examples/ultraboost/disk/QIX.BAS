@@ -1,4 +1,4 @@
-10 ' Demo: bouncing lines on the CPC's own screen, flicker-free with |CSHOW,1
+10 ' Demo: bouncing lines on the CPC's own screen, flicker-free with CSHOW,1
 20 MODE 1:INK 0,0:INK 1,26:INK 2,6:INK 3,18:BORDER 0
 30 PRINT "LINES":PRINT:PRINT "Drawn by the coprocessor into card"
 40 PRINT "ROM 13. |CSHOW,1 copies only the bytes"

@@ -450,6 +450,9 @@ public:
     // firmware and the stack and jumps to it. A GX4000 has no firmware: the ROMs over the program are paged
     // out and the PC set. `how` says which. False with no machine.
     bool startProgram(const std::vector<uint8_t>& bytes, int load, int run, std::string& how);
+    // A built cartridge (a CPCtelera cartridge project's .cpr) put in the slot and started. It is
+    // for the ASIC: a machine without one becomes a 6128 Plus (else a GX4000) first.
+    bool startCartridgeProgram(const std::string& cprPath, std::string& how);
     // The C build's snapshot maker (CToolchain::makeSnapshot): a second machine, apart from
     // the shown one, made from the ROMs of the current model (of a 6128 when the current one
     // has no firmware or is a Plus), taken to the BASIC prompt, the program put in and MC

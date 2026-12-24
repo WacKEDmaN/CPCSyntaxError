@@ -251,6 +251,7 @@ static uint32_t rt_elapsed_us(void) { return (uint32_t)(rt_y >= 0 ? (uint64_t)ha
 #define TM_RT_TEST_US  0.405                    // (the card, 2026-12-07: 0.238 s one ray a dot, 1.815 s eight)
 #define TM_RT_DOT_US   0.238
 #define TM_RT_CDOT_US  0.6                      // (a canvas dot: the nearest ink, cpc_plot; an estimate)
+#define TM_SCOPE_US    125.0                    // (a turn of the scope, 8 lines: 3.1-3.8 ms a picture on the card, 2026-12-24)
 static double rt_band_us(void) {
     const double v = rt_target >= 1 && rt_target <= 3 ? 0 : TM_RT_DOT_US * (double)rt_w / rt_step;
     const double us = 5.0 + TM_RT_TEST_US * rt_band_tests + v + TM_RT_CDOT_US * rt_band_cdots;

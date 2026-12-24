@@ -340,6 +340,7 @@ private:
     // last C build, to start it as Build + run does.
     bool programStarted = false;
     std::vector<uint8_t> lastBytes;
+    std::string lastCartridge;                  // ...or its .cpr, for a cartridge project
     bool pcInProgram() const;                   // the PC in the program's RAM (no ROM over it)
     std::string startForRun();                  // starts the program as Build + run does; how, or "" if it cannot
     std::string displayName() const;

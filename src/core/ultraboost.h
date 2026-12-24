@@ -43,17 +43,27 @@ public:
     // at the next setEnabled(true). Returns the number of images found.
     int setRomFolder(const std::string& folder);
     std::string romFolder;
+    static void setWaveRom(std::vector<uint8_t> rom);   // the OPL4's YRW801 (2 MB), as flashed on the card; before setEnabled(true)
     std::string storeFile;                          // the card's flash store between runs ("" = none)
     void reset();                                   // the CPC's /RESET
 
     bool handlesReadPort(int port) const;           // &FF40-&FF7F while fitted
     int readPort(int port);
+    void otherRead(int port, int value);            // a read of someone else's port (io_rec records those too)
     void writePort(int port, int value);            // every I/O write the CPC makes
     void memoryWrite(int address, int value);       // every memory write (the CPC's screen copy)
     void intEdge();                                 // the Gate Array raised /INT
     void ppiRead(int value);                        // a read of the PPI's port B
     // The card's V9990 to the CPC's time (cycles, 4 MHz T-states), and its /INT staged.
     void advance(long long cycles);
+    // The card on the CPC's bus as its master (/BUSRQ): what the machine does for it, the Z80 stopped.
+    struct BusMaster {
+        std::function<void(bool on)> hold;          // the Z80 stopped, and let go
+        std::function<void(int us)> run;            // the rest of the machine goes on that long
+        std::function<void(int address, int value)> write;
+        std::function<int(int address)> read;
+        std::function<void(int port, int value)> out;
+    } busMaster;
     std::function<long long()> microsClock;         // the hardware's microseconds (the event times)
     // What the card's HDMI output shows (|SCREEN), as 0x00RRGGBB dots; cpc: the CPC's screen
     // whatever is selected. The card's copy of the CPC's 64K (cpcvid.h).
@@ -63,7 +73,7 @@ public:
     // The HDMI output's sound (the firmware's sound.c: the CPC's PSG and PlayCity copied from the writes it
     // sees, and its own chip for the start-up jingle), 48 kHz stereo, up to now; withCpc / withPlayCity:
     // those chips in the mix (left out where the machine plays them itself)
-    void hdmiSound(std::vector<int16_t>& out, bool withCpc, bool withPlayCity);
+    void hdmiSound(std::vector<int16_t>& out, bool withCpc, bool withPlayCity, double opl4Level = 1.0);
     bool hdmiShowsCpc() const;                      // |SCREEN,1: the HDMI output shows the CPC's screen
     bool hdmiShowsSplash() const;                   // the start-up screen (splash.c), until the CPC uses the card
     bool v9990Displaying() const;                   // the card's V9990 is displaying, R#8 DISP on

@@ -51,6 +51,7 @@ GX4000::GX4000() {
     ultraboost = new UltraboostCard();
     ultraboost->attach([this] { return machineCycles + hardwareCyclesAdvanced; });   // (its own V9990: not the GFX9000)
     ultraboost->microsClock = [this] { return ubMicros; };
+    ultraboostBus();
     memory->busWriteHook = [this](int address, int value) { if (ultraboost->enabled) ultraboost->memoryWrite(address, value); };
     opl4 = new Opl4Card();
     playcity = new PlayCity();
@@ -625,7 +626,7 @@ uint32_t GX4000::busDecoders(int port, bool write) {
     if (!write && mouseIf.handlesPort(port)) set(BusDevice::MouseInterface);
     if (v9990->handlesPort(port)) set(BusDevice::Gfx9000);
     if (dac->mode == "amdrum" && high == 0xff) set(BusDevice::AmdrumDac);
-    if (ultraboost->enabled && ((port & 0xffc0) == 0xff40 || (write && (port & 0xe000) == 0xc000))) set(BusDevice::Ultraboost);
+    if (ultraboost->enabled && ((port & 0xffc0) == 0xff40 || (port & 0xfffc) == 0xffc4 || (write && (port & 0xe000) == 0xc000))) set(BusDevice::Ultraboost);
     return m;
 }
 
@@ -1295,6 +1296,15 @@ int GX4000::readPort(int port) {
 }
 
 int GX4000::readPortUntraced(int port) {
+    if (ultraboost->enabled && !ultraboost->handlesReadPort(port)) {
+        const int v = readPortOthers(port);
+        ultraboost->otherRead(port, v);
+        return v;
+    }
+    return readPortOthers(port);
+}
+
+int GX4000::readPortOthers(int port) {
     int value = 0xff;
     int high = (unsigned)port >> 8 & 0xff;
     if (ultraboost->handlesReadPort(port)) return ultraboost->readPort(port);
@@ -1614,6 +1624,66 @@ void GX4000::amsdosTrap() {
     cpu->sp = (cpu->sp + 2) & 0xffff;
 }
 
+// The Ultraboost as the bus's master (/BUSRQ, /BUSAK), between two instructions: the Z80 stopped, the
+// video, sound, disc and the Gate Array's interrupts going on. A referee keeps count of the rules in
+// firmware/src/cpcbus.c: CPCSE_UB_BUSLOG=1 prints it at the end.
+namespace {
+struct BusReferee {
+    long long holds = 0, us = 0, longest = 0, shortestGap = -1, writes = 0, reads = 0, outs = 0;
+    long long lostInts = 0, inDisc = 0, inTape = 0, notPutBack = 0, badPort = 0, outside = 0, driveOn = 0, discWait = 0;
+    void print() const {
+        std::printf("[bus] holds=%lld us=%lld longest=%lld shortest_gap=%lld writes=%lld reads=%lld outs=%lld | "
+                    "lost_ints=%lld in_disc=%lld in_tape=%lld not_put_back=%lld bad_port=%lld outside=%lld drive_on=%lld disc_wait=%lld\n",
+                    holds, us, longest, shortestGap, writes, reads, outs, lostInts, inDisc, inTape, notPutBack, badPort, outside, driveOn, discWait);
+        std::fflush(stdout);
+    }
+};
+BusReferee busReferee;
+}
+void GX4000::ultraboostBus() {
+    static const bool log = std::getenv("CPCSE_UB_BUSLOG") != nullptr;
+    static const bool atEnd = log && std::atexit([] { busReferee.print(); }) == 0;
+    (void)atEnd;
+    struct Held { bool on = false; long long from = 0, last = -1; int ram = 0, pending = -1; bool lower = false, upper = false; };
+    auto h = std::make_shared<Held>();
+    UltraboostCard::BusMaster& b = ultraboost->busMaster;
+    b.hold = [this, h](bool on) {
+        BusReferee& r = busReferee;
+        if (on) {
+            r.holds++;
+            if (fdc->motor) r.driveOn++;       // (allowed: between two transfers)
+            const long long gap = machineCycles / 4 - h->last;
+            if (h->last >= 0 && gap >= 0 && (r.shortestGap < 0 || gap < r.shortestGap)) r.shortestGap = gap;
+            *h = { true, machineCycles / 4, h->last, memory->ramConfig, cpu->pendingInterrupt, memory->lowerEnabled, memory->upperEnabled };
+        } else {
+            const long long us = machineCycles / 4 - h->from;
+            r.us += us; r.longest = std::max(r.longest, us);
+            if (h->ram != memory->ramConfig || h->lower != memory->lowerEnabled || h->upper != memory->upperEnabled) r.notPutBack++;
+            h->on = false; h->last = machineCycles / 4;
+        }
+    };
+    b.run = [this, h](int us) {
+        for (int i = 0; i < us; i++) {
+            const int before = gateArray->interruptCounter;
+            const bool waiting = cpu->pendingInterrupt != -1;
+            crtc->tick(4);
+            machineCycles += 4; busHeldCycles += 4;
+            if (waiting && before == 51 && gateArray->interruptCounter == 0) busReferee.lostInts++;   // (a second one, the first not taken)
+            if (fdc->phase == 2 || fdc->phase == 3) busReferee.inDisc++;
+            if (fdc->phase == 5) busReferee.discWait++;      // (no harm: a command with no bytes yet to come)
+            if (tape->motorOn) busReferee.inTape++;
+        }
+    };
+    b.write = [this, h](int address, int value) { busReferee.writes++; if (!h->on) busReferee.outside++; memory->write(address, value); };
+    b.read = [this, h](int address) { busReferee.reads++; if (!h->on) busReferee.outside++; return memory->read(address) & 0xff; };
+    b.out = [this, h](int port, int value) {
+        busReferee.outs++;
+        if (!h->on) busReferee.outside++;
+        if ((port & 0xc000) != 0x4000) busReferee.badPort++;      // (the Gate Array alone)
+        writePort(port, value);
+    };
+}
+
 int GX4000::stepInstruction() {
     // the timeline: inputs logged for this point of a replay, then the count
     if (instructions >= inputDueAt && onInputDue) onInputDue();
@@ -1824,7 +1894,9 @@ int GX4000::stepInstruction() {
     }
     // The Ultraboost's own V9990 runs on the same clock; its /INT is a level too.
     if (ultraboost->enabled) {
+        busHeldCycles = 0;
         ultraboost->advance(machineCycles);
+        if (busHeldCycles) { cycles += (int)busHeldCycles; lastInstructionSlackT = 0; }
         if (ultraboost->intAsserted() && cpu->pendingInterrupt == -1 && interruptHeldOver == -1) cpu->requestInterrupt(0xff);
     }
     // The OPL4's IRQ (its timers) is a level on /INT too.

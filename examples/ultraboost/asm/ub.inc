@@ -40,6 +40,7 @@ C_OBJ_HIT   equ &9E
 C_M_RESET   equ &A0
 C_M_DRAW    equ &A2
 C_DIRTY     equ &A8
+C_BUS_SHOW  equ &EC
 C_MODEL_FACES equ &B2
 C_SCROLL    equ &B8
 C_P_SHAPE   equ &C1
@@ -478,6 +479,8 @@ canvas_setup:
 ;; it (the card's compact CANVAS_DIRTY list, as the ROM's show_dirty reads it: a lone byte is
 ;; written straight in, a run is copied with LDIR from the canvas ROM), then the CRTC shows it from the next frame flyback.
 ;; Buffer 0 is the screen at &C000, buffer 1 the one at &4000. All registers but IX, IY used.
+;; A card with the CPC's whole bus writes them itself (BUS_SHOW), about 3 us a byte: the list is
+;; for one without.
 ;; show_copy and show_flip are its two halves, for a program with something to do between.
 show:   call show_copy
 show_flip:
@@ -504,9 +507,21 @@ show_copy:
         rlca
         and 1
         xor 1                   ; &C0 -> 0, &40 -> 1
+        ld d,a
         or 2                    ; the compact list
         ld (sh_buf+1),a
         call idle               ; all the drawing done
+        ld a,C_BUS_SHOW
+        call cmd
+        ld a,d
+        call op
+        ld a,(sh_page)
+        call op
+        call idle
+        ld bc,P_RES
+        in a,(c)
+        or a
+        ret z                   ; the card has done it
         ld c,CANVAS_ROM
         call KL_ROM_SELECT      ; the canvas at &C000 for reading; writes go to the RAM
         push bc

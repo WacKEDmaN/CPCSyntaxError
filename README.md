@@ -9,8 +9,11 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
-> **New in 0.27.0:** the Ultraboost preview has **sound on HDMI**, with a SID chip and a player for C64
-> tunes (`sidplay.dsk`). The **M4 board** loads snapshots, keeps game saves and remembers its folder.
+> **New in 0.28.0:** the Ultraboost preview has its own **OPL4**, a **song player** for MOD and VGM files
+> (`music.dsk`) and a sound scope, and it can use the CPC's bus. **CPCtelera cartridge projects** build and run.
+
+> **New in 0.27.0:** the Ultraboost preview has **sound on HDMI**. The **M4 board** loads snapshots, keeps
+> game saves and remembers its folder.
 
 > **New in 0.23.0:** the **Albireo's USB mouse** takes your PC's mouse as the other mouse interfaces do
 > (for SymbOS, put it in Albireo 1, `&FE80`), and recording to an **animated GIF**.
@@ -245,8 +248,9 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   with an HDMI output. The HDMI output is the video monitor, with all the GFX9000 monitor's
   settings (**Video → Ultraboost HDMI monitor**: beside, own window or switched, and the screen
   look). At power-on it shows the card's V9990, black as a real V9990; `|SCREEN,1` shows the CPC's
-  screen. The HDMI output has sound: a SID chip (`&FAC0`), a player for C64 tunes and a copy of the PlayCity.
-  Its commands take the time they take on the card. It is separate from the GFX9000; both use `&FF60-&FF6F`, so fit one or the other.
+  screen. The HDMI output has sound: an OPL4 (`&FFC4` and `&FF7E`), a player for MOD and VGM
+  songs with a scope, and a copy of the PlayCity. The card can also read and write the CPC's memory itself.
+  Its commands take the time they take on the card. It is separate from the GFX9000; both use `&FF60-&FF6F`, so fit one or the other. The same is true for the OPL4 card.
   Documents: [docs/ultraboost](docs/ultraboost/README.md); demos and its ROM source:
   `examples/ultraboost`.
 - **OPL4 sound card** (YMF278B, on the AMSDAP at `&FFC4` and `&FF7E`): 18 FM channels and 24
@@ -383,7 +387,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   - The project's `cfg/*.mk` asset steps run first: images, Tiled maps, Arkos Tracker 3 music,
     packed data (zx0, zx1, zx7b, RLE-WB) and `.bin` files. Plus palettes and Plus hardware
     sprites are made too. **Convert assets** runs all of them again.
-  - All 60 example projects of CPCtelera_next 1.04a build and run.
+  - All 61 example projects of the newest CPCtelera_next build and run, and all 60 of release 1.04a.
+  - A CPCtelera cartridge project makes a `.cpr` file, and the program starts it on a Plus.
   - The library cache and the build's temporary files are in the `cache` folder next to the
     program.
   - SDCC is not included: install it separately. [z88dk](https://z88dk.org) can be the

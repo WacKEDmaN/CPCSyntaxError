@@ -1,4 +1,4 @@
-10 ' Demo: |GCON,1 makes the V9990 a text screen (B3, 512 x 212): the ROM hooks the firmware's text output, so whatever is written on the CPC's screen - PRINT, LIST, windows, PEN and PAPER, scrolling, MODE - shows there too, in 80, 40 or 20 columns
+10 ' Demo: GCON,1 makes the V9990 a text screen (B3, 512 x 212): the ROM hooks the firmware's text output, so whatever is written on the CPC's screen - PRINT, LIST, windows, PEN and PAPER, scrolling, MODE - shows there too, in 80, 40 or 20 columns
 20 MODE 2:PRINT "CONSOLE: the V9990 as a text screen (|GCON)":PRINT:PRINT "Everything written on this screen shows on the V9990 as well, 80 columns in mode 2."
 30 PRINT "Press a key":|WAITKEY:|GCON,1
 40 PRINT "ULTRABOOST CONSOLE - this text is on both screens.":PRINT:FOR I=0 TO 7:PRINT TAB(I*10+1);"Column";I*10+1;:NEXT:PRINT

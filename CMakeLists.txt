@@ -63,8 +63,11 @@ target_sources(cpcse-core PRIVATE
   ${CPCSE_ULTRABOOST_FW}/help_text.c
   ${CPCSE_ULTRABOOST_FW}/splash.c
   ${CPCSE_ULTRABOOST_FW}/sound.c
-  ${CPCSE_ULTRABOOST_FW}/sid.c
-  ${CPCSE_ULTRABOOST_FW}/sidtune.c
+  ${CPCSE_ULTRABOOST_FW}/scope.c
+  ${CPCSE_ULTRABOOST_FW}/opl4.c
+  ${CPCSE_ULTRABOOST_FW}/opl4io.c
+  ${CPCSE_ULTRABOOST_FW}/song.c
+  ${CPCSE_ULTRABOOST_FW}/cpcbus.c
   ${CPCSE_ULTRABOOST_FW}/splash_art.c
   ${CPCSE_ULTRABOOST_FW}/v9990_core.cpp
   ${CPCSE_ULTRABOOST_FW}/v9990_port.cpp

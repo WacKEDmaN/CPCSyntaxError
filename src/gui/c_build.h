@@ -81,6 +81,7 @@ struct CBuildResult {
     std::string project;             // the project's name
     // the images its TARGET asked for (cpct_assets.h, makeProjectMedia); "" = not made
     std::string dskPath, cdtPath, snaPath;
+    std::string cprPath;             // a cartridge (.cpr): the program starts from it, on a Plus or GX4000
     bool discNeeded = false;         // the disc holds the program's data too: run with it in drive A
     std::vector<CSourceLine> lines;  // the C lines' addresses, for stepping by line
     // the bytes after each label in the listings (.ds N, or the bytes of .db / .dw lines):

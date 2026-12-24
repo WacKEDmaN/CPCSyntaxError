@@ -24,7 +24,7 @@
 
 UB_EXTERN_C_BEGIN
 
-#define ROM_SLOTS 3                     // 3 x 16 KB of SRAM: the Ultraboost ROM and two pseudo ROMs
+#define ROM_SLOTS 2                     // 2 x 16 KB of SRAM: the Ultraboost ROM and a pseudo ROM (a third went to the OPL4)
                                         // (a canvas is one). Other ROMs: an external ROM board. (16
                                         // until the V9990's picture took the SRAM: v9990_port.cpp)
 

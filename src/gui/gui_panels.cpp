@@ -1009,18 +1009,20 @@ void GuiShell::sectionExpansions(bool asMenu) {
         if (ImGui::MenuItem("Ultraboost (RP2350B, preview)", nullptr, &ub)) host.setUltraboost(ub);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A preview of the Ultraboost card: upper ROMs, ROM manager &FF50, coprocessor &FF40,\n"
-                              "its own V9990 at &FF60 (HDMI out). Its ROMs show after a reset.\n"
-                              "The GFX9000 is a separate card at the same ports: fit one or the other.");
+                              "its own V9990 at &FF60 (HDMI out), its own OPL4 at &FFC4 and &FF7E. Its ROMs show after a reset.\n"
+                              "The GFX9000 and the OPL4 are separate cards at the same ports: fit one or the other.");
         ImGui::MenuItem("Ultraboost HDMI", nullptr, &panelOpen("Ultraboost HDMI"), host.ultraboostEnabled);
     } else {
         sectionHeading("Graphics cartridge");
         if (checkboxWrapped("GFX9000 (Yamaha V9990 at &FF60)", &gfx)) host.setV9990(gfx);
         if (host.v9990Enabled) { if (after().smallButton("Monitor")) panelOpen("GFX9000") = true; }
         bool ub = host.ultraboostEnabled;
-        if (checkboxWrapped("Ultraboost preview (RP2350B card: upper ROMs, ROM manager &FF50, coprocessor &FF40, its own V9990 at &FF60 with HDMI out; ROMs show after a reset)", &ub)) host.setUltraboost(ub);
+        if (checkboxWrapped("Ultraboost preview (RP2350B card: upper ROMs, ROM manager &FF50, coprocessor &FF40, its own V9990 at &FF60 and OPL4 at &FFC4 with HDMI out; ROMs show after a reset)", &ub)) host.setUltraboost(ub);
         if (host.ultraboostEnabled) { if (after().smallButton("HDMI")) panelOpen("Ultraboost HDMI") = true; }
         if (host.ultraboostEnabled && host.v9990Enabled)
             ImGui::TextColored(kWarn, "The GFX9000 and the Ultraboost both use &FF60-&FF6F: fit one or the other.");
+        if (host.ultraboostEnabled && host.opl4Enabled)
+            ImGui::TextColored(kWarn, "The Ultraboost has its own OPL4 at the same ports (&FFC4-&FFC7, &FF7E-&FF7F): turn the OPL4 card off.");
     }
 
     // THE OPL4: a MoonSound-style card on the AMSDAP
@@ -1801,6 +1803,8 @@ void GuiShell::windowUltraboost() {
         ImGui::EndDisabled();
         if (host.ultraboostEnabled && host.v9990Enabled)
             ImGui::TextColored(kWarn, "A GFX9000 is fitted too: both use &FF60-&FF6F, and the video monitor shows the GFX9000. Fit one or the other.");
+        if (host.ultraboostEnabled && host.opl4Enabled)
+            ImGui::TextColored(kWarn, "An OPL4 card is fitted too: the Ultraboost has its own OPL4 at the same ports. Turn the OPL4 card off.");
         const V9990Picture* pic = host.ultraboostHdmi();
         if (!host.ultraboostEnabled) ImGui::TextDisabled("Not fitted.");
         else if (!pic) ImGui::TextDisabled("No picture.");

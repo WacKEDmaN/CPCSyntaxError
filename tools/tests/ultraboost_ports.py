@@ -67,7 +67,7 @@ MC = [0x0E, 0x0C, 0xCD, 0x0F, 0xB9, 0xC5, 0x21, 0x00, 0xC0, 0x11, 0x20, 0x90,
       0x01, 0x08, 0x00, 0xED, 0xB0, 0xC1, 0xCD, 0x18, 0xB9, 0xC9]
 prog = [
     "10 MEMORY &7FFF",
-    "20 OUT &FF7E,170:POKE &9000,INP(&FF7E):POKE &9001,INP(&FF7F)",
+    "20 OUT &FF5E,170:POKE &9000,INP(&FF5E):POKE &9001,INP(&FF5F)",
     "30 POKE &9002,INP(&FF57):POKE &9003,INP(&FF56)",
     "40 OUT &FF50,12:OUT &FF54,1:POKE &9004,INP(&FF55):POKE &9005,INP(&FF56)",
     "50 OUT &FF51,0:OUT &FF52,0:FOR I=0 TO 7:OUT &FF53,I*3+1:NEXT",
@@ -78,19 +78,19 @@ prog = [
 ]
 print("test 1: ports, ROM manager, pseudo ROM as an upper ROM")
 ram = run("t1_ports_rom", prog, 1500, ["--ultraboost-roms", os.path.join(OUT, "no_roms")])
-check("&FF7E echo (170)", ram[0x9000], 170)
-check("&FF7F card ID (&55)", ram[0x9001], 0x55)
-check("&FF57 slots (3)", ram[0x9002], 3)
-check("&FF56 free before MAP (3)", ram[0x9003], 3)
+check("&FF5E echo (170)", ram[0x9000], 170)
+check("&FF5F card ID (&55)", ram[0x9001], 0x55)
+check("&FF57 slots (2)", ram[0x9002], 2)
+check("&FF56 free before MAP (2)", ram[0x9003], 2)
 check("&FF55 after MAP (mapped)", ram[0x9004], 1)
-check("&FF56 free after MAP (2)", ram[0x9005], 2)
+check("&FF56 free after MAP (1)", ram[0x9005], 1)
 check("&FF53 read back", list(ram[0x9010:0x9018]), [i * 3 + 1 for i in range(8)])
 check("ROM 12 at &C000 via KL ROM SELECT", list(ram[0x9020:0x9028]), [i * 3 + 1 for i in range(8)])
 
 # ---- 2: the same program with the card OFF: nothing answers
 print("test 2: card not fitted")
 ram = run("t2_no_card", prog, 1500)
-check("&FF7F reads &FF", ram[0x9001], 0xFF)
+check("&FF5F reads &FF", ram[0x9001], 0xFF)
 check("ROM 12 is BASIC (no card ROM)", ram[0x9020] != 1, True)
 
 # ---- 3: the built-in Ultraboost ROM (firmware/roms/06_ultraboost.rom) and its RSXs

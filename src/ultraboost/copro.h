@@ -144,11 +144,24 @@ UB_EXTERN_C_BEGIN
 // Card memory
 #define CMD_MEM_WRITE       0x80    // addr(3) count(2) then count data bytes
 #define CMD_MEM_READ        0x81    // addr(3) count(2) -> count bytes (up to 1023)
-// A C64 tune (sidtune.h): the .sid file (PSID or RSID) put in card memory with MEM_WRITE, played by the
-// card itself (its own 6502 code run on the card, the card's SID at Speak&SID's &FAC0 playing it)
-#define CMD_SID_PLAY        0x82    // addr(3) len(3) song(1; 0 the file's own start song) -> 1 byte: 0 playing, 1 not a .sid, 2 no such song, 3 too big
-#define CMD_SID_STOP        0x83    // -
-#define CMD_SID_STATUS      0x84    // - -> 4 bytes: state (0 stopped, 1 playing, 2 failed), why it failed (4 stuck, 5 an instruction it doesn't know), seconds played (2)
+// Song files played by the card itself on its OPL4 (song.h): a MOD (4-8 channels) or a VGM / VGZ (AdLib, OPL3,
+// OPL4), put in card memory with MEM_WRITE and left there while it plays. A gzipped one is unpacked after itself.
+#define CMD_SONG_PLAY       0x82    // addr(3) len(3) (0: what SONG_SPACE gave room for) -> 1 byte: 0 playing, 1 not a file it knows, 2 damaged, 3 too big
+#define CMD_SONG_STOP       0x83    // - : and the OPL4 silent
+#define CMD_SONG_STATUS     0x84    // - -> 38 bytes: state (0 stopped, 1 playing), kind (1 MOD, 2 VGM), position and length (a MOD's), seconds played (2), the title (32, 0-padded)
+#define CMD_SONG_SPACE      0x86    // n(2) more(1) -> 3 bytes: where to put the next n bytes of a song (more 0: a new one), 0 when there is no room
+// The CPC's own memory, the card in control of its bus (cpcbus.h; the Z80 stopped a millisecond at a time).
+// bank: 0-7 with the RAM banking &C0+bank, 255 as it is. -> 1 byte: 0 done, 1 the bus was not given (the
+// level shifter's wires), 2 a disc or the tape was in use, 3 this CPC has no extra RAM, 4 no such card memory
+#define CMD_BUS_PUT         0xE8    // card(3) cpc(2) n(2) bank(1): card memory into the CPC (card &FFxxxx: the canvas, from its byte xxxx)
+#define CMD_BUS_GET         0xE9    // card(3) cpc(2) n(2) bank(1): the CPC's RAM (never a ROM) into card memory (&080000-&37FFFF)
+#define CMD_BUS_FILL        0xEA    // cpc(2) n(2) value(1) bank(1)
+#define CMD_BUS_SHOW        0xEC    // how(1: b0 buffer, b1 all 16K), page(1: &C0, &40): the canvas's bytes changed since that buffer was
+                                    // last shown into the CPC's screen there -> as above. Not 0: nothing lost, and at once:
+                                    // use CANVAS_DIRTY and the Z80 (a card without the bus, a disc being read)
+#define CMD_BUS_LOOK        0xEB    // -> 2 bytes: as above, and 1 when the CPC has banked RAM (a 6128), 0 (a 464 or 664)
+#define CMD_SCOPE           0x87    // kind(2) x y w h (2 each; w 0: the viewport): the sound drawn by the card each picture, until kind 0: 1 each channel's wave, 2 the spectrum, 3 both (8 or 16 bits a dot; it uses the texture copy's SRAM: textured drawing stops it)
+#define CMD_INFLATE         0x85    // from(3) len(3) to(3) -> 3 bytes: a gzip (or deflate) stream in card memory unpacked: its length, 0 if damaged
 
 // Fonts: 8x8, 256 characters, a row a byte, bit 7 = the left dot (the CPC's matrix layout).
 // Font 0 is built in (UB8); fonts 1-7 live in card memory, from FONT_WRITE, and FONT_SAVE keeps
@@ -258,24 +271,6 @@ UB_EXTERN_C_BEGIN
 #define CMD_CON_SCROLL      0xCA    // left right top bottom n paper (n signed: >0 up)
 #define CMD_CON_CLEAR       0xCB    // left right top bottom paper
 #define CMD_CON_CURSOR      0xCC    // col row on
-// The card's I2C and SPI ports (3.3 V only: hal.h, pins.h). Data is raw bytes whatever the
-// format. A command runs to the end on core 0, so a long transfer holds up the V9990 and the
-// DVI picture for that long (1 KB over I2C at 400 kHz: about 25 ms).
-#define CMD_I2C_SETUP       0xE0    // khz(2): the I2C port's speed, 0 = off. Off at power-on: the
-                                    // first I2C_XFER turns it on at 100 kHz
-#define CMD_I2C_XFER        0xE1    // addr nw(2) nr(2), then nw bytes: one transaction to the
-                                    // 7-bit address: nw bytes written, then (a repeated start) nr
-                                    // read, then a stop -> status (0 done, 1 not acknowledged,
-                                    // 2 timeout), then nr bytes (&FF when it failed). nw = nr = 0:
-                                    // the address alone (is anybody there?). nw <= 2048, nr <= 1000
-#define CMD_SPI_SETUP       0xE8    // khz(2) mode(1, 0-3): the SPI port, 0 = off. The first SPI
-                                    // command turns it on at 1000 kHz, mode 0
-#define CMD_SPI_CS          0xE9    // cs level: chip select cs (0 = GP41, 1 = GP46) set to level
-#define CMD_SPI_WRITE       0xEA    // n(2), then n bytes: sent; what comes back is dropped
-#define CMD_SPI_READ        0xEB    // n(2) fill(1) -> n bytes, fill sent for each (n <= 1000)
-#define CMD_SPI_XFER        0xEC    // n(2), then n bytes -> the n bytes read meanwhile (n <= 1000)
-#define COPRO_IO_READ_MAX   1000    // the most bytes one I2C or SPI command reads
-
 // The maths engine: vectors, matrices, quaternions and geometry on BASIC's own numbers.
 // Every input and result is a 5-byte CPC real (fn b7: a one-number result as a BASIC integer
 // instead), worked in double precision. A result too big for its format is clamped and sets
@@ -482,6 +477,9 @@ UB_EXTERN_C_BEGIN
 void copro_reset(void);                         // core 1
 bool copro_idle(void);                          // no command queued or running
 void copro_mem_changed(void);                   // card memory written outside the copro: its SRAM copies dropped
+uint32_t copro_scope_us(void);                  // the scope's last picture: core 0's time
+void copro_scope(int kind);                     // (the console, core 0)
+void *copro_small_scratch(void);                // 4.7K of SRAM to borrow between commands, at no cost (the 3D world's)
 uint8_t *copro_scratch(void);                   // 16K of SRAM to borrow between commands (the texture copy, dropped)
 void copro_write(uint8_t p, uint8_t data);      // core 1, OUT to &FF4p
 void copro_after_read(uint8_t p);               // core 1, after IN from &FF4p
@@ -498,7 +496,7 @@ typedef struct {
     uint32_t queued, results;           // command bytes waiting, result bytes waiting
     uint8_t  status;                    // STATUS as the CPC reads it now
     uint8_t  format;                    // CMD_SET_FORMAT
-    bool     executing, i2c_on, spi_on;
+    bool     executing;
 } copro_debug_t;
 void copro_debug(copro_debug_t *d);
 
@@ -529,6 +527,5 @@ uint32_t copro_fractal_iters(void);   // iterations done so far (all fractals)  
 // the timing model (UB_TIMING_MODEL, the emulator): the DVI pictures core 0 would have finished
 uint32_t copro_tm_display_frame(void);
 bool copro_tm_active(void);
-int  copro_i2c_scan(uint8_t *found, int max);   // the addresses 8-119 that answer
 
 UB_EXTERN_C_END

@@ -192,7 +192,7 @@ public:
     void setDacType(const std::string& type = "none");
     void writePort(int port, int value);
     int readPort(int port);
-    int readPortUntraced(int port);
+    int readPortUntraced(int port), readPortOthers(int port);
     int cpcIoEffectOffset(int offset, const std::string& kind = "generic", int port = 0);
     void advanceHardwareToInstructionOffset(int offset = 0);
     int cpcInstructionCycles(int z80Cycles, bool ioAccessed);
@@ -254,6 +254,8 @@ public:
     // ran it, i.e. after the CPC's rounding to whole usec. cpu->tStates is the Z80's own
     // count and runs ~14% short of this -- it is not a clock for anything outside the CPU.
     long long machineCycles = 0;
+    long long busHeldCycles = 0;        // T-states the Ultraboost had the bus in this step (the Z80 stopped)
+    void ultraboostBus();               // the machine as that card's bus
     long long ubMicros = 0;             // characters (us) the hardware has run: the Ultraboost's event times
     long traceMonitorEdgeBudget = 0;   // diagnostic: log this many monitor frame edges
     long traceGateArrayBudget = 0;     // diagnostic: log this many GATE ARRAY writes

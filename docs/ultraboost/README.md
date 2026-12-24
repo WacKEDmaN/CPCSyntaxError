@@ -17,11 +17,12 @@ The card serves **upper ROMs** and **I/O ports**. The RP2350B emulates the devic
 | Math / 3D coprocessor | &FF40-&FF4F (Ultraboost v7 port map, so `accel_rom.asm` code carries over) |
 | ROM manager (load / edit pseudo ROMs) | &FF50-&FF57 |
 | V9990, GFX9000 compatible | &FF60-&FF6F |
-| Test register (reads back the last byte written) | &FF7E |
-| Card ID (reads &55) | &FF7F |
+| Test register (reads back the last byte written) | &FF5E |
+| Card ID (reads &55) | &FF5F |
+| OPL4 (YMF278B): FM (register, data; the second bank), sample part (register, data) | &FFC4-&FFC7, &FF7E-&FF7F |
 | Reserved (reads &FF) | the rest of &FF40-&FF7F |
 
-No sound. No RAM replacement. No level shifter (tested by the user).
+Its sound goes out on HDMI only. No RAM replacement. No level shifter (tested by the user).
 The V9990 picture goes out on DVI (HSTX, GPIO 12-19). The CPC keeps its own monitor.
 
 ## What is in this repository
@@ -54,16 +55,17 @@ Building the card (every wire, power, the DVI connector, parts, bring-up):
 | 34 | /IORQ | in | PIO1 |
 | 35 | /RD | in | PIO1 |
 | 36 | /WR | in | PIO1 |
-| 37 | /RESET | in | GPIO |
+| 37 | /MREQ | in | GPIO |
 | 38 | /INT | out, open drain | GPIO (V9990 interrupt) |
 | 39 | module LED | out | the module's own red LED (470 ohm, on the module); nothing on the card |
-| 40-43 | SPI port J5 (SPI1: MISO, CS, SCK, MOSI) | | 3.3 V only |
-| 44-45 | I2C port J4 (I2C0: SDA, SCL) | | 3.3 V only, 4.7 kohm pull-ups |
-| 46 | spare GPIO on J5 pin 7 | | 3.3 V only |
+| 40-43 | /BUSRQ, /BUSAK, /NMI, READY | | through the level shifter |
+| 44 | RAMDIS | | through a diode, not fitted yet |
+| 45, 46 | /RESET, BUS RESET | in, out | through the level shifter |
 | 47 | PSRAM CS | | inside the module, do not connect |
 
-CPC wires: A0-A15, D0-D7, /IORQ, /RD, /WR, /ROMEN, ROMDIS, /RESET, /INT = 31, plus +5 V and GND.
-Not used: /MREQ, /M1, RAMDIS, CLK, READY, sound.
+CPC wires: A0-A15, D0-D7, /IORQ, /RD, /WR, /MREQ, /ROMEN, ROMDIS, /INT straight; /BUSRQ, /BUSAK, /NMI, READY,
+/RESET, BUS RESET through a level shifter; RAMDIS through a diode. Plus +5 V and GND.
+Not used: /M1, /RFSH, /HALT, /RAMRD, CLK, sound. The plan: `FULL_BUS_PLAN.md`.
 
 ### Why this order
 
@@ -78,7 +80,8 @@ Not used: /MREQ, /M1, RAMDIS, CLK, READY, sound.
 
 ## Bus engine
 
-No CPU core is in any bus cycle. PIO state machines and DMA do it all.
+No CPU core is in any of the Z80's bus cycles. PIO state machines and DMA do it all. (The card's own cycles, when it
+has taken the bus, are made by core 0: `hal_bus.c`.)
 
 | Block | State machine | Job |
 |---|---|---|
@@ -87,7 +90,7 @@ No CPU core is in any bus cycle. PIO state machines and DMA do it all.
 | PIO1 (base 16) | `io_strobe` | I/O cycles with A15 = A14 = 1: find read or write, signal PIO2 and PIO0, push a tag |
 | PIO1 | `romdis` | ROMDIS = A15; runs only while a card ROM is selected (stopped with ROMDIS released) |
 | PIO1 | `wr_strobe` | Every /WR (memory or I/O): signal PIO2, push A14, A15 and /IORQ |
-| PIO2 (base 0) | `io_read_addr` | On a read of &FF40-&FF7F, push `&io_read_table[port]` |
+| PIO2 (base 0) | `io_read_addr` | On a read of &FF40-&FF7F or &FFC4-&FFC7, push `&io_read_table[port]` |
 | PIO2 | `io_rec` | Raw sample of GPIO 0-31 for every I/O event (address + data) |
 | PIO2 | `wr_rec` | Raw sample of GPIO 0-31 for every write (A0-A13, D0-D7) |
 
@@ -210,7 +213,7 @@ code carries over. Changes:
 - **STATUS b4 HIGH (new):** the command queue is over 7/8 full; a program sending many commands
   without waiting (`|GLIST`) waits for it to clear, since a command that does not fit is dropped
   (QFULL).
-- **STATUS b6 DATA (new):** result bytes are waiting at &FF42. Version 2.7 (2.6: the I2C and SPI ports; 2.7: the maths engine and perspective-correct textures).
+- **STATUS b6 DATA (new):** result bytes are waiting at &FF42. Version 2.7 (2.7: the maths engine and perspective-correct textures).
 - **Fixed (v7):** the CPC pixel packing. Measured with BASIC's own PLOT: in mode 0 the left
   dot's ink bits 0,1,2,3 are byte bits 7,3,5,1 and the right dot's 6,2,4,0; in mode 1 dot n has
   ink bit 0 in byte bit 7-n and ink bit 1 in bit 3-n. v7 had mode 0 mixed up and mode 1's two
@@ -987,45 +990,6 @@ sprites. The CPC screen keeps the hits and the frame rate.
 
 CONSOLE shows PRINT, PEN and PAPER, a window of its own, scrolling, and modes 2, 1 and 0.
 
-## The I2C and SPI ports
-
-The card brings its spare pins out on two headers (3.3 V devices only; wiring in
-`hardware/HARDWARE.md`): J4, I2C (I2C0: SDA GP44, SCL GP45, 4.7 kohm pull-ups) and J5, SPI
-(SPI1: MISO GP40, SCK GP42, MOSI GP43, chip selects GP41 and GP46). The ROM drives them:
-
-| RSX | Does |
-|---|---|
-| `\|I2C,khz` | The I2C speed (100 or 400; 0 = off). The first I2C command turns it on at 100 kHz |
-| `\|I2CW,addr,b1[,b2...]` | Write up to 32 bytes to the device at 7-bit address `addr`, in one transaction |
-| `\|I2CR,addr,@v%` | Read a byte |
-| `\|I2CREG,addr,reg,@v%` | Read register `reg` (written, then a repeated start, then read) |
-| `\|I2CWM,addr,mem,n` | Write n bytes (up to 2048) from CPC memory, in one transaction |
-| `\|I2CRM,addr,mem,n[,reg]` | Read n bytes (up to 1000) into memory, from register `reg` if given |
-| `\|I2CSCAN` | List the addresses that answer (8-119) |
-| `\|SPI,khz[,mode]` | The SPI speed and mode 0-3 (0 khz = off). The first SPI command turns it on at 1000 kHz, mode 0 |
-| `\|SPICS,level[,cs]` | Chip select `cs` (0 = GP41, the default; 1 = GP46) low (0, selected) or high |
-| `\|SPIW,b1[,b2...]` | Send up to 32 bytes |
-| `\|SPIX,out,@in%` | Send a byte, and read the one that came back |
-| `\|SPIWM,mem,n` / `\|SPIRM,mem,n[,fill]` | Send n bytes from memory / read n bytes into memory (`fill`, &FF if not given, is sent for each). Any length, in pieces |
-
-- **Errors:** "No I2C answer" (nobody acknowledged: the variable is left as it was) or "I2C
-  timeout". Memory that is sent must be below &C000 (this ROM covers &C000-&FFFF while an RSX
-  runs); memory read into can be anywhere.
-- **Chip selects** are plain outputs, set only by `|SPICS`, so one selection can cover several
-  commands. Both go high (not selected) at the CPC's reset.
-- **Coprocessor commands** (for machine code; raw bytes whatever the format): `I2C_SETUP` &E0
-  khz(2); `I2C_XFER` &E1 addr nw(2) nr(2), then nw bytes -> status (0 done, 1 not acknowledged,
-  2 timeout) and nr bytes; `SPI_SETUP` &E8 khz(2) mode; `SPI_CS` &E9 cs level; `SPI_WRITE` &EA
-  n(2) bytes; `SPI_READ` &EB n(2) fill -> n bytes; `SPI_XFER` &EC n(2) bytes -> n bytes. One
-  command reads at most 1000 bytes.
-- **Timing:** a command runs to the end on core 0, which also runs the V9990 and the DVI
-  picture, so a long transfer holds those up for its length (1 KB over I2C at 400 kHz: about
-  25 ms).
-- **In the emulator:** a 256-byte EEPROM (24C02 style) answers at I2C address &50, and the SPI
-  port is looped back (each byte read is the byte sent). SELFTEST checks both. On a card with
-  nothing fitted those tests show SKIP, not FAIL (nothing answers at &50; SPI not looped back:
-  wire MOSI to MISO to test it). `CPCSE_UB_BARE=1` makes the emulator such a card.
-
 ## The maths engine and textures (coprocessor 2.7)
 
 A vector, matrix and geometry engine for 3D work, in double precision on the card. It takes
@@ -1150,30 +1114,43 @@ Measured in the emulator (BASIC's TIME, 1/300 s):
 (Before the compact list. With it, CCUBE.BAS's cube runs at 24 frames a second and QIXMC's two
 sets of 20 lines at 38.)
 
-### DMA through /BUSRQ: possible, at a hardware cost
+### The card writes the screen itself (/BUSRQ)
 
-The card could write the CPC's RAM itself: pull /BUSRQ, wait for the Z80 to let go of the bus
-(/BUSAK, at the end of its current machine cycle), then drive A0-A15, D0-D7, /MREQ and /WR, and
-the Gate Array does each write in its CPU slot.
+With the level shifter wired (`hardware/HARDWARE.md`, "The full bus") the card stops the Z80 for up to 1 ms at a time and
+reads or writes the CPC's memory on its own, 2.6 us a byte. The Z80 runs for 250 us at least in between, so its
+interrupts, music and `TIME` go on. How, and the rules it keeps: `FULL_BUS_PLAN.md`.
 
-- **Gain:** about 1-1.25 us a byte (the Gate Array takes a CPU access once a microsecond, and
-  with no CLOCK pin the card has to hold each write for a full slot). A full 16K in about 20 ms
-  (one frame) instead of 113 ms, and changed bytes faster still, with no Z80 code at all.
-- **Pins:** /BUSRQ (out, open drain), /MREQ (in and out) and, best, /BUSAK (in). All three see
-  5 V, so they need 5 V tolerant pins, and **none is free**: GPIO39, the only one off the bus,
-  carries the module's own LED (470 ohm to GND, on the module). The card would need a board
-  change: for example /MREQ on GPIO39 with that LED taken off the module, /BUSRQ on a 3.3 V pin through a
-  series resistor or a small open-drain buffer, and /BUSAK replaced by a fixed wait of about
-  10 us.
-- **Side effects:** the Z80 stops while the card holds the bus; the Gate Array's interrupt
-  waits until it is let go (taken late, not lost), so the firmware's 300 Hz ticker and the
-  keyboard scan pause for the transfer.
-- **Not testable yet:** the timing against the Gate Array has to be tried on a real CPC, and
-  the emulator does not model a bus master (it can be added).
+`|CSHOW` uses it without being asked (`BUS_SHOW`, &EC; the MC programs' `show_copy` in `asm/ub.inc` too). When the bus
+doesn't answer, or a disc is being read, the Z80 copies as described above. CPC screens a second, in the emulator at
+the card's measured speeds (`emulator-tests/rate_test.py`):
 
-Recommendation: the changed-bytes copy and the double buffer get most of the benefit now, with
-no hardware change. If the next board revision can give two more 5 V pins, add /BUSRQ and /MREQ
-and DMA becomes a firmware feature.
+| Program | Z80 copies | Card copies |
+|---|---|---|
+| QIX | 16.6 | 16.6 |
+| QIXMC | 46.8 | 50.0 |
+| CCUBE | 24.5 | 25.0 |
+| CUBEMC | 25.0 | 50.0 |
+| BOING | 16.3 | 16.6 |
+| BOINGMC | 49.9 | 50.0 |
+| BLOBS | 25.0 | 50.0 |
+| DUAL | 16.4 | 24.4 |
+| DUALMC | 24.9 | 50.0 |
+| SOLID | 16.4 | 17.8 |
+| SOLIDMC | 24.1 | 44.7 |
+| SPRITES | 50.0 | 50.0 |
+
+(Programs already at one or two CPC frames a picture, or waiting for BASIC, gain little.)
+
+| RSX | Does |
+|---|---|
+| `\|BPUT,block,address,n[,bank]` | n bytes of the card's memory into the CPC's. block 0-191: 16K of card memory each (32 on are `\|SONGPUT`'s too, 128 on the Z buffer and textures); 255 the canvas |
+| `\|BGET,block,address,n[,bank]` | n bytes of the CPC's RAM into a block: always the RAM, whatever ROM is over it |
+| `\|BFILL,address,n,byte[,bank]` | n bytes of the CPC's memory filled |
+| `\|BUS[,@r%]` | Can the card take the bus? r% = 0 no, 1 a 64K CPC (464, 664), 2 one with banked RAM (6128) |
+
+bank 0-7: with the RAM banking `&C0+bank`, put back afterwards (a 464 or 664 says "This CPC has no banked RAM"); without
+it, memory as the program has it. 16K takes 55 to 67 ms, depending on the V9990 picture shown (113 ms with
+the CPC's picture on HDMI). `|SONGPUT` reads its file this way too, and `RUN"BUS"` plays a film of 12 whole screens.
 
 ## HDMI out (DVI)
 
@@ -1270,22 +1247,14 @@ AVI and audio InfoFrames a monitor needs. What it plays:
   The CPC's speaker and socket still play as always; HDMI gets its own copy.
 - **PlayCity**: two more AYs at &F884/&F984 (right) and &F888/&F988 (left), clocked by the CTC's channel 0
   (&F880; 2 MHz at the start), as the real card. Programs written for the PlayCity play on HDMI without one.
-- **A SID** (the C64's MOS 6581/8580), as a Speak&SID has it: register n (the C64's &D400 + n) at &FAC0 + n
-  (&FAC0-&FADC), clocked at 1 MHz, in the middle. Made in software (`sid.c`): three voices with triangle,
-  sawtooth, pulse and noise (combined waveforms as their AND), ring modulation and hard sync, the ADSR envelopes
-  with the chip's own rates and exponential decay, and the filter (low, band and high pass, resonance; the 8580's
-  straight cutoff curve), the volume and voice 3 off. Its registers can't be read back (OSC3, ENV3, the paddles),
-  and the 6581's own quirks aren't there. Programs written for Speak&SID play on HDMI without one; with one
-  fitted, HDMI gets a copy, as for PlayCity. From BASIC, a 440 Hz square wave:
-  `OUT &FAD8,15:OUT &FAC0,&D6:OUT &FAC1,&1C:OUT &FAC3,8:OUT &FAC6,&F0:OUT &FAC4,&41`.
+- **An OPL4** (Yamaha's YMF278B, as on the MoonSound and the CPC's AMSDAP): see the next section.
 - **The start-up jingle** with the logo (setting 7; `jingle` on the USB console plays it again).
 
 The writes reach the sound 300 us late, in time order (each one keeps the bus time it was made at), so a program's
 sample tricks (digi-drums, fast volume changes) come through. Off (`|CFG,6,0`), the card sends DVI as before, for
 a monitor that won't take HDMI's packets. On the USB console: `sound` (what it is doing, and the sample maker's share
 of core 0), `sound 0|1`, `tone [hz]`, and `pctest 1|2|3` (0 off), which writes PlayCity and the PSG through the same
-path the bus does: 1 a tune, 2 the heaviest load (the SID's three voices too), 3 the tune with PlayCity at 1 MHz
-(the CTC's time constant 1), 4 a tune on the SID.
+path the bus does: 1 a tune, 2 the heaviest load, 3 the tune with PlayCity at 1 MHz (the CTC's time constant 1).
 
 Where the work is done: core 0 draws (the V9990, the coprocessor), so the sound is made on core 1, which only
 follows the bus. Core 1 makes the samples (eight at a time, when due) and also encodes the audio packets as data
@@ -1293,56 +1262,95 @@ islands ready to send (a few ahead: on picture lines the island's sync levels ne
 on core 0 only copies one into a line's blanking. What it costs (measured 2026-12-22, `wbench`'s 3D world drawn with
 the V9990's picture on HDMI): the drawing takes 2.8% longer with HDMI sound on than with plain DVI, the same with
 nothing playing, a PlayCity tune or all nine channels at their busiest (it was 13%, 28% and 38% with it all on core 0).
-On core 1 it takes about 9% with nothing playing, 19% with the PlayCity tune, 16% with the SID tune, 29% with all
-nine AY channels and the SID's three at their busiest (the console's `sound`); core
+On core 1 it takes about 9% with nothing playing, 19% with the PlayCity tune, and the OPL4's work on top
+while it plays (the console's `sound`); core
 1's stack held 508 of its 1024 bytes at the most. No sample was short and no line late in any of them; at start-up
 about 30 ms go out silent while the ring fills. `|CFG,6,0` gives all of it back. (`sound core 0` makes the samples on
 core 0 again, by an interrupt every 16 lines, to compare.)
 
 The emulator plays the same sound (the card's own `sound.c`), as the "Ultraboost HDMI" source in its sound
-levels: the jingle, the card's chip, PlayCity's two chips and the SID (`sid.c`; the emulator has no SID of its own,
-so it is always in). It leaves out what the machine already plays: the
+levels: the jingle, the card's chip, PlayCity's two chips and the OPL4. It leaves out what the machine already plays: the
 CPC's AY always, and PlayCity when a PlayCity card is fitted too (then that card is what you hear). With only the
 Ultraboost fitted, a PlayCity program plays through the card, as on a CPC without a PlayCity. `|CFG,6,0` silences it
 there as on the card.
 
-## C64 tunes: the SID player
+## Calling the card from assembly
 
-A C64 tune (a `.sid` file, PSID or RSID) is not sound data but the tune's own 6502 program: its music
-driver and its notes, which write the SID's registers 50 times a second (or at its CIA timer's rate). The card
-runs that program itself (`sidtune.c`): a 6502 (the documented instructions and the undocumented ones players
-use, with their cycle counts) in a 64K C64 memory with no ROMs, in card memory at &710000 (zero page and the
-stack in SRAM), on core 1 a slice at a time. The tune's init runs once, then its play routine at its rate, or for
-RSID tunes (and play address 0) the interrupt handler its init set up, through $0314 or $FFFE. Each SID write goes
-to the card's SID (see "Sound on HDMI") with its time within the frame, and the SID runs at the C64's clock
-(985248 Hz) while a tune plays, so it is in tune (1 MHz, Speak&SID's, again after).
+[examples/ultraboost/JUMPTABLE.md](../../examples/ultraboost/JUMPTABLE.md) lists every entry point: the ROM's jump table (the 181 RSX routines, 3 bytes
+apart from &C006, each with its parameters) and every coprocessor command with its operands, for programs that use
+the ports straight. `examples/ultraboost/asm/ub_jump.inc` has the addresses to include, with `ub_find` and `ub_call`. Both are made
+from the ROM and its help by `examples/ultraboost/tools/make_jumptable.py`: run it after changing the ROM.
 
-The CPC only loads the file into card memory (MEM_WRITE) and asks the card to play it:
+## The OPL4, and songs
 
-| Command | Operands | Result |
+The card has an OPL4 made in software (`opl4.c`): the FM of an OPL3 (18 channels, 36 operators, 8 waveforms, 4-operator
+voices, the drums) and 24 sample channels (8, 12 and 16 bits). It sits at the ports SymbOS and the AMSDAP use:
+
+| Port | |
+|---|---|
+| &FFC4, &FFC5 | FM register, data (an AdLib's; read &FFC4: the status and timers) |
+| &FFC6, &FFC7 | the second bank of FM registers |
+| &FF7E, &FF7F | sample part: register, data (after bit 1 of FM register &105 is set) |
+
+Its sample memory is 1.5 MB of the card's PSRAM (&200000-&37FFFF as the OPL4 counts it). **Don't fit a real OPL4 card
+as well: both would answer.** It makes no interrupts: a program reads the timers in the status port.
+
+**SymbOS**: its Sound Daemon finds the OPL4 by itself, and SymAmp plays MOD (Amiga) and SA2 (AdLib Tracker 2) files
+through it. Tried in the emulator with SymbOS 4.0 on an M4 board, the Ultraboost fitted and no other OPL4.
+
+**The General MIDI instruments** are in Yamaha's 2 MB YRW801 ROM, which is not here. With your own copy:
+
+```
+python firmware/yrw801_uf2.py yrw801.rom
+```
+
+then copy the `.uf2` it makes to the module in BOOTSEL mode, once. It goes to 12 MB in the flash, apart from the firmware,
+so new firmware leaves it alone. The console's `song` says whether it is there. Without it all the rest works.
+
+**From BASIC**: `|FMINS` gives a channel an instrument (11 numbers, an SBI file's order), `|FMNOTE` plays a MIDI note on
+it, `|OPL` and `|OPW` write any register. `|HELP,"FMINS"` has an example.
+
+**Songs**: the card plays a whole file by itself while the CPC does something else: an Amiga **MOD** (4 to 8 channels), or
+a **VGM** (YM3812, two of them, YM3526, YMF262, YMF278B), gzipped or not. Not S3M, XM or MP3 (an OPL4 has no MP3
+decoder).
+
+```
+LOAD"THEME.S01",&3000:|SONGPUT,&3000,2275:|SONG
+```
+
+| Command | |
+|---|---|
+| `\|SONGPUT,address,n[,1]` | n bytes of a file into the card (,1: after what was put before) |
+| `\|SONG`, `\|SONGOFF` | play it from the start; stop |
+| `\|SONGGET,@s%` | seconds played, or -1 when nothing plays |
+| `\|SCOPE,kind[,x,y,w,h]` | the sound drawn on the V9990: 1 waves, 2 spectrum, 3 both, 0 off (below) |
+
+| Coprocessor command | Operands | Result |
 | --- | --- | --- |
-| &82 SID_PLAY | address (3), length (3), song (1; 0 the file's own start song) | 1 byte: 0 playing, 1 not a .sid, 2 no such song, 3 too big |
-| &83 SID_STOP | | |
-| &84 SID_STATUS | | 4 bytes: 0 stopped / 1 playing / 2 failed, why it failed (4 stuck in a loop, 5 an instruction it doesn't know), seconds played (2) |
+| &82 SONG_PLAY | address (3), length (3; 0: what SONG_SPACE gave room for) | 1 byte: 0 playing, 1 not a file it knows |
+| &83 SONG_STOP | | |
+| &84 SONG_STATUS | | 38 bytes: playing, kind, position, length, seconds (2), title (32) |
+| &85 INFLATE | from (3), length (3), to (3) | 3 bytes: the size unpacked (0: not a gzip file). Its tables use the 1.6K below &380000 |
+| &86 SONG_SPACE | n (2), more (1) | 3 bytes: where to MEM_WRITE the next n bytes (0: no room) |
+| &87 SCOPE | kind, x, y, w, h (2 each; w 0: the viewport) | |
 
-`sidplay.dsk` (built by `make_disk.py`) is the player: `RUN"SIDPLAY"`, pick a tune (or 0 and type a file name),
-then the arrow keys change the song in the file, SPACE goes back to the list, ESC stops. It loads the file whole
-(AMSDOS reads a binary file only that way) at &3000, 28K at a time; its machine code is at &A000
-(`asm/sidplay.asm`). The disc's own three tunes are original, made by `tools/sidtunes.py` as real PSID files
-(a small 6502 player and the notes, `tools/sidmake.py`), so they play on a C64 or in VICE too. Your own `.sid`
-files: each folder in `examples/ultraboost/sid/` makes a disc of its own, `sidplay_<folder>.dsk` (the player and that folder's
-tunes, the menu from their titles; a tune over 24K goes in parts, loaded one after another). Neither the folder
-nor those discs are ever in the repository: other people's music is theirs (HVSC's FAQ says the composer often
-owns a tune's rights). The builder stops when a folder holds more than a disc's 176K. On the USB console: `sid <hex address> <length> [song]`
-plays one already in card memory, `sid stop`, and `sid` says how it goes (its 6502's share of core 1).
+A song's file is in card memory from &100000 and must stay there while it plays: a program that puts its own things
+there (the 3D Z-buffer at &280000, say) and a big song can meet.
 
-Not done: the KERNAL and BASIC ROMs (a tune that calls them stops), the VIC-II's raster interrupts as such (an
-interrupt-driven tune is called at its timer's rate, or 50 Hz), digi tunes that write the volume register
-thousands of times a second at exact cycles (their writes keep their cycle times within a call, but the calls are
-the frame's), tunes for two or three SIDs, and PSID's NTSC flag (every tune is played as on a PAL C64). My own three tunes take
-about 0.5% of core 1 each; an RSID tune, run in real time, about a third of it. The C64's 64K is read through the
-PSRAM's cached window (the uncached one is about half a microsecond a byte), which costs core 0's drawing about 5%
-while one plays.
+**The scope** (`|GFX:|SCOPE,3`): the card draws the sound on the HDMI screen by itself, at every picture, and the CPC has nothing
+to do. Kind 1 is the wave of each channel that plays, in a grid that follows them (FM blue, the OPL4's samples orange, the
+CPC's own three yellow, PlayCity's six pink); a channel goes after three seconds of silence. Kind 2 is the spectrum of it
+all, 40 Hz to 11 kHz; kind 3 both. A song's name and time are on top. It works with any music the card can hear, not just songs, at 8 or 16
+bits a dot. It takes 3-4 ms of core 0 a picture (measured on the card) and 1% of core 1 (up to 24 channels at once). Its
+samples are kept in the texture copy's SRAM, so a textured drawing stops it, as `|GFX` and `|SCOPE,0` do.
+
+`music.dsk` (`RUN"MUSIC"`) is the player with one original tune (`examples/ultraboost/tools/opltune.py`); keys 1, 2, 3 and 0 choose what HDMI shows. Each folder of `examples/ultraboost/songs/` with
+your own MOD, VGM or VGZ files makes a disc `music_<folder>.dsk`; neither the folder nor those discs go in the
+repository.
+
+What it costs on core 1 (measured on the card): a MOD 14-15%, an AdLib tune 14%, the wave ROM's instruments 15%, all 36
+operators 20%, all 24 sample channels 28-33%, everything at once 41%. With everything at its busiest, a PlayCity
+tune and the 3D world together, some samples come out late.
 
 ## The start-up screen on HDMI
 
@@ -1444,7 +1452,8 @@ made them.
 
 | SRAM (512 KB) | |
 |---|---|
-| ROM slots (3) | 48 KB |
+| ROM slots (2) | 32 KB |
+| the OPL4 (its code, tables, channels and write queue) | about 14.5 KB |
 | the V9990's VRAM, the first 64K of each half (VRAM0 and VRAM1): both B1 pages, page 0 of the 512-wide modes | 128 KB |
 | DVI frame buffer (the CPC's line buffers borrow its start) | 150 KB |
 | the texture being drawn: a slot texture or v7's (`texv`, one buffer for both), up to 16 KB | 16 KB |
@@ -1464,7 +1473,8 @@ by default, fonts 1-7 (&380000), sprite shapes (&400000), what each moving objec
 models (&4C0000), their faces' texture corners (&4C8000), the texture slots (&520000, 16K each),
 the copy of the CPC's 64K (&580000), the 3D world's vertices (&600000), faces (&610000), sky
 colours and colour sets (&620000) and paths (&630000), the console's cells (&640000), and while the
-console's `wprof` / `bprof` run, the profiler's samples (&700000).
+console's `wprof` / `bprof` run, the profiler's samples (&700000). The OPL4's
+sample RAM (1.5 MB) is at &680000-&7FFFFF: the profilers write over its samples.
 
 ## Timing
 
@@ -1563,7 +1573,7 @@ scan-out caught rows with no logo yet. A row is now made apart and put in whole,
 logo is not drawn again (a drawer step 15.3 us -> 0.35). Confirmed on the monitor. The console's
 `dvitest` shows a still picture nothing redraws, to tell the firmware's flicker from the signal's.
 
-**The picture in SRAM.** Both B1 pages now live in SRAM (the ROM slots went from 16 to 3 for it),
+**The picture in SRAM.** Both B1 pages now live in SRAM (the ROM slots went from 16 to 3 for it, and to 2 for the OPL4),
 so drawing and the DVI lines no longer wait on the PSRAM. At 378 MHz: `|GCLS` 1.2 ms -> **0.30 ms**,
 a 100 x 100 box 0.29 -> **0.12 ms**, a big flat triangle 0.60 -> **0.25 ms**, the lit solid cube 0.82
 -> **0.59 ms**, a BLIT 3.6 -> **2.3 ms**, a B1 picture's DVI line 36 -> **24.6 us** (a whole picture
@@ -1721,16 +1731,14 @@ core 0 every 19,200 cycles (20 kHz) keeps the interrupted PC, and the PCs are co
 card has: the second part (`bench_rest`, `bench_world_rest`; `bench2` runs just those) covers the
 small maths, the canvas, `GFX_SCROLL`/`SPRITE`/`DBUF`, the v7 3D commands, fonts (`FONT_SAVE` once:
 a flash erase and write, 49 ms), sprites and moving objects, the fractals' commands, the models' set-up,
-the I2C and SPI ports, P1's tiles and hardware sprites (the V9990 put in P1 as `|PMODE` does), the
+P1's tiles and hardware sprites (the V9990 put in P1 as `|PMODE` does), the
 text console (B3, as `|GCON`), and the 3D world's set-up, paths, billboards, rays, projections,
 batches, particles and lines. Each case prints its name first (`~name`, also kept in card memory:
 after a hang `lastcase` names it). Not benched: `SCREEN` and `GFX_FLIP` (they switch the HDMI output
 and wait for the next picture, which only the main loop steps; the emulator models the wait).
 
 Where a command's time is not dots and bytes, `copro.c`'s `tm_cost` has its own formula from the
-bench: the I2C (an address and no answer 35.6 us at 400 kHz, 121.8 at 100: 3 us + 12.3 bit times +
-9 a byte) and SPI transfers (2.2 us + 0.099 + 3381 / kHz a byte: 64 bytes 225 us at 1 MHz, 36 at 8;
-the SPI's real clock is a little off the one asked for), `W_RAY` (1.6 us a face), `W_LINES` (1.36 us a
+bench: `W_RAY` (1.6 us a face), `W_LINES` (1.36 us a
 dot), `W_PARTS` (3.9 us a particle more) and `W_MODELS` (70 us a model more). The table fits every
 other case within 12.5 %.
 
@@ -1776,7 +1784,14 @@ firmware/
   src/v9990_port.cpp / .h         the V9990 behind the bus (staging, lock, render)
   src/copro.c / .h                the coprocessor
   src/psram.c / .h                PSRAM init (QMI CS1)
-  src/dvi.c / .h                  HSTX DVI out, frame buffer
+  src/dvi.c / .h                  HSTX DVI out, frame buffer, HDMI's sound packets
+  src/sound.c / .h                the CPC's AY, PlayCity, the mix (core 1)
+  src/opl4.c / .h, opl4io.c / .h  the OPL4: its sound; its ports, timers and write queue
+  src/song.c / .h                 the song player (MOD, VGM, gzip)
+  src/scope.c / .h, copro_scope.inc  the scope: each channel's samples copied; the waves and the spectrum drawn
+  yrw801_uf2.py                   puts your own YRW801 sample ROM on the card
+  src/cpcbus.c / .h               the card in control of the CPC's bus: jobs, holds, their rules
+  src/hal_bus.c                   the same, the pins
   src/hal.h, hal_pico.c           pins, clock, lock, card memory (the emulator has its own)
   src/ub_port.h                   builds on the card or the PC
   src/main.c                      clocks; core 0 = V9990 clock, coprocessor, DVI; core 1 = bus
@@ -1799,7 +1814,7 @@ Copy `build/ultraboost.uf2` to the module in BOOTSEL mode.
 
 `examples/ultraboost/ultraboost_rom.asm` is the card's own background ROM, built into the firmware as ROM 5
 (`firmware/roms/05_ultraboost.rom`). ROM 5 works on every model, and stays clear of the M4 board (ROM 6): the 464 only looks for
-background ROMs 1-7, and 7 is AMSDOS. At boot it prints `Ultraboost v0.1 (2 free ROM slots)`.
+background ROMs 1-7, and 7 is AMSDOS. At boot it prints `Ultraboost v0.1 (1 free ROM slots)`.
 
 | RSX | Does |
 |---|---|
@@ -1820,7 +1835,7 @@ B1, 256x212, 8 bits a dot as G3 R3 B2: &E0 green, &1C red, &03 blue, &FF white.
 | RSX | Does |
 |---|---|
 | `\|GFX[,0\|60\|50]` | A fresh start at 60 pictures a second (`\|GFX,60` and `\|GFX,50`: the V9990 and the HDMI output both at that rate): the V9990 reset (P#7 SRS: every register, the command engine), then B1 with the cursors off, palette 0 black, cleared; the card's drawing state reset too (objects forgotten and stopped, models' last drawings, `\|SMAP`, viewport, a Mandelbrot being drawn; shapes, models and fonts stay defined) and the text style. `\|GFX,0` turns its display off |
-| `\|GBUF,on` / `\|GFLIP[,0]` | V9990 double buffer on (1) or off (0) / show the page just drawn and wait until it is on screen (`,0`: do not wait; see "Drawing on the V9990 without tearing") |
+| `\|GBUF,on` / `\|GFLIP[,0]` | V9990 double buffer on (1; 2: all drawing into the hidden page only, else plain drawing goes into both) or off (0) / show the page just drawn and wait until it is on screen (`,0`: do not wait; see "Drawing on the V9990 without tearing") |
 | `\|GCLS,c` | Clear to colour c |
 | `\|SCREEN,n[,o]` | What the card's HDMI output shows: n = 0 the V9990's picture, 1 the CPC's own screen (shown from power-on and after a reset); o = 0 720x576 at 50 Hz, 1 640x480 at 60 Hz, 2 800x600 at 60 Hz, 3 1280x720 at 50 Hz, 4 the same with a short blanking (a slower signal), 5 1280x720 at 60 Hz, 6 720x576 at 60 Hz, 7 is 4 at 60 Hz; none: as it is |
 | `\|ASPECT,s[,1]` | The HDMI picture's shape: s = 0 4:3 at the full height, 1 16:9 at the full width, 2 every dot the same size; with `,1` the shape and the output are kept in the card's flash for every start |
@@ -1873,7 +1888,7 @@ points that move (kinds 12, 13) gains the most. A kind not in the table, or 12/1
 point arrays, stops it there ("Improper argument").
 
 VECTORS.BAS uses it: the surface's 84 lines are one `|GLIST` of kind 12 into the V9990's hidden
-page (`|GBUF`, `|GCLS`, `|GFLIP`), against 168 `|GLINE`s (each line rubbed out, then drawn) before:
+page (`|GBUF,2`, `|GCLS`, `|GFLIP`), against 168 `|GLINE`s (each line rubbed out, then drawn) before:
 0.36 -> 6.6 frames a second at the card's speed (the emulator). The demos that draw only once
 (a level's bricks, the scroll's board) gain nothing from it: filling the array in BASIC costs
 more than the calls it saves.
@@ -1906,7 +1921,7 @@ Text, fonts, sprites, objects and Mandelbrot RSXs:
 | RSX | Does |
 |---|---|
 | `\|TSTYLE,font,size[,bg]` | Text style: font 0-7, size 1-8, background (or none) |
-| `\|GTEXT,x,y,c,"text"` / `\|CTEXT,x,y,ink,"text"` | Text on the V9990 / the canvas |
+| `\|GTEXT,x,y,c,"text"` / `\|CTEXT,x,y,ink,"text"` | Text on the V9990 / the canvas. On a 464 `A$="text"` first, then `@A$` (every command that takes text) |
 | `\|FONTGET,n` / `\|FONTSAVE,n` | The CPC's font into card font n / keep font n in flash |
 | `\|SDEF,id,w,h[,key]` | A new shape (up to 64x64), all see-through |
 | `\|SROW,id,row,"..12.."` | A row: "." see-through, a hex digit = what `\|SMAP` says (when the row is set) |
@@ -1978,7 +1993,7 @@ How the ROM does it:
 - **The name table's order:** BASIC looks an RSX's name up on every call, and each name before
   it in the table costs about 65 us (measured: `|VSIZE` took 8.6 ms a call 94th, 2.6 ms
   first). So the names a loop calls come first (the objects, the drawing, `|CSHOW`, then the
-  maths) and setup last (fonts, ROMs, I2C, SPI).
+  maths) and setup last (fonts, ROMs).
 - **Bulk transfers:** `OUTI`/`INI` in blocks of 8, B set to &00/&FF each time (OUTI takes B down
   before its write, INI after its read): 7 us a byte against 15 for a LD/OUT/INC/DEC DE loop.
   `|TEXLOAD` 128x128 324 -> 152 ms, `|MXFORMN` 100 points 78 -> 44 ms.
@@ -2008,7 +2023,7 @@ on a 464 give a string variable, `|HELP,@N$`) shows that command's help: its syn
 does, its parameters and their ranges, and often an example. It is shown a window at a time (a
 key for more, ESC stops). A name it does not know gets "No command |X here".
 
-The text is on the card, not in the ROM: 153 entries, about 19 KB, in the firmware's flash
+The text is on the card, not in the ROM: 168 entries, about 23 KB, in the firmware's flash
 (`firmware/help/help.txt`, turned into `src/help_text.c` by `help/make_help.py`, which stops if
 any RSX in the ROM's name table has no entry). The ROM sends `CMD_HELP` (&16: part, the window's
 width, the name) and prints what comes back; the card wraps the words to the window (breaking a
@@ -2023,13 +2038,14 @@ assembles the machine code and builds the disc.
 
 | Program | What it shows |
 |---|---|
-| SELFTEST | Every command, PASS, FAIL or SKIP, each checked by reading the result back (83 checks). Two programs: SELFTEST runs the first half and then SELFTST2 (the whole was too big for the 16K below &4000 that `MEMORY &3FFF` leaves: "Memory full" once failures added their names). Each half starts clean (`MEMORY &3FFF`, ROM 20 unmapped, `|GFX`); the counts go from one to the other at &9000 (fails), &9001 (passes), &9003 (skips), the failed names from &9400; &9002 = 170 when it finished |
+| SELFTEST | Every command, PASS, FAIL or SKIP, each checked by reading the result back (79 checks; 78 on a 464 or 664, 77 and one SKIP without the bus wires). Two programs: SELFTEST runs the first half and then SELFTST2 (the whole was too big for the 16K below &4000 that `MEMORY &3FFF` leaves: "Memory full" once failures added their names). Each half starts clean (`MEMORY &3FFF`, ROM 20 unmapped, `|GFX`); the counts go from one to the other at &9000 (fails), &9001 (passes), &9003 (skips), the failed names from &9400; &9002 = 170 when it finished |
 | SETUP | - | The card's settings: the HDMI resolution (it goes back after 10 seconds unless ENTER says you can see it), the shape, what HDMI starts as, the logo; S keeps them |
 | INFO | `|UB`, `|ROMS`, `|COPRO`, the HDMI settings |
 | GFXTEST | The V9990 drawing commands, a key a step |
 | CANVAS | The CPC canvas in modes 0, 1, 2 |
 | MATHS | The maths RSXs against BASIC's own |
 | V9990 | The V9990 itself: palette, VRAM, its LMMV and LINE commands |
+| BUS | The card on the CPC's bus: 16K filled, read and put, timed; then 12 whole CPC screens kept on the card and shown as a film (`|BPUT`) |
 | ROMDEMO | HELLO.ROM into card ROM 4, a reset, then `|HELLO` |
 | TEXT | Both fonts and sizes 1-4, on both screens |
 | MANDEL | A Mandelbrot explorer, V9990 or CPC mode 0 (cursor keys, SPACE zooms) |
@@ -2161,6 +2177,17 @@ the RP2350"); `CPCSE_ULTRABOOST_FAST=1` in the environment makes the card instan
      of a/b);
   10. machine code through the ports: RAW clamps with OVF, and REAL equals BASIC's value.
   All pass on the 6128. The ROM also boots on a 464, and `|COPRO` works there.
+- **464 and 664:** set `UB_MODEL` to `cpc464` (with an M4 board, as it has no drive) or `cpc664`, then run
+  `python -I emulator-tests/test_disk.py`. Look at the pictures too: a program that stopped with an error still exits 0.
+  Programs of your own for a 464 (BASIC 1.0; the same lines run on a 6128 and 664 too):
+  - no text directly in a card command: `A$="FPS":|GTEXT,0,0,&FF,@A$`;
+  - no `|` in a comment: BASIC 1.0 takes it for a command and skips past the end of the line. `make_disk.py` refuses it.
+- **The scope:** `python -I emulator-tests/scope_test.py` (a minute and a half): every chip, both colour depths, a box, what stops it,
+  and the player on a 464, 664 and 6128.
+- **The card on the bus:** `python -I emulator-tests/bus_test.py` (464, 664 and 6128 at once, about two minutes) copies, fills,
+  banks, and saves and loads files while the card fills memory. A referee in the emulator counts every broken rule:
+  a hold too long, an interrupt lost, a hold in a disc or tape transfer, banking or ROMs not put back.
+  `CPCSE_UB_NOBUS=1` is a card without the wires, `CPCSE_UB_BUSLOG=1` prints the referee's counts.
 - **V9990 A/B:** `python -I emulator-tests/compare_v9990.py` runs one GFX9000 program three ways:
   - the emulator's original V9990 (`emulator-tests/ref/cpcse_ref.exe`);
   - the shared core;
@@ -2173,7 +2200,7 @@ the RP2350"); `CPCSE_ULTRABOOST_FAST=1` in the environment makes the card instan
 
 CPCSyntaxError has the card as a preview (since 0.20.0). It compiles the card firmware's own device code
 (`src/ultraboost`: `rom.c`, `devices.c`, `copro.c`, `cpcvid.c`, `v9990_port.cpp`,
-`v9990_core.cpp`, `splash.c`, `help_text.c`) with a PC version of the bus and the HAL (`src/core/ultraboost.cpp`). So the
+`v9990_core.cpp`, `sound.c`, `opl4.c`, `song.c`, `scope.c`, `cpcbus.c`, `splash.c`, `help_text.c`) with a PC version of the bus and the HAL (`src/core/ultraboost.cpp`). So the
 device code that runs is the code on the card. Only the PIO + DMA bus engine and the two cores
 are replaced:
 - the card sees only I/O cycles with A15 = A14 = 1;
@@ -2206,10 +2233,18 @@ HDMI output's own 50 or 60 pictures a second: the window shows the newest pictur
 that `|CFGSAVE` (or the SETUP program) keeps go into `ultraboost_flash.bin`, in the folder of the
 emulator's settings, and they are there at the next start.
 
-The sound of the HDMI output plays with the CPC's sound: the start-up jingle, the SID at `&FAC0` and
-the C64 tune player (`sidplay.dsk`, `RUN"SIDPLAY"`). The card also copies the CPC's sound chip and
-the PlayCity. The emulator plays those chips itself, so it leaves out the CPC's chip, and it leaves
+The sound of the HDMI output plays with the CPC's sound: the start-up jingle, the card's
+OPL4 and its song player (`examples/ultraboost/music.dsk`, `RUN"MUSIC"`). The card also copies the
+CPC's sound chip and the PlayCity. The emulator plays those chips itself, so it leaves out the CPC's chip, and it leaves
 out the copy of the PlayCity when a PlayCity is fitted. **Audio -> Ultraboost HDMI** sets the level.
+
+**The OPL4 is the card's own**, as its V9990 is. The OPL4 card of the emulator is a separate device
+at the same ports, so fit one or the other. The General MIDI instruments need your own copy of
+Yamaha's sample ROM: `yrw801.rom` in the `roms` folder, the same file that the OPL4 card uses.
+
+**The CPC's bus:** the emulator does the card's bus cycles too (`|BPUT`, `|BGET`, `|BFILL`). The Z80
+stops, and the video, the sound and the interrupts go on. `CPCSE_UB_NOBUS=1` in the environment gives
+a card without the bus wires.
 
 **Timing:** each coprocessor command takes the time that the card's bench measured on the RP2350
 (`copro_timing.h`, measured at 378 MHz and scaled to the card's 384 MHz). A command starts when
@@ -2237,7 +2272,9 @@ environment gives an instant card.
 10. machine code through the ports: RAW clamps with OVF, and REAL equals BASIC's value.
 
 `python -I tools/tests/ultraboost_disc.py` runs every program of `examples/ultraboost/ultraboost.dsk`
-(both screens of each are saved).
+(both screens of each are saved). `ultraboost_sound.py` measures the HDMI sound, `ultraboost_bus.py`
+tests the card on the CPC's bus (464, 664 and 6128), and `ultraboost_scope.py` tests `|SCOPE` and the
+song player.
 
 A rewind of the emulator's timeline does not restore the card (the firmware keeps its state in
 C globals).
@@ -2245,11 +2282,14 @@ C globals).
 ## Bring-up tests on the real card
 
 ```
-OUT &FF7E,170:PRINT INP(&FF7E)     ' 170 = I/O writes and reads work
-PRINT HEX$(INP(&FF7F))             ' 55  = card ID
-PRINT INP(&FF57)                   ' 3   = ROM slots
+OUT &FF5E,170:PRINT INP(&FF5E)     ' 170 = I/O writes and reads work
+PRINT HEX$(INP(&FF5F))             ' 55  = card ID
+PRINT INP(&FF57)                   ' 2   = ROM slots
 |UB                                ' the ROM path works too
 ```
+
+Then the card on the bus, from the USB console: `busrq` (asks and gives back, drives nothing), `cpeek 4000`,
+`cpoke 4000 1 2 3`; then `|BUS` in BASIC. With no CPC connected, `bustest` tries the pins by themselves.
 
 ## Status
 

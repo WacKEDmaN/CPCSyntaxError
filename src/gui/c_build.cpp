@@ -917,6 +917,20 @@ CBuildResult buildC(const CToolchain& tools, const std::string& mainPath, const 
         if (tools.assetsOnly) { r.ok = true; return r; }
     } else if (tools.assetsOnly) return fail("No cfg/build_config.mk beside the project: there are no CPCtelera asset steps to run.");
 
+    // ---- a cartridge project's start-up code (cpctelera_next's cartridge.mk): linked first
+    const CartridgeProject cart = cpctProject ? cartridgeProject(root.u8string(), cpct, r.project) : CartridgeProject();
+    if (cart.wanted) {
+        if (codeLoc < 0x100) return fail("Z80CODELOC must be at least 0x0100 in a cartridge project: the boot and the interrupt vectors are below it.");
+        if (!fs::exists(fs::u8path(cart.crt0Source), ec)) return fail("The cartridge's start-up code is not there: " + cart.crt0Source);
+        fs::create_directories(fs::u8path(cart.crt0Object).parent_path(), ec);
+        std::string o;
+        const std::vector<std::string> args = { sdasz80, "-g", "-l", "-o", "-s", cart.crt0Object, cart.crt0Source };
+        const int c = runProgram(args, root.u8string(), o);
+        r.log += commandLine(args) + "\n" + o;
+        takeOutput(o);
+        if (c != 0) return fail("The cartridge's start-up code did not assemble.");
+    }
+
     // ---- the project's sources
     std::vector<fs::path> cfiles, sfiles;
     for (auto it = fs::recursive_directory_iterator(srcDir, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
@@ -1035,7 +1049,9 @@ CBuildResult buildC(const CToolchain& tools, const std::string& mainPath, const 
     // ---- link, as CPCtelera's project template does
     const fs::path ihx = objDir / (r.project + ".ihx");
     fs::remove(ihx, ec);
-    std::vector<std::string> link = { sdcc, "-mz80", "--no-std-crt0", "-Wl-u", "--code-loc", locText, "--data-loc", "0" };
+    std::vector<std::string> link = { sdcc, "-mz80", "--no-std-crt0", "-Wl-u" };
+    if (cart.wanted) link.push_back(cart.crt0Object);
+    for (const char* a : { "--code-loc", (const char*)locText, "--data-loc", "0" }) link.push_back(a);
     if (!library.empty()) link.push_back("-l" + library);
     for (const std::string& o : objects) link.push_back(o);
     link.push_back("-o");
@@ -1106,6 +1122,21 @@ CBuildResult buildC(const CToolchain& tools, const std::string& mainPath, const 
     f.write((const char*)r.bytes.data(), (std::streamsize)r.bytes.size());
     f.close();
     r.binPath = binFile.u8string();
+
+    // ---- the cartridge: from the whole image, address 0 up (hex2bin's file). After it, the
+    // program's own bytes are those at the code address, where the cartridge's boot copies them.
+    if (cart.wanted) {
+        std::vector<uint8_t> image((size_t)r.loadAddress, 0);
+        image.insert(image.end(), r.bytes.begin(), r.bytes.end());
+        const MediaResult m = makeProjectCartridge(root.u8string(), cpct, cart, image, codeLoc);
+        r.log += m.log;
+        r.messages.insert(r.messages.end(), m.messages.begin(), m.messages.end());
+        if (!m.ok) return r;
+        r.cprPath = cart.cprPath;
+        r.bytes.assign(image.begin() + codeLoc, image.end());
+        r.loadAddress = codeLoc;
+        note("Cartridge: " + fs::u8path(r.cprPath).filename().u8string());
+    }
 
     // ---- the disc, tape and snapshot images the project's TARGET asks for
     if (cpctProject) {

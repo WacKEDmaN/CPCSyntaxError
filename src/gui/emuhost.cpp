@@ -1178,6 +1178,13 @@ void EmuHost::applyUltraboost() {
     // The card's own ROMs (NN_name.rom): roms/ultraboost beside the machine's ROMs, unless set.
     const std::string folder = ultraboostRoms.empty() ? (std::filesystem::u8path(romDir) / "ultraboost").u8string() : ultraboostRoms;
     if (on) emu->ultraboost->setRomFolder(folder);
+    if (on && !emu->ultraboost->enabled) {              // its OPL4's General MIDI samples: the OPL4 card's ROM, if you have it
+        const std::string path = findRom("yrw801");
+        bool ok = false;
+        std::vector<uint8_t> rom;
+        if (!path.empty()) rom = readFile(path, ok);
+        UltraboostCard::setWaveRom(ok ? std::move(rom) : std::vector<uint8_t>());
+    }
     emu->ultraboost->setEnabled(on);
 }
 void EmuHost::setUltraboost(bool on) {
@@ -2339,6 +2346,20 @@ bool EmuHost::startProgram(const std::vector<uint8_t>& bytes, int load, int run,
     return true;
 }
 
+bool EmuHost::startCartridgeProgram(const std::string& cprPath, std::string& how) {
+    how = "from its cartridge";
+    if (currentModel < 0 || !models[(size_t)currentModel].plus) {
+        int target = -1;
+        for (const char* id : { "cpc6128plus", "gx4000" })
+            for (size_t i = 0; i < models.size() && target < 0; i++) if (models[i].id == id) target = (int)i;
+        if (target < 0 || !bootModel(target)) return false;
+        how += ", on a " + models[(size_t)target].label + " (a cartridge needs the Plus)";
+    }
+    if (!loadCartridgeFile(cprPath)) { how = status; return false; }
+    timelineEdited();
+    return true;
+}
+
 void EmuHost::timelineEdited() {
     timelineEpoch += 1;
     if (movieRec) { movieRec = false; movieStatus = "An edit stopped the movie's recording (it could not be played back)."; }
@@ -3098,9 +3119,10 @@ void EmuHost::drainAudio() {
     // samples as the OPL4's is. What the machine already plays is left out of it: the CPC's AY always,
     // and PlayCity when a PlayCity card is fitted (the card copies its writes either way).
     std::vector<int16_t> ubSound;
-    if (emu->ultraboost && ultraboostEnabled && emu->ultraboost->enabled) emu->ultraboost->hdmiSound(ubSound, false, pc == nullptr);
+    if (emu->ultraboost && ultraboostEnabled && emu->ultraboost->enabled) emu->ultraboost->hdmiSound(ubSound, false, pc == nullptr, 0.75 / 2.8);
     const size_t ubPairs = ubSound.size() / 2;
-    const double ubGain = (double)masterVolume * 2.8 * volUltraboost;   // (2.8: its PlayCity as loud as the PlayCity card's)
+    // 2.8: its PlayCity as loud as the PlayCity card's. Its OPL4 is at full scale already: 0.75 in all, as the OPL4 card's
+    const double ubGain = (double)masterVolume * 2.8 * volUltraboost;
     for (int i = 0; i < available; i++) {
         std::array<double, 2> s = ay->readSample();
         double l = s[0] * gain * volAy, r = s[1] * gain * volAy;

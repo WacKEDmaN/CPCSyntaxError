@@ -569,11 +569,14 @@ int main(int argc, char** argv) {
                     std::printf("[cbuild] %s%s%s\n", m.file.empty() ? "" : (m.file + ":" + std::to_string(m.line) + ": ").c_str(), m.text.c_str(), m.error ? "" : " (warning)");
                 if (diag) std::printf("%s", res.log.c_str());
                 if (!res.ok) { std::printf("[cbuild] FAILED\n"); return 3; }
-                for (const std::string* p : { &res.dskPath, &res.cdtPath, &res.snaPath }) if (!p->empty()) std::printf("[cbuild] wrote %s\n", p->c_str());
+                for (const std::string* p : { &res.dskPath, &res.cdtPath, &res.snaPath, &res.cprPath }) if (!p->empty()) std::printf("[cbuild] wrote %s\n", p->c_str());
                 // its disc in drive A when the program reads it (EmuHost::loadDiskFile), as the window does
                 if (res.discNeeded && !res.dskPath.empty() && host.emu && host.emu->hasFdc) host.loadDiskFile(res.dskPath, 0);
                 std::string how;
-                host.startProgram(res.bytes, res.loadAddress, res.runAddress, how);
+                if (!res.cprPath.empty()) {
+                    if (!host.startCartridgeProgram(res.cprPath, how)) { std::printf("[cbuild] the cartridge did not start: %s\n", how.c_str()); return 3; }
+                    kb = host.emu ? host.emu->keyboard : nullptr;   // (it can be another machine now)
+                } else host.startProgram(res.bytes, res.loadAddress, res.runAddress, how);
                 std::printf("[cbuild] %s: %d bytes at &%04X, run &%04X (%s)\n", res.project.c_str(), (int)res.bytes.size(),
                             res.loadAddress & 0xffff, res.runAddress & 0xffff, how.c_str());
             }

@@ -40,6 +40,13 @@ extern uint8_t io_read_table[256];
 void bus_init(void);                    // core 1
 bool bus_next_event(bus_event_t *ev);   // core 1; false when no event is waiting
 bool bus_next_write(bus_write_t *w);    // core 1; every Z80 write, in order; false: none waiting
+// The events also as an interrupt, which core 1 lets in while it is at its long jobs (sound, the CPC's
+// picture): a port's next value is ready within a microsecond or so of the write that changes it.
+// Outside those windows the main loop takes them, so the devices' own code never runs inside itself
+void bus_irq_init(void (*handler)(void));   // core 1
+void bus_irq_ack(void);                 // (the handler's first line)
+void bus_irq_window(bool open);
+extern volatile bool bus_irq_use;       // (false: the console's busbench, to compare)
 void bus_poll(void);                    // core 1; call often (pushes a waiting ROM switch)
 
 // Select the 16 KB image the card serves for upper ROM reads, or NULL = no card ROM.

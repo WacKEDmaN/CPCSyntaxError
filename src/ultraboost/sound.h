@@ -7,7 +7,7 @@
 //     2 MHz (the CTC's channel 0 at &F880 changes it, as on the board); the first chip right, the
 //     second left. The CTC's interrupts are not made.
 // And a fourth, the card's own, for the start-up jingle (sound_jingle) and the console's test tone.
-// And a SID (sid.h) at Speak&SID's &FAC0-&FADC, 1 MHz, in the middle.
+// And an OPL4 (opl4io.h) at &FFC4-&FFC7, &FF7E and &FF7F.
 //
 // The samples, 48 kHz stereo 16-bit, go to the scan-out through a small ring: made ahead (an
 // interrupt below the scan-out's: sound_fill, in flash, so it waits while the flash is written),
@@ -36,7 +36,7 @@ void sound_jingle(void);                        // the start-up jingle, from its
 void sound_test_tone(int hz);                   // the console: a steady tone on the card's chip, 0 off
 // Which chips go in the mix: the card always has both; the emulator leaves out what it already plays
 // itself (its own AY, its own PlayCity card when that is fitted)
-extern volatile bool sound_cpc_mix, sound_pc_mix, sound_sid_mix;
+extern volatile bool sound_cpc_mix, sound_pc_mix;
 #if defined(UB_DEVICE) && UB_DEVICE
 // The console's "pctest" (sound.c): 0 off, 1 a tune on PlayCity and the PSG, 2 the heaviest load, 3 the
 // tune with PlayCity at 1 MHz; written through sound_io_write by core 1 (main.c: while sound_test_run)
@@ -48,6 +48,8 @@ void sound_poll1(void);
 #else
 // The emulator: the samples (48 kHz stereo) due by now (card ticks), at most max -> how many made
 unsigned sound_host_make(uint32_t now, int16_t *out, unsigned max);
+// the OPL4's level against the other chips' in those samples (1: as on the card)
+extern float sound_host_opl4;
 #endif
 // the console's "sound": the chips' registers, the ring, the samples made each second
 void sound_status(char *out, int n);

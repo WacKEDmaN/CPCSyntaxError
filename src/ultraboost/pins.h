@@ -1,7 +1,8 @@
 // pins.h - Ultraboost pin plan (Waveshare Core2350B2, RP2350B QFN-80)
 //
-// Every pin that connects to the CPC is on GPIO 0-11 or 20-39 (5 V tolerant).
-// GPIO 12-19 = HSTX (DVI). GPIO 40-47 are the ADC pins (not 5 V tolerant): 3.3 V use only.
+// Every pin wired straight to the CPC is on GPIO 0-11 or 20-39 (5 V tolerant).
+// GPIO 12-19 = HSTX (DVI). GPIO 40-47 are the ADC pins (not 5 V tolerant): their CPC
+// signals go through a level shifter module, or a diode (hardware/FULL_BUS_PLAN.md).
 //
 // A PIO block sees 32 pins, and pin numbers wrap at 32. The ROM path needs D0-D7, A0-A13,
 // /ROMEN and ROMDIS in ONE block, so they sit on the "lower ring" GPIO 20..31,0..11
@@ -23,9 +24,9 @@
 #define PIN_IORQ      34
 #define PIN_RD        35
 #define PIN_WR        36
+#define PIN_MREQ      37    // /MREQ: beside the other strobes, straight to the CPC (the card may drive it)
 
 // ---- plain GPIO ----
-#define PIN_RESET     37    // /RESET in
 #define PIN_INT       38    // /INT out, open drain (low = asserted, input = released)
 #define PIN_LED       39    // the module's own red LED (LED1 + 470 ohm to GND on the module)
 // ---- DVI (HSTX can drive any lane from any of GPIO 12-19: the board's order, which lets its
@@ -39,14 +40,14 @@
 #define PIN_DVI_D2N   18    // lane 2 - (TX2- 10)
 #define PIN_DVI_D2P   19    // lane 2 + (TX2+ 11)
 
-// ---- the card's I2C and SPI ports (3.3 V only: GPIO 40-47 are the ADC pins) ----
-#define PIN_SPI_MISO  40    // J5 pin 5, SPI1 RX
-#define PIN_SPI_CS    41    // J5 pin 6, SPI1 CSn
-#define PIN_SPI_SCK   42    // J5 pin 3
-#define PIN_SPI_MOSI  43    // J5 pin 4, SPI1 TX
-#define PIN_I2C_SDA   44    // J4 pin 4, I2C0 (4.7 kohm pull-up on the card)
-#define PIN_I2C_SCL   45    // J4 pin 3, I2C0
-#define PIN_GP46      46    // J5 pin 7: the second chip select once SPI is on
+// ---- the rest of the CPC bus (3.3 V pins: through the level shifter, but RAMDIS) ----
+#define PIN_BUSRQ     40    // /BUSRQ out, open drain
+#define PIN_BUSAK     41    // /BUSAK in
+#define PIN_NMI       42    // /NMI out, open drain
+#define PIN_READY     43    // READY in (the Gate Array's /WAIT for the Z80)
+#define PIN_RAMDIS    44    // RAMDIS out: high = the CPC's RAM off (through a Schottky diode)
+#define PIN_RESET     45    // /RESET in
+#define PIN_BUSRESET  46    // BUS RESET out, open drain: low resets the CPC
 #define PIN_PSRAM_CS  47    // inside the module - never use
 
 #ifndef __cplusplus

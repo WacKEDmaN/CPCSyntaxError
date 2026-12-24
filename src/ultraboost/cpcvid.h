@@ -72,6 +72,9 @@ extern volatile uint8_t cpcvid_edges;
 // The CRTC fitted (0-2; 3 and 4, the Plus's, as 0): its HSYNC and VSYNC widths and start address
 // reload differ. The console's "crtc" sets it; 1 to start with (the UM6845R, the commonest 6128).
 extern uint8_t cpcvid_crtc;
+// The Gate Array's settings as the CPC last wrote them (whole bytes): modes and ROMs, RAM banking; and
+// whether the CPC has banking at all (cpcbus.c finds out: a 464's writes with a bank in go to its main RAM)
+extern volatile uint8_t cpcvid_ga_rom, cpcvid_ga_ram, cpcvid_no_banks;
 // The console's test picture ("cpctest"; 2: an overscan one; 3: a bar that moves a byte each CPC frame, called over and over): core 1 writes it (cpcvid's calls are core 1's)
 extern volatile uint8_t cpcvid_test_req;
 void cpcvid_test_picture(int which, uint32_t t);

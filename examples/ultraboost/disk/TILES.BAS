@@ -1,10 +1,10 @@
-10 ' Demo: the V9990's P1 mode (|PMODE): two 64x64 tile layers scrolled by the chip itself at different speeds (|GSCROLL), its own hardware sprites, moved by the card (|HVEL, |HMOVE), paced by its frame interrupt (|GINT, |GWAIT)
+10 ' Demo: the V9990's P1 mode (PMODE): two 64x64 tile layers scrolled by the chip itself at different speeds (GSCROLL), its own hardware sprites, moved by the card (HVEL, HMOVE), paced by its frame interrupt (GINT, GWAIT)
 20 MODE 1:PRINT "TILES (BASIC)":PRINT:PRINT "The V9990's own tiles and sprites: two":PRINT "layers scrolled by the chip, 8 balls":PRINT "moved by the card, paced by the V9990's":PRINT "frame interrupt."
 30 PRINT:PRINT "Cursor keys move the ship. Q stops it.":PRINT:PRINT "Press a key":|WAITKEY:DEFINT A-Z
-40 |PMODE:|SDEF,1,8,8:|SROW,1,3,"...F....":|SROW,1,4,"..F.F...":|SDEF,2,8,8:RESTORE 1000:FOR R=0 TO 7:READ R$:|SROW,2,R,R$:NEXT
-50 |SDEF,3,16,16:FOR R=0 TO 15:READ R$:|SROW,3,R,R$:NEXT:|SDEF,4,16,16:FOR R=0 TO 15:READ R$:|SROW,4,R,R$:NEXT
+40 |PMODE:|SDEF,1,8,8:Z$="...F....":|SROW,1,3,@Z$:Z$="..F.F...":|SROW,1,4,@Z$:|SDEF,2,8,8:RESTORE 1000:FOR R=0 TO 7:READ R$:|SROW,2,R,@R$:NEXT
+50 |SDEF,3,16,16:FOR R=0 TO 15:READ R$:|SROW,3,R,@R$:NEXT:|SDEF,4,16,16:FOR R=0 TO 15:READ R$:|SROW,4,R,@R$:NEXT
 60 |PSHAPE,1,201,1:|PSHAPE,0,202,2:|HSHAPE,0,3:|HSHAPE,1,4:|PPAL,21,31,10,0:|PPAL,37,10,31,10:|PPAL,53,31,10,31
-70 FOR I=1 TO 120:|PTILE,1,RND*63,RND*63,201:NEXT:|PFILL,0,0,24,64,3,202:|PTEXT,0,2,2,"ULTRABOOST P1: TWO TILE LAYERS, HARDWARE SPRITES, SCROLLING"
+70 FOR I=1 TO 120:|PTILE,1,RND*63,RND*63,201:NEXT:|PFILL,0,0,24,64,3,202:Z$="ULTRABOOST P1: TWO TILE LAYERS, HARDWARE SPRITES, SCROLLING":|PTEXT,0,2,2,@Z$
 80 FOR I=0 TO 7:|HSPR,I,1,RND*200+20,RND*140+20,I AND 3:|HVEL,I,1+I MOD 4,3-I MOD 7,0,16,240,176:NEXT:SX=30:SY=100:|GINT,1
 90 MODE 1:PRINT "TILES: on the V9990":PRINT:PRINT "Cursor keys: the ship   Q: stop":LOCATE 1,6:PRINT "Hits":N=0:H=0:K=0:T!=TIME
 100 |GWAIT:A=(A+2) AND 511:B=(B+1) AND 511:|GSCROLL,A,0:|GSCROLL,B,0,1:|HMOVE

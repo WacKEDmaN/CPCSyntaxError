@@ -2,7 +2,7 @@
 
 Each case types a BASIC program and records the sound of the run (--wav); the last second is
 measured. The expected pitches come from the chips' own formulas, not from the emulator:
-  SID       f = register * clock / 2^24    (&1CD6 at 1 MHz: 440 Hz)
+  OPL4 FM   f = F-number * 49516 / 2^(20 - block)    (582, block 4: 439.7 Hz)
   PlayCity  f = clock / (16 * period)      (250 at 2 MHz: 500 Hz)
 Usage: python -I tools/tests/ultraboost_sound.py [cpcse.exe] [out folder]
 """
@@ -21,7 +21,16 @@ OUT = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "ultraboost_sound_ou
 os.makedirs(OUT, exist_ok=True)
 CARD = ["--ultraboost", "--ultraboost-roms", ROMS]
 
-SID = "OUT &FAD8,15:OUT &FAC0,&D6:OUT &FAC1,&1C:OUT &FAC3,8:OUT &FAC6,&F0:OUT &FAC4,&41\\n"
+def fm(rv):
+    """BASIC lines that write FM registers (bank 1 from &100)"""
+    outs = ["OUT &%X,%d:OUT &%X,%d" % (0xFFC4 + (r >> 8) * 2, r & 255, 0xFFC5 + (r >> 8) * 2, v) for r, v in rv]
+    return "".join(":".join(outs[i:i + 4]) + "\\n" for i in range(0, len(outs), 4))
+
+
+# OPL3 mode; channel 0: its two operators side by side, the first one silent, the second a sine at full level
+NOTE = ((0x20, 0x21), (0x23, 0x21), (0x40, 0x3F), (0x43, 0), (0x60, 0xF0), (0x63, 0xF0), (0x80, 0x0F), (0x83, 0x0F), (0xA0, 582 & 255))
+OPL = fm(((0x105, 1), (0xC0, 0x31)) + NOTE + ((0xB0, 0x30 | 582 >> 8),))
+LEFT = fm(((0x105, 1), (0xC0, 0x11)) + NOTE + ((0xB0, 0x30 | 582 >> 8),))
 # PlayCity's first chip: tone A period 250, tone A only in the mixer, full level
 PC = "".join("OUT &F984,%d:OUT &F884,%d\\n" % rv for rv in ((0, 250), (1, 0), (7, 62), (8, 15)))
 
@@ -63,10 +72,10 @@ def pitch(x, rate, around):
     return max(span, key=lambda f: tone(x[:rate // 2], rate, f))
 
 
-JOBS = [("sid", SID, CARD, 300), ("sid_nocard", SID, [], 300), ("sid_off", SID + "|CFG,6,0\\n", CARD, 300),
+JOBS = [("opl", OPL, CARD, 500), ("opl_nocard", OPL, [], 500), ("opl_off", OPL + "|CFG,6,0\\n", CARD, 500),
+        ("opl_left", LEFT, CARD, 500), ("opl_other", OPL, ["--opl4"], 500),
         ("pc_card", PC, CARD, 300), ("pc_both", PC, CARD + ["--playcity"], 300), ("pc_only", PC, ["--playcity"], 300),
-        ("sidplay", 'RUN\\"SIDPLAY\\n'.replace('\\"', '"'), CARD + ["--disk", os.path.join(ROOT, "examples", "ultraboost", "sidplay.dsk"),
-         "--keys", "r500,Digit1,Enter,r900"], 300)]
+        ("music", 'RUN"MUSIC\\n1\\n', CARD + ["--disk", os.path.join(ROOT, "examples", "ultraboost", "music.dsk")], 1800)]
 failures = 0
 
 
@@ -79,17 +88,22 @@ def check(ok, text):
 with ThreadPoolExecutor(4) as pool:
     got = {n: (rate, sides) for n, rate, sides in pool.map(record, JOBS)}
 level = {n: [rms(x) for x in sides] for n, (rate, sides) in got.items()}
-rate, sides = got["sid"]
+rate, sides = got["opl"]
 p = pitch(sides[0], rate, 440)
-check(abs(p - 440) <= 2 and min(level["sid"]) > 100, "SID, &1CD6 at 1 MHz: %d Hz (440), level %d left, %d right" % (p, *level["sid"]))
-check(abs(level["sid"][0] - level["sid"][1]) < 0.05 * level["sid"][0], "the SID is in the middle")
-check(max(level["sid_nocard"]) < 5, "no card: the same OUTs are silent (%d)" % max(level["sid_nocard"]))
-check(max(level["sid_off"]) < 5, "|CFG,6,0 turns the HDMI sound off (%d)" % max(level["sid_off"]))
+check(abs(p - 440) <= 2 and min(level["opl"]) > 100, "OPL4 FM, F-number 582 in block 4: %d Hz (440), level %d left, %d right" % (p, *level["opl"]))
+check(abs(level["opl"][0] - level["opl"][1]) < 0.05 * level["opl"][0], "both sides on: it is in the middle")
+check(level["opl_left"][0] > 100 and level["opl_left"][1] < 5, "left only: %d left, %d right" % tuple(level["opl_left"]))
+rate, sides = got["opl_other"]
+q = pitch(sides[0], rate, 440)
+check(abs(q - p) <= 2, "the emulator's own OPL4 card (other code) plays the same note: %d Hz" % q)
+check(abs(level["opl"][0] / level["opl_other"][0] - 1) < 0.1, "and as loud (%d; that card %d)" % (level["opl"][0], level["opl_other"][0]))
+check(max(level["opl_nocard"]) < 5, "no card: the same OUTs are silent (%d)" % max(level["opl_nocard"]))
+check(max(level["opl_off"]) < 5, "|CFG,6,0 turns the HDMI sound off (%d)" % max(level["opl_off"]))
 rate, sides = got["pc_card"]
 p = pitch(sides[1], rate, 500)
 check(abs(p - 500) <= 2, "PlayCity through the card alone, period 250 at 2 MHz: %d Hz (500), level %d left, %d right" % (p, *level["pc_card"]))
 both, only = max(level["pc_both"]), max(level["pc_only"])
 check(only > 100 and abs(both - only) < 0.05 * only, "with a PlayCity fitted too, it is heard once, not twice (%d; PlayCity alone %d)" % (both, only))
-check(max(level["sidplay"]) > 100, 'RUN"SIDPLAY", tune 1 plays (level %d left, %d right)' % tuple(level["sidplay"]))
+check(max(level["music"]) > 100, 'RUN"MUSIC", song 1 plays (level %d left, %d right)' % tuple(level["music"]))
 print("%d FAILED" % failures if failures else "all passed")
 sys.exit(1 if failures else 0)

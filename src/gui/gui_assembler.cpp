@@ -570,7 +570,9 @@ bool AssemblerWindow::pcInProgram() const {
 std::string AssemblerWindow::startForRun() {
     if (!host.booted() || lastLength <= 0) return "";
     std::string how;
-    if (!lastBytes.empty()) {
+    if (!lastCartridge.empty()) {
+        if (!host.startCartridgeProgram(lastCartridge, how)) return "";
+    } else if (!lastBytes.empty()) {
         host.startProgram(lastBytes, lastStart, lastRun, how);    // C: from BASIC, MC START PROGRAM
     } else {
         const int entry = lastRun >= 0 ? lastRun : lastStart;     // assembly: at its entry, the ROMs over it off
@@ -922,6 +924,7 @@ void AssemblerWindow::finishCBuild() {
     lastOk = res.ok;
     lastStart = res.loadAddress; lastRun = res.runAddress; lastLength = (int)res.bytes.size();
     lastBytes = res.bytes;
+    lastCartridge = res.cprPath;
     programStarted = false;
     if (!res.ok) {
         int errors = 0;
@@ -930,7 +933,11 @@ void AssemblerWindow::finishCBuild() {
         return;
     }
     char b[200];
-    if (host.booted() && host.emu && host.emu->memory) {
+    if (!res.cprPath.empty()) {
+        // the cartridge's own start copies the program to RAM: nothing to put there now
+        std::snprintf(b, sizeof b, "Built %s: a cartridge, %d bytes at &%04X-&%04X", res.project.c_str(), (int)res.bytes.size(),
+                      res.loadAddress & 0xffff, (res.loadAddress + (int)res.bytes.size() - 1) & 0xffff);
+    } else if (host.booted() && host.emu && host.emu->memory) {
         for (size_t i = 0; i < res.bytes.size(); i++) host.emu->memory->write((res.loadAddress + (int)i) & 0xffff, res.bytes[i]);
         host.timelineEdited();
         std::snprintf(b, sizeof b, "Built %s: %d bytes, loaded at &%04X-&%04X", res.project.c_str(), (int)res.bytes.size(),
@@ -941,7 +948,7 @@ void AssemblerWindow::finishCBuild() {
     }
     summary = b;
     std::string images;
-    for (const std::string* p : { &res.dskPath, &res.cdtPath, &res.snaPath })
+    for (const std::string* p : { &res.dskPath, &res.cdtPath, &res.snaPath, &res.cprPath })
         if (!p->empty()) images += (images.empty() ? "" : ", ") + std::filesystem::u8path(*p).filename().u8string();
     if (!images.empty()) summary += "; wrote " + images;
     debugger.setSymbols(symbols);
@@ -950,9 +957,14 @@ void AssemblerWindow::finishCBuild() {
     if (thenRun && host.booted() && !res.bytes.empty()) {
         // as a CPC runs a binary from BASIC (EmuHost::startProgram): a reset to the prompt,
         // the bytes put back, MC START PROGRAM to _main
+        // (a cartridge project: its .cpr in the slot instead, and the machine started from it)
         std::string how;
-        insertBuiltDisc(res);
-        host.startProgram(res.bytes, res.loadAddress, res.runAddress, how);
+        if (!res.cprPath.empty()) {
+            if (!host.startCartridgeProgram(res.cprPath, how)) { summary += "; it did not start: " + how; return; }
+        } else {
+            insertBuiltDisc(res);
+            host.startProgram(res.bytes, res.loadAddress, res.runAddress, how);
+        }
         programStarted = true;
         debugger.run();
         std::snprintf(b, sizeof b, "  -- running from _main &%04X (%s)", res.runAddress & 0xffff, how.c_str());
@@ -1235,6 +1247,7 @@ void AssemblerWindow::finishAsm() {
         }
         programStarted = false;
         lastBytes.clear();
+        lastCartridge.clear();
         if (thenRun && lastLength > 0 && host.booted()) {
             int entry = lastRun >= 0 ? lastRun : lastStart;
             programStarted = true;
