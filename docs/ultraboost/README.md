@@ -1106,10 +1106,10 @@ Measured in the emulator (BASIC's TIME, 1/300 s):
 
 | One diagonal line over the whole screen | Time |
 |---|---|
-| `|CSHOW` (all 16K) | 91 ms (113 with LDIR) |
-| `|CSHOW,2` (changed bytes, to the screen shown) | 27 ms |
-| `|CSHOW,1` (changed bytes to the hidden screen + flip, including the wait for the flyback) | 43 ms |
-| QIX frame: erase one line, draw one, `|CSHOW,1` | 30 ms |
+| `\|CSHOW` (all 16K) | 91 ms (113 with LDIR) |
+| `\|CSHOW,2` (changed bytes, to the screen shown) | 27 ms |
+| `\|CSHOW,1` (changed bytes to the hidden screen + flip, including the wait for the flyback) | 43 ms |
+| QIX frame: erase one line, draw one, `\|CSHOW,1` | 30 ms |
 
 (Before the compact list. With it, CCUBE.BAS's cube runs at 24 frames a second and QIXMC's two
 sets of 20 lines at 38.)
@@ -2038,15 +2038,15 @@ assembles the machine code and builds the disc.
 
 | Program | What it shows |
 |---|---|
-| SELFTEST | Every command, PASS, FAIL or SKIP, each checked by reading the result back (79 checks; 78 on a 464 or 664, 77 and one SKIP without the bus wires). Two programs: SELFTEST runs the first half and then SELFTST2 (the whole was too big for the 16K below &4000 that `MEMORY &3FFF` leaves: "Memory full" once failures added their names). Each half starts clean (`MEMORY &3FFF`, ROM 20 unmapped, `|GFX`); the counts go from one to the other at &9000 (fails), &9001 (passes), &9003 (skips), the failed names from &9400; &9002 = 170 when it finished |
-| SETUP | - | The card's settings: the HDMI resolution (it goes back after 10 seconds unless ENTER says you can see it), the shape, what HDMI starts as, the logo; S keeps them |
-| INFO | `|UB`, `|ROMS`, `|COPRO`, the HDMI settings |
+| SELFTEST | Every command, PASS, FAIL or SKIP, each checked by reading the result back (79 checks; 78 on a 464 or 664, 77 and one SKIP without the bus wires). Two programs: SELFTEST runs the first half and then SELFTST2 (the whole was too big for the 16K below &4000 that `MEMORY &3FFF` leaves: "Memory full" once failures added their names). Each half starts clean (`MEMORY &3FFF`, ROM 20 unmapped, `\|GFX`); the counts go from one to the other at &9000 (fails), &9001 (passes), &9003 (skips), the failed names from &9400; &9002 = 170 when it finished |
+| SETUP | The card's settings: the HDMI resolution (it goes back after 10 seconds unless ENTER says you can see it), the shape, what HDMI starts as, the logo; S keeps them |
+| INFO | `\|UB`, `\|ROMS`, `\|COPRO`, the HDMI settings |
 | GFXTEST | The V9990 drawing commands, a key a step |
 | CANVAS | The CPC canvas in modes 0, 1, 2 |
 | MATHS | The maths RSXs against BASIC's own |
 | V9990 | The V9990 itself: palette, VRAM, its LMMV and LINE commands |
-| BUS | The card on the CPC's bus: 16K filled, read and put, timed; then 12 whole CPC screens kept on the card and shown as a film (`|BPUT`) |
-| ROMDEMO | HELLO.ROM into card ROM 4, a reset, then `|HELLO` |
+| BUS | The card on the CPC's bus: 16K filled, read and put, timed; then 12 whole CPC screens kept on the card and shown as a film (`\|BPUT`) |
+| ROMDEMO | HELLO.ROM into card ROM 4, a reset, then `\|HELLO` |
 | TEXT | Both fonts and sizes 1-4, on both screens |
 | MANDEL | A Mandelbrot explorer, V9990 or CPC mode 0 (cursor keys, SPACE zooms) |
 
@@ -2054,21 +2054,21 @@ Demos and games come in pairs, BASIC and machine code (MC):
 
 | BASIC | MC | What |
 |---|---|---|
-| CUBE (V9990), CCUBE (CPC) | CUBEMC | A spinning 3D cube (`|MDEF`, `|GMODEL`, `|CMODEL`); the MC one spins and bounces a cube, a pyramid and an octahedron, on either screen |
-| DUAL | DUALMC | Three 3D shapes on BOTH screens at once, each double buffered (`|BMODEL`); MC: spinning and bouncing |
-| SOLID | SOLIDMC | The same, solid and lit (`|MFACES`) |
-| TEXCUBE | - | A textured cube: the texture drawn with the G commands, grabbed (`|TEXGRAB`) and put on the faces (`|MTEX`), perspective correct and lit |
-| VECTORS | - | The maths engine: a wavy surface of 49 points turned (`|MEULER`), seen by a camera (`|MLOOK`, `|MPERSP`, `|MMUL`) and projected in one `|MPROJ` a frame |
+| CUBE (V9990), CCUBE (CPC) | CUBEMC | A spinning 3D cube (`\|MDEF`, `\|GMODEL`, `\|CMODEL`); the MC one spins and bounces a cube, a pyramid and an octahedron, on either screen |
+| DUAL | DUALMC | Three 3D shapes on BOTH screens at once, each double buffered (`\|BMODEL`); MC: spinning and bouncing |
+| SOLID | SOLIDMC | The same, solid and lit (`\|MFACES`) |
+| TEXCUBE | - | A textured cube: the texture drawn with the G commands, grabbed (`\|TEXGRAB`) and put on the faces (`\|MTEX`), perspective correct and lit |
+| VECTORS | - | The maths engine: a wavy surface of 49 points turned (`\|MEULER`), seen by a camera (`\|MLOOK`, `\|MPERSP`, `\|MMUL`) and projected in one `\|MPROJ` a frame |
 | BOING | BOINGMC | A red and white ball bouncing in a room, on the V9990 or the CPC screen, its bounce on the AY (see "The bouncing ball") |
 | - | SPEEDWAY | on its own disc now (`examples/ultraboost/speedway.dsk`): SPEEDWAY at Indianapolis, Daytona or Bathurst in 3D, with pit stops (see "SPEEDWAY 500") |
 | - | DARKBASE | DARK BASE: a first-person shooter in 3D (walls, billboard enemies, doors, a key; the map on the CPC; see "DARK BASE"); sends its art (DBART.BIN), then loads at &4000 |
 | RAYTRACE | - | The card's raytracer: the business card raytracer's scene traced on the V9990 as a job, drawn as it goes and timed by the card (1, 4 or 8 rays a dot; see "The raytracer") |
 | TILES | TILESMC | P1: two tile layers scrolled by the chip, hardware sprites, the frame interrupt (BASIC 8 balls moved by the card, MC 64 moved by the Z80) |
-| SCROLL | - | A 256 x 256 picture rolled by `|GSCROLL`, one call a frame (machine code would add nothing) |
-| CONSOLE | - | `|GCON`: the V9990 as a text screen (the hooks are in the ROM, so there is nothing for machine code to do) |
+| SCROLL | - | A 256 x 256 picture rolled by `\|GSCROLL`, one call a frame (machine code would add nothing) |
+| CONSOLE | - | `\|GCON`: the V9990 as a text screen (the hooks are in the ROM, so there is nothing for machine code to do) |
 | QIX | QIXMC | Bouncing lines on the CPC screen, double buffered (MC: two sets of 20, mode 0) |
 | DISCS | DISCSMC | Random discs, boxes and triangles on the V9990, with the count a second |
-| SPRITES | BLOBS | Moving objects over a Mandelbrot, both screens (BASIC: `|OVEL` moves them) |
+| SPRITES | BLOBS | Moving objects over a Mandelbrot, both screens (BASIC: `\|OVEL` moves them) |
 | ASTRO | ASTROMC | Shoot the aliens (MC adds bombs and lives) |
 | SNAKE | SNAKEMC | Snake |
 | DODGE | DODGEMC | Dodge the falling blocks |
@@ -2088,15 +2088,15 @@ Measured in the emulator:
 |---|---|
 | ASTRO.BAS, one game loop (8 aliens) | 289 ms |
 | ASTROMC, one frame (8 aliens, 3 bombs, collisions) | 4.9 ms |
-| The old CUBE.BAS (maths in BASIC, 24 `|GLINE`s), a frame | 898 ms |
-| CUBE.BAS now (`|GMODEL`), a frame | 20 ms (49 a second) |
+| The old CUBE.BAS (maths in BASIC, 24 `\|GLINE`s), a frame | 898 ms |
+| CUBE.BAS now (`\|GMODEL`), a frame | 20 ms (49 a second) |
 | CUBEMC, three shapes on the V9990 / the CPC screen | 50 / 25 frames a second |
 | DUALMC, three shapes on both screens at once | 25 frames a second (both) |
-| DUAL.BAS, three shapes on both: 6 `|GMODEL`/`|CMODEL` calls / 3 `|BMODEL` | 12 / 16 frames a second |
-| A BASIC `|GMODEL` / `|CMODEL` call (8 parameters) | 6 ms each |
+| DUAL.BAS, three shapes on both: 6 `\|GMODEL`/`\|CMODEL` calls / 3 `\|BMODEL` | 12 / 16 frames a second |
+| A BASIC `\|GMODEL` / `\|CMODEL` call (8 parameters) | 6 ms each |
 | `A=(A+3) AND 255` / `A=A+3` | 2.4 / 1.6 ms |
 | DISCS.BAS / DISCSMC | 27 / 784 shapes a second |
-| A BASIC `|OBJ` / `|HIT` call | 2.6 / 4.1 ms |
+| A BASIC `\|OBJ` / `\|HIT` call | 2.6 / 4.1 ms |
 | One array element read in BASIC | about 2 ms |
 
 BASIC is the limit, not the card: an empty `FOR`/`NEXT` takes about 1 ms, and most of ASTRO's
