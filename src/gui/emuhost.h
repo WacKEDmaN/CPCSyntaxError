@@ -245,7 +245,7 @@ public:
     std::string croGroupPath;                  // the file croGroup was picked for ("" = any: --cro-group)
     // A cartridge (CPR, CRO, raw) from bytes: the CRO editor runs what it holds. `path` names
     // it ("" for one not saved yet).
-    bool loadCartridgeData(const Bytes& data, std::string path);
+    bool loadCartridgeData(const Bytes& data, std::string path, bool viaPicoGx = false);
     // THE GX4000 128K RAM MOD: a GX4000 has 64K; with the mod it banks 128K like a 6128
     // (the 6128 Plus's banking), so 128K software runs. Changing it restarts the cartridge.
     bool gx4000Ram128 = false;

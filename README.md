@@ -176,7 +176,9 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   then pick a CPR, BIN, CRO, XPR or DSK file from it. With your own PicoGX firmware file (.uf2), the
   PicoGX's real menu runs on the CPC screen ("Start the PicoGX menu", tested with firmware 1.2.3);
   the firmware is not included. Programs can use its 16 KB save (`saves/<name>.SAV` on the card) and cartridges up
-  to 1.5 MB, as its Programming.md describes. From the command line:
+  to 1.5 MiB. CRO capacity counts physical pages across all groups, including gaps.
+  XPR capacity is three blocks of the size specified by NBBK. Open larger CRO or
+  XPR files directly with the cartridge loader or `--cart`. From the command line:
   `--picogx <folder> --picogx-launch <file>` or `--picogx <folder> --picogx-menu <file.uf2>`.
 
 ### Cheats
