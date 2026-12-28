@@ -447,7 +447,7 @@ std::vector<Bytes> picoGxPages(const Bytes& file, int* blockBanks) {
                 pages[(size_t)n] = page;
             }
         }
-        at += length;   // as parseCartridge: cbNN chunks are 16 KB, never odd
+        at = nextCprOffset(file, at, length);
     }
     if (pages.empty()) throw std::runtime_error("the CPR holds no cbNN page");
     return pages;

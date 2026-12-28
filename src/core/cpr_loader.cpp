@@ -435,7 +435,7 @@ Cartridge parseCartridge(const Bytes& input) {
                 banks[bank] = content;
             }
         }
-        offset += length;
+        offset = static_cast<int>(nextCprOffset(bytes, offset, length));
     }
     int bankCount = 0; for (auto& b : banks) if (!b.empty()) bankCount++;
     if (bankCount == 0) throw std::runtime_error("The CPR contains no cbNN cartridge banks.");

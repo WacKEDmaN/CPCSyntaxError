@@ -22,6 +22,12 @@ struct Cartridge {
 // cartridge whose program picks the block (GXMemory::xprBanks).
 Cartridge parseCartridge(const Bytes& input);
 
+// RIFF aligns odd-sized chunks with a zero byte. Some older CPRs omit it.
+inline size_t nextCprOffset(const Bytes& bytes, size_t start, size_t length) {
+    const size_t end = start + length;
+    return end + ((length & 1) && end < bytes.size() && bytes[end] == 0);
+}
+
 // XPR, the extended CPR as RASM writes it (BUILDCPR EXTENDED): RIFF form "CXME", an NBBK chunk
 // (the banks a block: 32, or 16, 8 ... for smaller ones) and one chunk a 16 KB bank named
 // 'C','X',<bank high>,<bank low>. xprPages gives the banks in order (a missing one reads 0) and
