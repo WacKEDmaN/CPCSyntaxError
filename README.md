@@ -42,6 +42,7 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 - [Getting started](#getting-started), [Keys](#keys), [Command line](#command-line)
 - [External debugging](#external-debugging), [CSL scripts and SSM screenshots](#csl-scripts-and-ssm-screenshots)
 - [Building from source](#building-from-source), [Source layout](#source-layout)
+- [The wiki](https://github.com/WacKEDmaN/CPCSyntaxError/wiki): how to use each part of the program
 - [Project status](#project-status), [Known issues](#known-issues), [Credits and licence](#credits-and-licence)
 
 ## Screenshots
@@ -61,7 +62,7 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 
 ### The machine
 
-- **All five CRTC types** are available:
+- **All five CRTC types** are available (and a second UM6845R, the 1-B):
   - Type 0: HD6845S / UM6845
   - Type 1: UM6845R
   - Type 2: MC6845
@@ -70,7 +71,8 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   Each type has its own rule set. The rules come from the *Amstrad CPC CRTC Compendium* by
   Longshot. The SHAKER test suite by Longshot and photographs of real machines check them.
 - **The Gate Array** models are 40007, 40008, 40010 and the ASICs 40226 and 40489. Each model
-  has its own pixel timing. Select the model in **Machine → Gate Array**.
+  has its own pixel timing. Select the model in **Machine → Gate Array**. The Z80 can
+  be the NMOS part of every CPC or a CMOS Z84C00 (**Machine → Z80**).
 - **The monitor** models are the CTM 640/644, CM14, GT 64/65 and MM12. The monitor locks to
   the composite sync that the Gate Array makes. It has **H. Hold** and **V. Hold** controls,
   as the pots on a real monitor (**Video → Monitor**). Turn V. Hold too far and the picture
@@ -148,24 +150,24 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   window. A CRO can combine cartridge pages and expansion ROMs. The first group in file
   order starts by default. **Media → Cartridge → CRO group** switches groups during execution.
   **Tools → CRO editor** edits groups, ROMs and target machine hints and imports CPR images.
-- **Drag and drop**: drop a disc, cartridge, snapshot or tape on the window, or a **.zip** or
-  **.rar** file that holds one. The emulator loads the first one in the archive and unpacks it
-  into the `unzipped` folder beside the program. After a drop, the keyboard goes to the CPC
-  screen, so you can type at once. A disc dropped on the DSK editor opens in the editor. The
-  last disc that you dropped comes back at the next start.
-  [CRO loading and group selection](#cro-loading-and-group-selection)
+  Refer to [CRO loading and group selection](#cro-loading-and-group-selection).
   - **XPR** cartridges of up to 4 MB (256 banks) run in the cartridge slot: a program changes the
     block with a read of bank 0 at `&3FFF` minus the block number. A block has 1 to 32 banks
     (512 KB). A snapshot keeps the block. An **extended CPR** of up to 1.5 MB works the same way.
   - **For a new cartridge, use CRO, not XPR.** The XPR switch is not protected (a program that
     reads one of those bytes as data changes all its ROMs); a CRO group changes only after a
     contact sequence. See [docs/cartridge-formats.md](docs/cartridge-formats.md).
+- **Drag and drop**: drop a disc, cartridge, snapshot or tape on the window, or a **.zip** or
+  **.rar** file that holds one. The emulator loads the first one in the archive and unpacks it
+  into the `unzipped` folder beside the program. After a drop, the keyboard goes to the CPC
+  screen, so you can type at once. A disc dropped on the DSK editor opens in the editor. The
+  last disc that you dropped comes back at the next start.
 - **A cartridge on a classic CPC.** Load a CPR on a 464, 664 or 6128 and the machine stays as it
   is, with its CRTC and its expansions (on a real CPC an M4 Board loads them the same way). Most
   cartridges run. A cartridge that unlocks the Plus ASIC needs a Plus or a GX4000.
 - **PicoGX** ([github.com/Neo2003/PicoGX](https://github.com/Neo2003/PicoGX)), the SD-card
   cartridge. In the Cartridge window, select "Use a PicoGX", choose a folder to be its SD card,
-  then pick a CPR, BIN, CRO or DSK file from it. With your own PicoGX firmware file (.uf2), the
+  then pick a CPR, BIN, CRO, XPR or DSK file from it. With your own PicoGX firmware file (.uf2), the
   PicoGX's real menu runs on the CPC screen ("Start the PicoGX menu", tested with firmware 1.2.3);
   the firmware is not included. Programs can use its 16 KB save (`saves/<name>.SAV` on the card) and cartridges up
   to 1.5 MB, as its Programming.md describes. From the command line:
@@ -201,6 +203,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   - Files and long names work from BASIC: `|CD`, `CAT`, `|LS`, `|ERA`, `|REN`, `|COPYF`.
   - **A DSK image on the card opens as a folder**: type `|CD,"game.dsk"`, then use `CAT`,
     `LOAD` and `RUN`.
+  - A launcher on the card can start cartridges (`|CTRUP`) and snapshots (`|SNA`) and keep game
+    saves. The board remembers its current folder.
   - **SymbOS** reads and writes the card sector by sector.
   - **The WiFi** uses the internet connection of your PC. CPC programs open TCP sockets, find
     names and run servers. The telnet and TCP examples by Duke work. `|HTTPGET` and `|HTTPMEM`
@@ -256,13 +260,18 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   screen. The HDMI output has sound: an OPL4 (`&FFC4` and `&FF7E`), a player for MOD and VGM
   songs with a scope, and a copy of the PlayCity. The card can also read and write the CPC's memory itself.
   Its commands take the time they take on the card. It is separate from the GFX9000; both use `&FF60-&FF6F`, so fit one or the other. The same is true for the OPL4 card.
-  Documents: [docs/ultraboost](docs/ultraboost/README.md); demos and its ROM source:
+  Three games show its 3D engine: **SPEEDWAY** (a race on three tracks, `speedway.dsk`), **DARK BASE**
+  (a first-person shooter, `darkbase.dsk`) and **COAST FLYER** (a flight simulator, the folder
+  `disk_flight` on an M4 board). `|GFX` can show 256 or 32768 colours.
+  Documents: [docs/ultraboost](docs/ultraboost/README.md); the discs and its ROM source:
   `examples/ultraboost`.
 - **OPL4 sound card** (YMF278B, on the AMSDAP at `&FFC4` and `&FF7E`): 18 FM channels and 24
   wavetable channels, for the sound daemon of SymbOS and for SymAmp. The General MIDI samples
   need the YRW801 ROM from Yamaha. It is not included. The emulator asks for it.
 - **PlayCity** (two YMZ294 and a Z80 CTC at `&F880` to `&F988`): six more AY channels in
   stereo, the clock of the CTC, raster NMIs and IM2 timer interrupts.
+- **Dobbertin HD20**: the 21 MB hard disc at `&FBE0`, from an image file. It needs the X-DDOS 2.10
+  ROM in a ROM slot.
 - **Speech**:
   - The **SSA-1** from Amstrad and the **dk'tronics** speech unit use the SP0256-AL2 (the MAME
     core). Its ROM is not included. The emulator asks for it.
@@ -274,7 +283,7 @@ Select the expansions in the **Expansions** menu or in the Settings window.
 - **Drive and keyboard sounds**: the drive motor, the head steps, disc insert and eject, and
   key clicks. They are recordings in `sounds/`. You can replace them with your own WAV files.
 - **A volume for each sound device** (Audio → Sound sources): the CPC, the DACs, speech, the
-  LambdaSpeak 3 MP3 module, the SYMBiFACE III, the PlayCity and the OPL4, each from 0 to 200%.
+  LambdaSpeak 3 MP3 module, the SYMBiFACE III, the PlayCity, the OPL4 and the Ultraboost, each from 0 to 200%.
 
 ### Tools
 
@@ -298,7 +307,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
     64K bank. The colour shows what the Z80 did there: opcode fetch, operand, read or write.
     The **Search** tab finds bytes (`??` is any byte), text (in any case) or a word, in the
     Z80's 64K or in all the RAM.
-  - **GFX9000**: its picture, registers, palette, command engine and VRAM.
+  - **GFX9000**: its picture, registers, palette, command engine and VRAM. The **Ultraboost HDMI**
+    window shows the picture of that card.
   - **Logic analyser**: the machine's signals as traces, one sample a microsecond: HSYNC,
     VSYNC, C-SYNC, DISPEN, INT, HALT, the cassette motor and input, the disc controller's
     interrupt, the Gate Array mode, the CRTC counters C0, C4, C9, MA and R52, the Z80's PC and
@@ -320,7 +330,7 @@ Select the expansions in the **Expansions** menu or in the Settings window.
     line as a bar. It records only while open.
   - **Raster timing overlay** (Debug menu): a tick on the picture where each OUT to the
     CRTC, the Gate Array, the PPI or the Plus palette was made, as the beam swept it.
-  - **Back in time**: **Back** (Shift+F7) one instruction, **Frame back**, **Run back**
+  - **Back in time** (with the timeline on): **Back** (Shift+F7) one instruction, **Frame back**, **Run back**
     (Shift+F5) to the last breakpoint hit, and **Last write to** an address: the instruction
     that last wrote it. Running on from there replays the inputs as they came.
 - **Quick save slots**: nine slots for each program. **Ctrl+1** to **Ctrl+9** load a slot,
@@ -333,8 +343,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   WAV. The picture can be the one
   shown, the CPC, the GFX9000, both side by side, or the screen with its CRT effects. Every
   frame is recorded, also at unlimited speed.
-- **The timeline** (Machine window, on by default): a snapshot of the machine every second
-  and every input since. **Ctrl+Left** goes a second back (hold it to go on). The snapshots
+- **The timeline** (off by default; switch it on in the Machine window): a snapshot of the machine
+  every second and every input since, in 256 MB of memory at most (32 MB to 1 GB). **Ctrl+Left** goes a second back (hold it to go on). The snapshots
   are exact: from one, with the same inputs, the machine runs the same, instruction for
   instruction. A reset, a change of the machine or its media, or an edit in the debugger
   starts it again. The M4, OPL4, IDE, serial and speech cards are not rewound, nor what is
@@ -381,11 +391,13 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   - Drag a `.asm`, `.c` or `.bas` file onto the window to open it.
   - The **Symbols** tab shows each name's kind: label, local label, EQU, variable, or RASM's
     own names (PI, ASSEMBLER_RASM).
+  - A program with `BUILDCPR`, `BUILDSNA` or `SAVE` writes its files into the folder of the source,
+    as RASM does on the command line. Load a cartridge or snapshot from there.
   - `&` is a hex prefix, as on the CPC (`org &4000`), in the RASM, Maxam and WinAPE syntax
     choices; `#` and `$` are hex too, and AND is `and`. The **WinAPE** choice also makes
     expressions work as in Maxam. RASM knows `brk`, `list`, `nolist`, `let`, `charset` and the `relocate`
     directives itself. A `brk` label sets a debugger breakpoint.
-- **C programs** in the same window. Open a `.c` file: F9 builds it with
+- **C programs** have their own window (Tools → C programs). Open a `.c` file: F9 builds it with
   [SDCC](https://sdcc.sourceforge.net) and, if you name a copy of
   [CPCtelera](https://github.com/Arnaud6128/cpctelera/tree/cpctelera_next) in **C settings...**,
   with CPCtelera's library. Ctrl+F9 builds it and runs it from BASIC, as a real CPC runs a
@@ -444,6 +456,7 @@ Select the expansions in the **Expansions** menu or in the Settings window.
 - **Help → Keyboard shortcuts** lists every key of the program. You can change the keys there and
   give a key to any command of the command palette. A key that is a shortcut does not go to the CPC.
 - Use **Window → Interface size** to make the interface larger (90% to 200%).
+- **Window → Windows can leave the main window**: switch it off if windows flash on a Linux desktop.
 - A **right-click on a slider** sets the slider back to its default value.
 - **Mix frames to the refresh** (Video settings → Scaling, on by default): the CPC's 50 pictures a
   second on a display with a different refresh rate. Each refresh shows the CPC pictures that are
@@ -523,12 +536,13 @@ These files are next to the program. **Window → Reset layout** sets the defaul
 | F5 | Run or pause (everywhere; change it in Help → Keyboard shortcuts if a program needs the CPC's f5) |
 | F7, F8, Shift+F8 | Step into, step over, step out |
 | Shift+F7, Shift+F5 | One instruction back, run back to the last breakpoint hit |
-| Ctrl+Left | A second back (the timeline) |
+| Ctrl+Left | A second back (with the timeline on) |
 | Ctrl+1 to Ctrl+9 | Load quick save slot 1 to 9 |
 | Ctrl+Shift+1 to Ctrl+Shift+9 | Save quick save slot 1 to 9 |
-| F9, Ctrl+F9 | Assemble, assemble and run (in the assembler window); build, build and run for a `.c` file |
+| Ctrl+O, Ctrl+S, Ctrl+Shift+S | Open, save, save as (in the assembler and C windows) |
+| F9, Ctrl+F9 | Assemble, assemble and run (in the assembler window); build, build and run (in the C window) |
 | Ctrl+F10 | Run to the cursor's line, past the breakpoints (in the assembler window) |
-| F10, F11, Shift+F11 | Step a C line over, into, out (in the assembler window, for a `.c` file) |
+| F10, F11, Shift+F11 | Step a C line over, into, out (in the C window) |
 | Ctrl+F, Ctrl+H, F3 | Find, find and replace, the next match (in the assembler and BASIC windows) |
 | F12, Ctrl+click | Go to the definition of the name under the cursor (in the assembler window) |
 | F12, middle button | Release the mouse (click the picture to give the mouse to the Symbiface or the mouse interface) |
@@ -556,10 +570,15 @@ A headless screenshot mode is available for scripts:
 ```
 cpcse.exe --shot out.bmp --model cpc6128 --frames 200 [--disk game.dsk] [--type "RUN\"GAME\n"]
           [--cart file.cpr] [--tape file.cdt] [--sna file.sna] [--savesna out.sna]
-          [--crtc 0-4] [--gate-array 40007|40008|40010] [--beam] [--ram 64-4160]
+          [--crtc 0-5] [--gate-array 40007|40008|40010] [--z80 nmos|cmos] [--beam] [--ram 64-4160]
+          [--gx4000-128k] [--plus-expansion classic|internal] [--roms <folder>]
           [--disk-writeback] [--record-tape out.cdt] [--tape-fast <baud>|instant|off] [--disc-instant] [--raster-overlay]
-          [--hhold -79..79] [--vhold -50..50]
+          [--monitor-set <id>] [--hhold -79..79] [--vhold -50..50]
+          [--brightness 0-100] [--contrast 0-100] [--intensity <R,G,B>]
           [--m4 <folder>] [--m4-limit-256] [--multiface] [--sf2] [--sf3] [--xmass] [--ide <folder>] [--xrom <slot>=<rom file>]
+          [--hd20 <file.img>] [--sf3-rombank <n>]
+          [--picogx <folder>] [--picogx-launch <file>] [--picogx-menu <file.uf2>]
+          [--keys <codes>] [--seq <n>] [--dumpram <file>] [--diag]
           [--mouse-interface amx|kempston|multiplay-a|multiplay-b] [--cro-group <n>]
           [--cro-machine auto|ask|keep] [--cro-ignore-hint] [--cro-wide-rom]
           [--ultraboost] [--ultraboost-roms <folder>] [--hdmi-shot hdmi.bmp]
@@ -573,6 +592,9 @@ cpcse.exe --shot out.bmp --model cpc6128 --frames 200 [--disk game.dsk] [--type 
           [--gfx9000-monitor beside|window|switch|video9000]
           [--mouse "w120;j5,60;j16,2;tDIR;kEnter;s<file.bmp>"]
 ```
+
+The [Command line](https://github.com/WacKEDmaN/CPCSyntaxError/wiki/Command-Line) page of the wiki
+explains each option. Some of them:
 
 - `--cbuild <main.c>` builds a C project with SDCC and runs it (add `--cpctelera <folder>`,
   `--sdcc <folder>`, `--codeloc <address>` or `--force-assets` as necessary).
@@ -599,7 +621,8 @@ cpcse.exe --shot out.bmp --model cpc6128 --frames 200 [--disk game.dsk] [--type 
 - `--disc-instant` sets instant disc loading on.
 - `--mouse` runs a small script after all the other steps. The commands are: `w` (wait
   frames), `m` (move the mouse), `c` (click), `d` (double-click), `j` (hold the joystick,
-  `j<bits>,<frames>`), `t` (type text), `k` (tap a key) and `s` (save a screenshot). This is
+  `j<bits>,<frames>`), `t` (type text), `k` (tap a key), `n` (the Multiface's STOP), `r` (reset) and
+  `s` (save a screenshot). This is
   sufficient to control a desktop such as SymbOS with no window.
 
 The models are `cpc464`, `cpc664`, `cpc6128`, `cpc464plus`, `cpc6128plus` and `gx4000`.
@@ -788,12 +811,16 @@ Users report that the macOS build works. We did not test it here.
 src/core/      The emulation core (a static library with no host dependencies)
 src/gui/       The desktop program: SDL2, OpenGL and Dear ImGui, the debugger, the assembler,
                the cheats, the GDB server and the command API
+src/ultraboost/  The firmware code of the Ultraboost card, as the emulator runs it
 tools/ctl/     cpcse-ctl, the client for the command API
-docs/          external-debugging.md
+tools/tests/   Headless tests: the M4 board, CRO files and the Ultraboost
+docs/          external-debugging.md, cartridge-formats.md, and ultraboost/ (the card)
+examples/      The Ultraboost's discs with their sources, and two CRO files
+flatpak/       The files that make the Linux Flatpak
 roms/          The Amstrad firmware, the Plus system cartridge and the M4 ROM
                (refer to roms/README.txt)
 sounds/        The drive and keyboard recordings
-third_party/   Dear ImGui (docking branch), RASM, ymfm, the SP0256 core, minimp3, the SPS
+third_party/   Dear ImGui (docking branch), RASM, ymfm, the SP0256 core, minimp3, UnRAR, the SPS
                decoder library (for IPF, non-commercial licence) and the DejaVu Sans Mono
                font. SDL2 is not included.
 ```
@@ -804,9 +831,11 @@ third_party/   Dear ImGui (docking branch), RASM, ymfm, the SP0256 core, minimp3
 |---|---|
 | CRTC types 0 to 4, Gate Array, monitor | Complete. The rule sets come from the Compendium. Independent reference models and SHAKER check them. |
 | Z80 | Complete. It passes ZEXDOC, ZEXALL and all of z80test 1.2a. |
-| PSG, PPI, disc controller, tape | Complete. They agree with their data sheets and formats. The CPC firmware checks the disc timing and the tape SAVE. |
+| PSG, PPI, disc controller, tape | Complete. They agree with their data sheets and formats. The disc controller passes 94 of 97 tests whose answers come from a real chip. The CPC firmware checks the disc timing and the tape SAVE. |
 | CPC Plus ASIC | Working. Its picture uses the same monitor model as the picture of a CPC. |
 | Disc images | DSK and extended DSK: read and write. HFE: read and write. IPF: read (with the SPS library). |
+| Dobbertin HD20 | Working, with X-DDOS 2.10. |
+| PicoGX | Working: the folder list, its save, and its real menu from firmware 1.2.3. |
 | Cheats | Working. The walkthrough and the search are tested on a running CPC. |
 | CSL and SSM | Complete (CSL 1.5, SSM 1.1). |
 | DSK editor | Working. AMSDOS checks its file system (LOAD, SAVE, ERA, read-only). |
@@ -864,6 +893,8 @@ licence does not cover the Amstrad firmware and the system cartridge in `roms/` 
 The CRTC data comes from the **"Amstrad CPC CRTC Compendium" by Longshot** (CC BY-NC-ND 4.0).
 His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 
+- **AndyHOvine**: the Advanced CRT Filter, the TRSE options and the window placement (pull request 2), and the
+  UK and other keyboard layouts (pull request 3).
 - **Renaud Guérin**: the ROM folder found from any start folder (pull request 5).
 - **Julien Cegarra**: the animated GIF recorder (pull request 6).
 - **flibblesan** ([sosborne-godaddy](https://github.com/sosborne-godaddy) on GitHub): the M4 Board's
@@ -872,6 +903,7 @@ His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 - **TRONIC GPA**: the sound drop-out fix, the Plus's sound output, CRO groups on the cartridge
   bus, the virtual 256-page ROM board and the CRO loading options.
 - The assembler is **RASM by Edouard BERGE**.
+- Thanks to Fran Gallego for **CPCtelera** and to Arnaud6128 for **CPCtelera_next**.
 - The M4 ROM is by **Duke**.
 - The **SPS decoder library** (KryoFlux Products & Services) reads IPF images.
 - The user interface uses **Dear ImGui** by Omar Cornut, and **SDL2**.
