@@ -189,10 +189,19 @@ Snapshot parseSna(const Bytes& bytes) {
     Bytes ram;
     int pos = 256;
     Bytes plus; bool hasPlus = false;
-    Bytes croState, dandanator;
+    Bytes croState, picoState, dandanator;
     int xprBlock = -1;
     DebugMetadata debugMetadata = makeDebugMetadata();
     auto handleChunk = [&](const std::string& id, const Bytes& payload, int) {
+        // PGXS v1: version, block, contact, reserved, 64-bit media ID, save session.
+        if (id == "PGXS") {
+            if (!picoState.empty() || !PicoGX::validSession(payload, 12) ||
+                payload[0] != 1 || payload[1] >= PicoGX::MAX_PAGES / PicoGX::BLOCK_PAGES ||
+                payload[2] > 2 || payload[3] != 0)
+                throw std::runtime_error("Invalid PicoGX state in snapshot.");
+            picoState = payload;
+            return;
+        }
         // XPRB (this emulator's): version 1, then the XPR's block (its number: 0-255)
         if (id == "XPRB") {
             if (payload.size() < 2 || payload[0] != 1)
@@ -242,6 +251,9 @@ Snapshot parseSna(const Bytes& bytes) {
         if (ram.empty()) ram.assign(64 * 1024, 0);
     }
     Snapshot s; s.header = header; s.ram = ram; s.plus = plus; s.hasPlus = hasPlus; s.debugMetadata = debugMetadata; s.version = version; s.cpcType = header[0x6d];
+    if (!picoState.empty() && (!croState.empty() || xprBlock >= 0))
+        throw std::runtime_error("Conflicting cartridge states in snapshot.");
+    s.picoState = std::move(picoState);
     s.croState = std::move(croState);
     s.xprBlock = xprBlock;
     s.dandanator = std::move(dandanator);
@@ -396,6 +408,17 @@ Bytes createSna(GX4000* emulator, bool compressed) {
     }
     const GXMemory& memory = *emulator->memory;
     if (memory.dandanator) parts.push_back(buildChunk("DAND", memory.dandanator->saveState()));
+    if (const auto* pico = memory.picoGx; pico && !memory.mapCroGroup && !pico->menuActive) {
+        Bytes state(12);
+        state[0] = 1;
+        state[1] = static_cast<uint8_t>(pico->block);
+        state[2] = pico->contactState();
+        put32(state, 4, static_cast<uint32_t>(pico->fingerprint));
+        put32(state, 8, static_cast<uint32_t>(pico->fingerprint >> 32));
+        const auto session = pico->saveSession();
+        state.insert(state.end(), session.begin(), session.end());
+        parts.push_back(buildChunk("PGXS", state));
+    }
     if (memory.xprBanks) parts.push_back(buildChunk("XPRB", Bytes{ 1, (uint8_t)memory.xprBlock }));   // (an XPR's block)
     // The CRGS chunk (the CRO group state): from TRONIC GPA (v0.18.0).
     if (memory.mapCroGroup) {
@@ -421,6 +444,15 @@ Bytes createSna(GX4000* emulator, bool compressed) {
 
 void applySna(GX4000* emulator, const Snapshot& snapshot) {
     GXMemory& memory = *emulator->memory;
+    if (const auto& pg = snapshot.picoState; !pg.empty()) {
+        auto* pico = memory.picoGx;
+        const uint64_t media = read32(pg, 4) | (uint64_t(read32(pg, 8)) << 32);
+        if (!pico || pico->menuActive || memory.mapCroGroup || pico->fingerprint != media ||
+            pg[1] >= pico->blockCount())
+            throw std::runtime_error("Launch the same PicoGX cartridge before loading this snapshot.");
+        pico->restoreBus(pg[1], pg[2]);
+        pico->restoreSession(Bytes(pg.begin() + 12, pg.end()));
+    }
     const Bytes& state = snapshot.croState;
     if (!state.empty()) {
         const uint64_t media = read32(state, 8) | (uint64_t(read32(state, 12)) << 32);

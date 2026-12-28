@@ -2464,6 +2464,8 @@ std::string EmuHost::timelineFingerprint() const {
     // the log keeps the keys, so a replay needs the same joystick keys (the defaults add
     // nothing: the movies made before they could change still play)
     if (joystickKeys != defaultJoystickKeys()) f += "|joykeys:" + joystickKeysText(joystickKeys);
+    if (picoGxActive() && !picoGx->menuActive && !emu->memory->mapCroGroup)
+        f += "|picogx:" + std::to_string(picoGx->fingerprint);
     if (emu && emu->memory->mapCroGroup) f += "|cro:" + std::to_string(emu->memory->croFingerprint);
     return f;
 }

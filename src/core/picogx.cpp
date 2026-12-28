@@ -20,8 +20,16 @@ void PicoGX::launch(const std::vector<Bytes>& cartridgePages, const std::string&
     pendingLaunch.clear();
     pages = cartridgePages;
     if ((int)pages.size() > MAX_PAGES) pages.resize(MAX_PAGES);
-    block = 0;
+    // FNV-1a over every block, including the positions of absent banks.
+    fingerprint = UINT64_C(14695981039346656037);
+    auto mix = [&](uint8_t b) { fingerprint = (fingerprint ^ b) * UINT64_C(1099511628211); };
     blockBanks = std::clamp(banksPerBlock, 1, BLOCK_PAGES);
+    mix(static_cast<uint8_t>(blockBanks));
+    for (const auto& page : pages) {
+        mix(page.empty() ? 0 : 1);
+        for (auto b : page) mix(b);
+    }
+    block = 0;
     mode = NORMAL;
     sequence = 0;
     writePos = writeMark = 0;
@@ -85,8 +93,15 @@ int PicoGX::contactCommand(int address, uint8_t& contact) {
     return -1;
 }
 
+void PicoGX::restoreBus(int selected, uint8_t contact) {
+    sequence = contact;
+    if (block == selected) return;
+    block = selected;
+    if (mapBlock) mapBlock(blockPages(block));
+}
+
 // The PicoGX session in snapshots: from TRONIC GPA (v0.18.0).
-// Snapshot of a CRO's PicoGX save session. The SD path and the ROMs stay with the
+// Shared by CRO and ordinary cartridge snapshots. The SD path and the ROMs stay with the
 // mounted medium. Indices into the save buffer are 16-bit little-endian.
 Bytes PicoGX::saveSession() const {
     Bytes data;
