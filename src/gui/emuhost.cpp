@@ -63,7 +63,7 @@ namespace cpcse {
 // A machine profile's file extension (loadByExtension, the profile functions at the end).
 static const char* const MACHINE_PROFILE_EXT_NAME = ".cpcmachine";
 
-std::string homeDir() {
+std::string programDir() {
     if (const char* h = std::getenv("CPCSE_HOME"); h && *h) {
         std::string p = h;
         return p.back() == '/' || p.back() == '\\' ? p : p + "/";
@@ -72,6 +72,32 @@ std::string homeDir() {
     std::string p = b ? b : "";
     if (b) SDL_free(b);
     return p;
+}
+
+std::string chooseHomeDir(const std::string& program, const std::function<std::string()>& own) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path folder = fs::u8path(program.empty() ? std::string(".") : program);
+    const fs::path ini = folder / "cpcse.ini", probe = folder / "cpcse-write-test.tmp";
+    bool can = false;
+    { std::ofstream f(probe, std::ios::binary | std::ios::trunc); can = (bool)f; }
+    if (can) fs::remove(probe, ec);
+    // (append: it is opened to write, and what it holds stays)
+    if (can && fs::exists(ini, ec)) { std::ofstream f(ini, std::ios::binary | std::ios::app); can = (bool)f; }
+    if (can) return program;
+    const std::string other = own();
+    return other.empty() ? program : other;
+}
+
+std::string homeDir() {
+    if (const char* h = std::getenv("CPCSE_HOME"); h && *h) return programDir();
+    static const std::string chosen = chooseHomeDir(programDir(), [] {
+        char* b = SDL_GetPrefPath("", "CPCSyntaxError");       // made when it is not there
+        std::string p = b ? b : "";
+        if (b) SDL_free(b);
+        return p;
+    });
+    return chosen;
 }
 
 // True when both paths name the same directory. A missing directory still matches its
@@ -212,12 +238,12 @@ void EmuHost::setRomDir(const std::string& dir) {
     // Finder starts the .app with the working directory "/", so "roms" would miss
     // Contents/Resources/roms. An absolute folder is used as given: --roms is made
     // absolute first, so a path typed in a shell stays relative to that shell.
-    const fs::path resolved = given.is_absolute() ? given : fs::u8path(homeDir()) / given;
+    const fs::path resolved = given.is_absolute() ? given : fs::u8path(programDir()) / given;
     const fs::path abs = fs::absolute(resolved, ec);
     romDir = ec ? dir : abs.u8string();
     // The shipped folder is remembered as "roms": the setting still finds it after
     // the program (or the .app) is moved.
-    const fs::path bundled = fs::u8path(homeDir()) / "roms";
+    const fs::path bundled = fs::u8path(programDir()) / "roms";
     romDirAsGiven = sameDirectory(resolved, bundled) ? std::string("roms") : dir;
     scanModels();
 }
@@ -2345,6 +2371,49 @@ bool EmuHost::ejectCartridge() {
     if (!bootModel(currentModel, ramKiB, crtcType)) return false;
     status = "Ejected " + name + "; " + models[(size_t)currentModel].label + " booted without it";
     return true;
+}
+
+bool EmuHost::cartridgeHasFile() const {
+    if (!emu || !emu->memory || cartPath.empty() || currentModel < 0) return false;
+    if (!croGroups.empty()) return true;
+    // (the M4's |CTR puts its own flashed image in the slot: that did not come from this file)
+    return emu->cartridge && emu->cartridge->format != "m4" && (emu->plusHardware || emu->memory->cartridgeOnClassic);
+}
+
+bool EmuHost::reloadCartridge() {
+    if (!cartridgeHasFile() || liveInputBlocked()) return false;
+    const std::string path = cartPath;                 // (copies: loading writes these)
+    const std::string pico = picoGxLast;
+    const bool wasPaused = paused;
+    const std::vector<Cheat> cheats = cheatList.cheats;
+    const std::string cheatsFile = cheatsPath;
+    const CroMachineMode mode = croMachineMode;
+    const bool wide = croWideRom;
+    croMachineMode = CroMachineMode::Keep;             // the same machine, and no question
+    if (!croGroups.empty()) croWideRom = croWideMounted;
+    const bool fromPico = picoGxActive() && !pico.empty()
+        && (std::filesystem::u8path(picoGxSd) / std::filesystem::u8path(pico)).u8string() == path;
+    const bool ok = fromPico ? launchPicoGx(pico) : loadCartridgeFile(path);
+    croMachineMode = mode;
+    croWideRom = wide;
+    if (!ok) {
+        const std::string why = status;
+        reset();
+        status = "Reset with the old cartridge; its file did not load: " + why;
+        return false;
+    }
+    cheatList.cheats = cheats;
+    cheatsPath = cheatsFile;
+    paused = wasPaused;
+    timelineEdited();                                  // other bytes, perhaps: no replay leads here
+    status = "Reset; read " + std::filesystem::u8path(path).filename().u8string() + " again";
+    return true;
+}
+
+void EmuHost::userReset() {
+    // While a movie records, a plain reset: a movie cannot hold a new cartridge.
+    if (cartReloadOnReset && !movieRec && cartridgeHasFile()) reloadCartridge();
+    else reset();
 }
 
 bool EmuHost::ejectSnapshot() {

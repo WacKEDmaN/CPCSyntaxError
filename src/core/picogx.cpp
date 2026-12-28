@@ -5,9 +5,16 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <thread>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#endif
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -67,7 +74,11 @@ static bool replaceSave(const std::filesystem::path& path, const Bytes& data) {
         fs::path temp = path;
         temp += ".tmp" + std::to_string(attempt);
 #ifdef _WIN32
-        auto* file = _wfopen(temp.c_str(), L"wbx");
+        // Not _wfopen's "wbx": msvcrt, the C library of our Windows builds, does not know the
+        // "x" and refuses the mode, so no save was written at all.
+        const int handle = _wopen(temp.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+        auto* file = handle < 0 ? nullptr : _wfdopen(handle, L"wb");
+        if (handle >= 0 && !file) { _close(handle); fs::remove(temp, ec); return false; }
 #else
         auto* file = std::fopen(temp.c_str(), "wbx");
 #endif
@@ -77,9 +88,24 @@ static bool replaceSave(const std::filesystem::path& path, const Bytes& data) {
         }
         const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
         const bool closed = std::fclose(file) == 0;   // includes flushing buffered writes
+        // The new save is read back before it takes the old one's place.
+        bool good = false;
         if (written && closed) {
-            fs::rename(temp, path, ec);
-            if (!ec) return true;
+            std::ifstream f(temp, std::ios::binary);
+            good = Bytes(std::istreambuf_iterator<char>(f), {}) == data;
+        }
+        if (good) {
+            // The old save stays beside it as <name>.SAV.bak. (No backup is no reason not to save.)
+            fs::path backup = path;
+            backup += ".bak";
+            fs::copy_file(path, backup, fs::copy_options::overwrite_existing, ec);
+            // One step: there is a whole .SAV at every moment. Another program (a virus scanner,
+            // a cloud folder) can hold the file for an instant, so it is tried again.
+            for (int again = 0; again < 5; ++again) {
+                if (again) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                fs::rename(temp, path, ec);
+                if (!ec) return true;
+            }
         }
         fs::remove(temp, ec);
         return false;

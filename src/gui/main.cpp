@@ -172,7 +172,7 @@ void parseTriple(const std::string& text, std::array<int, 3>& out) {
 
 std::map<std::string, std::string> parseIni(const std::string& path) {
     std::map<std::string, std::string> kv;
-    std::ifstream f(path);
+    std::ifstream f(std::filesystem::u8path(path));
     std::string line;
     auto trim = [](std::string s) {
         size_t a = s.find_first_not_of(" \t\r\n"); size_t b = s.find_last_not_of(" \t\r\n");
@@ -958,6 +958,9 @@ int main(int argc, char** argv) {
 
     // Load persisted settings.
     std::map<std::string, std::string> ini = parseIni(iniFilePath());
+    // Settings kept in the user's folder (homeDir) for the first time: start from the
+    // program folder's file, which can be read but not written.
+    if (ini.empty() && homeDir() != cpcse::programDir()) ini = parseIni(cpcse::programDir() + "cpcse.ini");
     auto geti = [&](const char* k, int d) { auto it = ini.find(k); return it != ini.end() ? std::atoi(it->second.c_str()) : d; };
     auto getf = [&](const char* k, double d) { auto it = ini.find(k); return it != ini.end() ? std::atof(it->second.c_str()) : d; };
     auto gets = [&](const char* k, const char* d) { auto it = ini.find(k); return it != ini.end() ? it->second : std::string(d); };
@@ -1208,6 +1211,7 @@ int main(int argc, char** argv) {
     host.tapeTurbo      = std::clamp(geti("tapeturbo", 1), 1, (int)EmuHost::TAPE_TURBO_UNLIMITED);
     host.discTurbo      = std::clamp(geti("discturbo", 1), 1, (int)EmuHost::TAPE_TURBO_UNLIMITED);
     host.discInstantLoad = geti("discinstant", 0) != 0;
+    host.cartReloadOnReset = geti("cartreloadonreset", 0) != 0;
     host.beamRenderer   = geti("beam", 0) != 0;
     {
         const std::string rf = gets("recordformat", "mjpeg");
@@ -1379,7 +1383,150 @@ int main(int argc, char** argv) {
     };
     bool running = true;
     uint64_t contextAt = 0;
+    // cpcse.ini, written only when something in it changed. false: settingsError says why.
+    std::string settingsSaved, settingsError;
+    bool settingsTold = false;
+    auto persistSettings = [&]() -> bool {
+        const bool maximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+        std::string defModel = host.currentModel >= 0 ? host.models[host.currentModel].id : savedModel;
+        // Gathered first and written whole (writeFileSafely): a full disc must not leave
+        // half a settings file behind.
+        std::ostringstream f;
+        {
+            f << "# CPCSyntaxError settings\n";
+            f << "romdir=" << host.romDirAsGiven << "\n";
+            if (commandLineModel >= 0 && host.currentModel == commandLineModel) {
+                // still the command line's machine: the settings keep the one they had
+                f << "model=" << gets("model", "") << "\n";
+                f << "ram=" << gets("ram", std::to_string(host.ramKiB).c_str()) << "\n";
+                f << "crtc=" << gets("crtc", std::to_string(host.crtcType).c_str()) << "\n";
+            } else {
+                f << "model=" << defModel << "\n";
+                f << "ram=" << host.ramKiB << "\n";
+                f << "crtc=" << host.crtcType << "\n";
+            }
+            f << "autoboot=1\n";
+            f << "monitor=" << host.monitorMode << "\n";
+            f << "monitorset=" << host.monitorSetId << "\n";
+            f << "monitorhhold=" << host.monitorHHold << "\n";
+            f << "monitorvhold=" << host.monitorVHold << "\n";
+            f << "monitorbrightness=" << host.monitorKnobs.brightness << "\n";
+            f << "monitorcontrast=" << host.monitorKnobs.contrast << "\n";
+            for (const auto& kv : host.monitorIntensity)
+                f << "monitorintensity." << kv.first << "=" << kv.second[0] << "," << kv.second[1] << "," << kv.second[2] << "\n";
+            f << "gatearray=" << host.gateArrayPart << "\n";
+            f << "z80cmos=" << (host.z80Cmos ? 1 : 0) << "\n";
+            f << "gx4000ram128=" << (host.gx4000Ram128 ? 1 : 0) << "\n";
+            f << "plusexpansionclassic=" << (host.plusExpansionClassic ? 1 : 0) << "\n";
+            f << "audio=" << (host.audioEnabled ? 1 : 0) << "\n";
+            f << "volume=" << host.masterVolume << "\n";
+            for (const auto& s : EmuHost::soundLevels()) f << "vol_" << s.key << "=" << host.*(s.level) << "\n";
+            f << "drive_sounds=" << (host.driveSounds ? 1 : 0) << "\n";
+            f << "key_sounds=" << (host.keySounds ? 1 : 0) << "\n";
+            f << "noises_volume=" << host.mechanicsVolume << "\n";
+            f << "dac=" << host.dacType << "\n";
+            f << "region=" << host.keyboardRegion << "\n";
+            f << "keymapping=" << host.keyboardMapping << "\n";
+            host.pads.save(f);
+            f << "joystick=" << (host.joystickEnabled ? 1 : 0) << "\n";
+            f << "joystickkeys=" << joystickKeysText(host.joystickKeys) << "\n";
+            f << "speed=" << host.speed << "\n";
+            host.cpcLook.save(f, "");
+            host.gfxLook.save(f, "gfx9000.");
+            f << "m4=" << (host.m4Enabled ? 1 : 0) << "\n";
+            f << "m4folder=" << host.m4Folder << "\n";
+            f << "m4limit256=" << (host.m4LimitFlash256 ? 1 : 0) << "\n";
+            f << "cro_machine_mode=" << static_cast<int>(host.croMachineMode) << "\n";
+            f << "cro_ignore_hint=" << host.croIgnoreHint << "\n";
+            f << "cro_wide_rom=" << host.croWideRom << "\n";
+            f << "picogx_sd=" << host.picoGxSd << "\n";
+            f << "picogx_last=" << host.picoGxLast << "\n";
+            f << "picogx_firmware=" << host.picoGxFirmware << "\n";
+            f << "picogx_enabled=" << (host.picoGxEnabled ? 1 : 0) << "\n";
+            f << "m4net=" << (host.m4Network ? 1 : 0) << "\n";
+            f << "m4netlan=" << (host.m4NetworkLan ? 1 : 0) << "\n";
+            f << "multiface=" << (host.multifaceEnabled ? 1 : 0) << "\n";
+            f << "dandanator=" << (host.dandanatorEnabled ? 1 : 0) << "\n";
+            f << "dandanator_rom=" << host.dandanatorRom << "\n";
+            f << "serial=" << (host.serialEnabled ? 1 : 0) << "\n";
+            f << "serialkind=" << host.serialKind << "\n";
+            f << "serialtarget=" << host.serialTarget << "\n";
+            f << "seriallan=" << (host.serialLan ? 1 : 0) << "\n";
+            f << "symbiface=" << host.symbifaceModule << "\n";
+            f << "mouseinterface=" << host.mouseInterface << "\n";
+            f << "idefolder=" << host.ideFolder << "\n";
+            for (int b = 0; b < 2; b++) {
+                const std::string k = "albireo" + std::to_string(b + 1);
+                f << k << "=" << (host.albireo[b].enabled ? 1 : 0) << "\n";
+                f << k << "sd=" << host.albireo[b].sdFolder << "\n";
+                f << k << "usb=" << host.albireo[b].usb << "\n";
+                f << k << "usbfolder=" << host.albireo[b].usbFolder << "\n";
+            }
+            f << "albireo1serial=" << (host.albireo[0].serial ? 1 : 0) << "\n";
+            f << "albireo1line=" << host.albireo[0].serialLine << "\n";
+            f << "albireo1switches=" << (host.albireo[0].s1 ? '1' : '0') << (host.albireo[0].s2 ? '1' : '0') << (host.albireo[0].s3 ? '1' : '0') << (host.albireo[0].s4 ? '1' : '0') << "\n";
+            f << "rom_os=" << host.osRomPath << "\n";
+            f << "rom_basic=" << host.basicRomPath << "\n";
+            f << "rom_amsdos=" << host.amsdosRomPath << "\n";
+            for (const auto& r : host.expansionRoms)
+                if (!r.path.empty()) f << "xrom_" << r.slot << "=" << r.path << "\n";
+            f << "sf3usb=" << host.sf3UsbFolder << "\n";
+            f << "sf3sd=" << host.sf3SdFolder << "\n";
+            f << "hd20=" << host.hd20Image << "\n";
+            f << "sf3_rom_bank=" << host.sf3RomBank << "\n";
+            f << "mousesens=" << host.mouseSensitivity << "\n";
+            f << "lightgun=" << host.lightgunType << "\n";
+            f << "v9990=" << (host.v9990Enabled ? 1 : 0) << "\n";
+            f << "ultraboost=" << (host.ultraboostEnabled ? 1 : 0) << "\n";
+            f << "ultraboost_roms=" << host.ultraboostRoms << "\n";
+            f << "opl4=" << (host.opl4Enabled ? 1 : 0) << "\n";
+            f << "playcity=" << (host.playCityEnabled ? 1 : 0) << "\n";
+            f << "speech=" << host.speechKind << "\n";
+            f << "mp3card=" << host.mp3Card << "\n";
+            f << "opl4ram=" << host.opl4RamKiB << "\n";
+            f << "v9990monitor=" << host.gfx9000Monitor << "\n";
+            f << "tapemotor=" << (host.tapeFollowsMotor ? 1 : 0) << "\n";
+            f << "diskwriteback=" << (host.diskWriteBack ? 1 : 0) << "\n";
+            f << "taperelay=" << (host.tapeRelayDelay ? 1 : 0) << "\n";
+            f << "tapefastload=" << (host.tapeFastLoad ? 1 : 0) << "\n";
+            f << "timeline=" << (host.timelineEnabled ? 1 : 0) << "\n";
+            f << "timelinemb=" << host.timelineBudgetMB << "\n";
+            f << "tapeinstant=" << (host.tapeInstantLoad ? 1 : 0) << "\n";
+            f << "tapefastbaud=" << host.tapeFastBaud << "\n";
+            f << "tapeturbo=" << host.tapeTurbo << "\n";
+            f << "discturbo=" << host.discTurbo << "\n";
+            f << "discinstant=" << (host.discInstantLoad ? 1 : 0) << "\n";
+            f << "cartreloadonreset=" << (host.cartReloadOnReset ? 1 : 0) << "\n";
+            f << "beam=" << (host.beamRenderer ? 1 : 0) << "\n";
+            f << "recordformat=" << host.recordFormat << "\n";
+            f << "ffmpeg=" << host.ffmpegPath << "\n";
+            f << "recordsource=" << host.recordSource << "\n";
+            for (size_t i = 0; i < host.recentFiles.size(); i++) f << "recent." << i << "=" << host.recentFiles[i] << "\n";
+            shell.saveSettings(f);
+            f << "winx=" << normalX << "\n";
+            f << "winy=" << normalY << "\n";
+            f << "winw=" << normalW << "\n";
+            f << "winh=" << normalH << "\n";
+            f << "winmax=" << (maximized ? 1 : 0) << "\n";
+        }
+        const std::string text = f.str();
+        if (text == settingsSaved) return true;
+        settingsError.clear();
+        if (!writeFileSafely(iniFilePath(), text.data(), text.size(), &settingsError)) return false;
+        settingsSaved = text;
+        return true;
+    };
+    uint64_t settingsAt = SDL_GetPerformanceCounter();
     while (running) {
+        // The settings go to the file a few seconds after a change, not only at the end: a
+        // crash, a stopped program or a Windows shutdown must not lose them.
+        if (const uint64_t t = SDL_GetPerformanceCounter(); t - settingsAt > 5 * perfFreq) {
+            settingsAt = t;
+            if (!persistSettings() && !settingsTold) {
+                settingsTold = true;
+                host.status = "The settings cannot be saved: " + settingsError;
+            }
+        }
         // what a crash report would say the emulator was doing, once a second
         if (const uint64_t t = SDL_GetPerformanceCounter(); t - contextAt > perfFreq) {
             contextAt = t;
@@ -1655,132 +1802,10 @@ int main(int argc, char** argv) {
         uiCost = SDL_GetPerformanceCounter() - uiStart;
     }
 
-    // Persist settings.
-    {
-        const bool maximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
-        std::string defModel = host.currentModel >= 0 ? host.models[host.currentModel].id : savedModel;
-        // Gathered first and written whole (writeFileSafely): a full disc must not leave
-        // half a settings file behind.
-        std::ostringstream f;
-        {
-            f << "# CPCSyntaxError settings\n";
-            f << "romdir=" << host.romDirAsGiven << "\n";
-            if (commandLineModel >= 0 && host.currentModel == commandLineModel) {
-                // still the command line's machine: the settings keep the one they had
-                f << "model=" << gets("model", "") << "\n";
-                f << "ram=" << gets("ram", std::to_string(host.ramKiB).c_str()) << "\n";
-                f << "crtc=" << gets("crtc", std::to_string(host.crtcType).c_str()) << "\n";
-            } else {
-                f << "model=" << defModel << "\n";
-                f << "ram=" << host.ramKiB << "\n";
-                f << "crtc=" << host.crtcType << "\n";
-            }
-            f << "autoboot=1\n";
-            f << "monitor=" << host.monitorMode << "\n";
-            f << "monitorset=" << host.monitorSetId << "\n";
-            f << "monitorhhold=" << host.monitorHHold << "\n";
-            f << "monitorvhold=" << host.monitorVHold << "\n";
-            f << "monitorbrightness=" << host.monitorKnobs.brightness << "\n";
-            f << "monitorcontrast=" << host.monitorKnobs.contrast << "\n";
-            for (const auto& kv : host.monitorIntensity)
-                f << "monitorintensity." << kv.first << "=" << kv.second[0] << "," << kv.second[1] << "," << kv.second[2] << "\n";
-            f << "gatearray=" << host.gateArrayPart << "\n";
-            f << "z80cmos=" << (host.z80Cmos ? 1 : 0) << "\n";
-            f << "gx4000ram128=" << (host.gx4000Ram128 ? 1 : 0) << "\n";
-            f << "plusexpansionclassic=" << (host.plusExpansionClassic ? 1 : 0) << "\n";
-            f << "audio=" << (host.audioEnabled ? 1 : 0) << "\n";
-            f << "volume=" << host.masterVolume << "\n";
-            for (const auto& s : EmuHost::soundLevels()) f << "vol_" << s.key << "=" << host.*(s.level) << "\n";
-            f << "drive_sounds=" << (host.driveSounds ? 1 : 0) << "\n";
-            f << "key_sounds=" << (host.keySounds ? 1 : 0) << "\n";
-            f << "noises_volume=" << host.mechanicsVolume << "\n";
-            f << "dac=" << host.dacType << "\n";
-            f << "region=" << host.keyboardRegion << "\n";
-            f << "keymapping=" << host.keyboardMapping << "\n";
-            host.pads.save(f);
-            f << "joystick=" << (host.joystickEnabled ? 1 : 0) << "\n";
-            f << "joystickkeys=" << joystickKeysText(host.joystickKeys) << "\n";
-            f << "speed=" << host.speed << "\n";
-            host.cpcLook.save(f, "");
-            host.gfxLook.save(f, "gfx9000.");
-            f << "m4=" << (host.m4Enabled ? 1 : 0) << "\n";
-            f << "m4folder=" << host.m4Folder << "\n";
-            f << "m4limit256=" << (host.m4LimitFlash256 ? 1 : 0) << "\n";
-            f << "cro_machine_mode=" << static_cast<int>(host.croMachineMode) << "\n";
-            f << "cro_ignore_hint=" << host.croIgnoreHint << "\n";
-            f << "cro_wide_rom=" << host.croWideRom << "\n";
-            f << "picogx_sd=" << host.picoGxSd << "\n";
-            f << "picogx_last=" << host.picoGxLast << "\n";
-            f << "picogx_firmware=" << host.picoGxFirmware << "\n";
-            f << "picogx_enabled=" << (host.picoGxEnabled ? 1 : 0) << "\n";
-            f << "m4net=" << (host.m4Network ? 1 : 0) << "\n";
-            f << "m4netlan=" << (host.m4NetworkLan ? 1 : 0) << "\n";
-            f << "multiface=" << (host.multifaceEnabled ? 1 : 0) << "\n";
-            f << "dandanator=" << (host.dandanatorEnabled ? 1 : 0) << "\n";
-            f << "dandanator_rom=" << host.dandanatorRom << "\n";
-            f << "serial=" << (host.serialEnabled ? 1 : 0) << "\n";
-            f << "serialkind=" << host.serialKind << "\n";
-            f << "serialtarget=" << host.serialTarget << "\n";
-            f << "seriallan=" << (host.serialLan ? 1 : 0) << "\n";
-            f << "symbiface=" << host.symbifaceModule << "\n";
-            f << "mouseinterface=" << host.mouseInterface << "\n";
-            f << "idefolder=" << host.ideFolder << "\n";
-            for (int b = 0; b < 2; b++) {
-                const std::string k = "albireo" + std::to_string(b + 1);
-                f << k << "=" << (host.albireo[b].enabled ? 1 : 0) << "\n";
-                f << k << "sd=" << host.albireo[b].sdFolder << "\n";
-                f << k << "usb=" << host.albireo[b].usb << "\n";
-                f << k << "usbfolder=" << host.albireo[b].usbFolder << "\n";
-            }
-            f << "albireo1serial=" << (host.albireo[0].serial ? 1 : 0) << "\n";
-            f << "albireo1line=" << host.albireo[0].serialLine << "\n";
-            f << "albireo1switches=" << (host.albireo[0].s1 ? '1' : '0') << (host.albireo[0].s2 ? '1' : '0') << (host.albireo[0].s3 ? '1' : '0') << (host.albireo[0].s4 ? '1' : '0') << "\n";
-            f << "rom_os=" << host.osRomPath << "\n";
-            f << "rom_basic=" << host.basicRomPath << "\n";
-            f << "rom_amsdos=" << host.amsdosRomPath << "\n";
-            for (const auto& r : host.expansionRoms)
-                if (!r.path.empty()) f << "xrom_" << r.slot << "=" << r.path << "\n";
-            f << "sf3usb=" << host.sf3UsbFolder << "\n";
-            f << "sf3sd=" << host.sf3SdFolder << "\n";
-            f << "hd20=" << host.hd20Image << "\n";
-            f << "sf3_rom_bank=" << host.sf3RomBank << "\n";
-            f << "mousesens=" << host.mouseSensitivity << "\n";
-            f << "lightgun=" << host.lightgunType << "\n";
-            f << "v9990=" << (host.v9990Enabled ? 1 : 0) << "\n";
-            f << "ultraboost=" << (host.ultraboostEnabled ? 1 : 0) << "\n";
-            f << "ultraboost_roms=" << host.ultraboostRoms << "\n";
-            f << "opl4=" << (host.opl4Enabled ? 1 : 0) << "\n";
-            f << "playcity=" << (host.playCityEnabled ? 1 : 0) << "\n";
-            f << "speech=" << host.speechKind << "\n";
-            f << "mp3card=" << host.mp3Card << "\n";
-            f << "opl4ram=" << host.opl4RamKiB << "\n";
-            f << "v9990monitor=" << host.gfx9000Monitor << "\n";
-            f << "tapemotor=" << (host.tapeFollowsMotor ? 1 : 0) << "\n";
-            f << "diskwriteback=" << (host.diskWriteBack ? 1 : 0) << "\n";
-            f << "taperelay=" << (host.tapeRelayDelay ? 1 : 0) << "\n";
-            f << "tapefastload=" << (host.tapeFastLoad ? 1 : 0) << "\n";
-            f << "timeline=" << (host.timelineEnabled ? 1 : 0) << "\n";
-            f << "timelinemb=" << host.timelineBudgetMB << "\n";
-            f << "tapeinstant=" << (host.tapeInstantLoad ? 1 : 0) << "\n";
-            f << "tapefastbaud=" << host.tapeFastBaud << "\n";
-            f << "tapeturbo=" << host.tapeTurbo << "\n";
-            f << "discturbo=" << host.discTurbo << "\n";
-            f << "discinstant=" << (host.discInstantLoad ? 1 : 0) << "\n";
-            f << "beam=" << (host.beamRenderer ? 1 : 0) << "\n";
-            f << "recordformat=" << host.recordFormat << "\n";
-            f << "ffmpeg=" << host.ffmpegPath << "\n";
-            f << "recordsource=" << host.recordSource << "\n";
-            for (size_t i = 0; i < host.recentFiles.size(); i++) f << "recent." << i << "=" << host.recentFiles[i] << "\n";
-            shell.saveSettings(f);
-            f << "winx=" << normalX << "\n";
-            f << "winy=" << normalY << "\n";
-            f << "winw=" << normalW << "\n";
-            f << "winh=" << normalH << "\n";
-            f << "winmax=" << (maximized ? 1 : 0) << "\n";
-        }
-        const std::string text = f.str();
-        writeFileSafely(iniFilePath(), text.data(), text.size());
-    }
+    // The settings, at the end too.
+    if (!persistSettings())
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "CPCSyntaxError",
+                                 ("The settings were not saved: " + settingsError + ".").c_str(), window);
 
     host.stopRecording();                       // a recording running at exit: finished
     host.recorder.waitFinished();               // ...and an MP4 still being finished

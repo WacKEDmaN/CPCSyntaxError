@@ -1047,7 +1047,7 @@ void GuiShell::menuMachine() {
     ImGui::Separator();
     if (ImGui::BeginMenu("Machine profiles")) { machineProfileItems(); ImGui::EndMenu(); }
     ImGui::Separator();
-    if (ImGui::MenuItem("Reset", "Ctrl+R", false, host.booted())) host.reset();
+    if (ImGui::MenuItem("Reset", "Ctrl+R", false, host.booted())) host.userReset();
     if (ImGui::MenuItem("Pause", "Ctrl+P", host.paused, host.booted())) { if (host.paused) debugger.run(); else debugger.pause(); }
     ImGui::MenuItem("Unlimited speed", nullptr, &host.turbo);
     if (ImGui::BeginMenu("Speed")) {
@@ -1201,6 +1201,8 @@ void GuiShell::menuMedia() {
         if (!host.cartName.empty()) ImGui::TextDisabled("%s", host.cartName.c_str());
         if (ImGui::MenuItem("Load cartridge (.cpr, .cro, .xpr)...")) browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".xpr", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); });
         if (ImGui::MenuItem("Eject", nullptr, false, !host.cartName.empty())) host.ejectCartridge();
+        if (ImGui::MenuItem("Reload the file and reset", nullptr, false, host.cartridgeHasFile())) host.reloadCartridge();
+        ImGui::MenuItem("Reload the file at each reset", nullptr, &host.cartReloadOnReset);
         if (ImGui::BeginMenu("CRO loading options")) {
             using Mode = EmuHost::CroMachineMode;
             if (ImGui::MenuItem("Select machine automatically", nullptr, host.croMachineMode == Mode::Auto))
@@ -1570,7 +1572,7 @@ void GuiShell::windowMachine() {
             ImGui::EndDisabled();
         }
         if (ImGui::CollapsingHeader("Control", ImGuiTreeNodeFlags_DefaultOpen)) {
-            if (ImGui::Button("Reset machine", ImVec2(-1, 0))) host.reset();
+            if (ImGui::Button("Reset machine", ImVec2(-1, 0))) host.userReset();
             bool paused = host.paused;
             if (ImGui::Checkbox("Paused", &paused)) { if (paused) debugger.pause(); else debugger.run(); }
             after().checkbox("Unlimited speed", &host.turbo);
@@ -1685,6 +1687,14 @@ void GuiShell::windowMedia() {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("Out of the slot: the machine boots without it (a Plus on its system cartridge)");
             ImGui::EndDisabled();
+            ImGui::BeginDisabled(!host.cartridgeHasFile());
+            if (row.smallButton("Reload")) host.reloadCartridge();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Read the cartridge's file again and reset the machine");
+            ImGui::EndDisabled();
+            checkboxWrapped("Reload the file at each reset", &host.cartReloadOnReset);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Reset (Ctrl+R) reads the cartridge's file from the disk again,\nso a cartridge you built again starts at once");
             picoGxPanel();
         }
         ImGui::End();
@@ -1898,7 +1908,7 @@ void GuiShell::windowAbout() {
                            "the virtual 256-page ROM board and CRO snapshots: TRONIC GPA");
         ImGui::Separator();
         ImGui::TextWrapped("M4 Board accuracy (short names, saves, snapshots, cartridge start) and the "
-                           "PicoGX folder list: flibblesan");
+                           "PicoGX folder list, saves and snapshots: flibblesan");
         ImGui::TextDisabled("https://github.com/sosborne-godaddy");
         ImGui::Separator();
         // ACCC §2.2 "Attribution Directive": the compendium the CRTC emulation is built

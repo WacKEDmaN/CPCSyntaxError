@@ -9,6 +9,10 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.32.0:** a reset can **read the cartridge's file again**, for people who build cartridges.
+> The settings are saved a few seconds after a change, and are not lost in a folder that cannot be
+> written. The **PicoGX** has corrected saves, snapshots and size limits.
+
 > **New in 0.31.0:** the emulator **updates itself** from GitHub on Windows and Linux. You can switch the
 > check off. This version is the last one that you must download by hand.
 
@@ -168,6 +172,8 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   into the `unzipped` folder beside the program. After a drop, the keyboard goes to the CPC
   screen, so you can type at once. A disc dropped on the DSK editor opens in the editor. The
   last disc that you dropped comes back at the next start.
+- **Build your cartridge again, then reset**: with **Media → Cartridge → Reload the file at each
+  reset**, Ctrl+R reads the cartridge's file from the disk again. **Reload** does it one time.
 - **A cartridge on a classic CPC.** Load a CPR on a 464, 664 or 6128 and the machine stays as it
   is, with its CRTC and its expansions (on a real CPC an M4 Board loads them the same way). Most
   cartridges run. A cartridge that unlocks the Plus ASIC needs a Plus or a GX4000.
@@ -175,7 +181,8 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   cartridge. In the Cartridge window, select "Use a PicoGX", choose a folder to be its SD card,
   then pick a CPR, BIN, CRO, XPR or DSK file from it. With your own PicoGX firmware file (.uf2), the
   PicoGX's real menu runs on the CPC screen ("Start the PicoGX menu", tested with firmware 1.2.3);
-  the firmware is not included. Programs can use its 16 KB save (`saves/<name>.SAV` on the card) and cartridges up
+  the firmware is not included. Programs can use its 16 KB save (`saves/<name>.SAV` on the card;
+  the save before it stays as `<name>.SAV.bak`) and cartridges up
   to 1.5 MiB. CRO capacity counts physical pages across all groups, including gaps.
   XPR capacity is three blocks of the size specified by NBBK. Open larger CRO or
   XPR files directly with the cartridge loader or `--cart`. From the command line:
@@ -393,7 +400,7 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   run. You can change the colours of the syntax.
   - Several programs can be open, each in its tab with the files it links after it. F9 builds
     the program of the tab on show.
-  - RASM is version 3.4.0 from its GitHub, with the fix of 2026-12-28. Our one addition tells the
+  - RASM is version 3.4.1 from its GitHub. Our one addition tells the
     **Symbols** tab the kind of each name.
   - **A separate RASM program**: choose a `rasm` executable (the button **RASM: built-in**), and
     it assembles instead of the built-in one. A new RASM release then needs no new version of
@@ -503,6 +510,9 @@ Select the expansions in the **Expansions** menu or in the Settings window.
    | macOS 10.15 or later (Apple silicon and Intel) | `CPCSyntaxError-macos-universal-<version>.zip` |
 
 2. Unzip it into a folder.
+   - **Windows: do not use `C:\Program Files`.** Windows needs administrator permission to write
+     there, and the program writes its settings (the `.ini` files) and its updates in its own
+     folder. Use a folder such as `C:\CPCSyntaxError`.
 3. Run the program:
    - Windows: run `cpcse.exe`.
    - Linux: install SDL2 from your distribution (for example `sudo apt install libsdl2-2.0-0`),
@@ -546,8 +556,10 @@ lower case are the same.
 The first start uses a CPC 6128. To use another machine, use **Machine → Model**. To load
 software, use the **File** or **Media** menu, or drop a file on the window.
 
-The emulator saves the settings in `cpcse.ini` and the window layout in `cpcse_layout.ini`.
-These files are next to the program. **Window → Reset layout** sets the default layout again.
+The emulator saves the settings in `cpcse.ini` (a few seconds after a change, and when it closes) and
+the window layout in `cpcse_layout.ini`.
+These files are next to the program (or, if that folder cannot be written, in your own folder: on
+Windows `%APPDATA%\CPCSyntaxError`). **Window → Reset layout** sets the default layout again.
 
 ## Keys
 
@@ -928,7 +940,8 @@ His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 - **Julien Cegarra**: the animated GIF recorder (pull request 6).
 - **flibblesan** ([sosborne-godaddy](https://github.com/sosborne-godaddy) on GitHub): the M4 Board's
   short names for long file names (pull request 7), the fast PicoGX folder list (pull request 8),
-  and the M4 Board's cartridge start, saves, snapshots and file handles (pull request 9).
+  the M4 Board's cartridge start, saves, snapshots and file handles (pull request 9), and the
+  PicoGX's saves, size limit and snapshots and the padded CPR files (pull requests 10 to 14).
 - **TRONIC GPA**: the sound drop-out fix, the Plus's sound output, CRO groups on the cartridge
   bus, the virtual 256-page ROM board and the CRO loading options.
 - The assembler is **RASM by Edouard BERGE**.

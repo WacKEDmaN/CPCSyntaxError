@@ -810,7 +810,7 @@ struct DevServer::Impl {
                        "bplist                     list them\n"
                        "reset                      reset the machine\n";
             } else if (word == "reset") {
-                host.reset();
+                host.userReset();
                 out += "Reset";
             } else if (cmd.find('=') != std::string::npos && cmd.find("==") == std::string::npos) {
                 size_t eq = cmd.find('=');
@@ -1176,7 +1176,7 @@ struct DevServer::Impl {
             if (paused()) { res.set("pc", e->cpu->pc & 0xffff); return true; }   // a step over a plain instruction
             return defer("stop", 0, (long)parseCount(req, "timeout", 10000));
         }
-        if (cmd == "reset") { need(); host.reset(); if (req.flag("run", true) && host.paused) resumeFresh(); return true; }
+        if (cmd == "reset") { need(); host.userReset(); if (req.flag("run", true) && host.paused) resumeFresh(); return true; }
         if (cmd == "regs") { need(); res.set("regs", regsJson(e)); return true; }
         if (cmd == "setreg") {
             need();

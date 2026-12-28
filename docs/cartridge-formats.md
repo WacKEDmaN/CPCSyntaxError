@@ -75,6 +75,7 @@ loading for larger CRO images. PicoGX also rejects CPR banks above cb95.
 
 - After a reset, an XPR starts again from its first block.
 - A snapshot (SNA) keeps the XPR block in an `XPRB` chunk, and the CRO group in a `CRGS` chunk.
+  For a CPR or XPR in the PicoGX, a `PGXS` chunk keeps the block and the save session (by flibblesan).
   To load such a snapshot, first load the same cartridge.
 - The **CRO editor** (Tools menu) makes a CRO from CPR files. To change an XPR into a CRO,
   make one group for each 512 KB block. Then change the program's block switch into the group

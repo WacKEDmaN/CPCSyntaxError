@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  SDL2_VERSION: "2.30.9"
+  SDL2_VERSION: "2.32.10"
 
 jobs:
   windows:
@@ -60,7 +60,7 @@ jobs:
           cp README.md LICENSE THIRD_PARTY_NOTICES.md "pkg/$name/"
           (cd pkg && zip -r -q "../$name.zip" "$name")
           echo "PKG=$name.zip" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: ${{ env.PKG }}
@@ -102,7 +102,7 @@ jobs:
             "cpcse.png is the program icon, for a desktop shortcut (Icon=)." > "pkg/$name/README-LINUX.txt"
           tar -C pkg -czf "$name.tar.gz" "$name"
           echo "PKG=$name.tar.gz" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: ${{ env.PKG }}
@@ -114,7 +114,7 @@ jobs:
     # flatpak-builder needs the freedesktop SDK; this image has it, and the container must be
     # privileged for the build sandbox.
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
     steps:
       - uses: actions/checkout@v5
@@ -217,7 +217,7 @@ jobs:
           mv pkg "$name"
           ditto -c -k --keepParent "$name" "$name.zip"
           echo "PKG=$name.zip" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: ${{ env.PKG }}
@@ -231,11 +231,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           fail_on_unmatched_files: true

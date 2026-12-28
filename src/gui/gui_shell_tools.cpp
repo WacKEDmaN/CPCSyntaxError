@@ -91,7 +91,7 @@ std::vector<GuiShell::PaletteCommand> GuiShell::paletteCommands() {
         for (const ShortcutKey& k : builtinKeys) if (std::string(k.id) == id && chordOf(k)) return std::string(ImGui::GetKeyChordName(chordOf(k)));
         return std::string();
     };
-    add("Machine: reset", keyFor("reset"), [this] { host.reset(); });
+    add("Machine: reset", keyFor("reset"), [this] { host.userReset(); });
     add("Machine: pause or run", keyFor("run_pause"), [this] { if (host.paused) debugger.run(); else debugger.pause(); });
     add("Machine: unlimited speed on or off", "", [this] { host.turbo = !host.turbo; });
     add("View: full screen", "F11", [this] { if (toggleFullscreen) toggleFullscreen(); });
@@ -112,6 +112,8 @@ std::vector<GuiShell::PaletteCommand> GuiShell::paletteCommands() {
     add("Tape: rewind to the start", "", [this] { host.tapeRewind(); });
     add("Tape: turbo loading on or off", "", [this] { host.tapeTurbo = host.tapeTurbo > 1 ? 1 : EmuHost::TAPE_TURBO_UNLIMITED; });
     add("Cartridge: load...", "", [this] { browser.open("Load cartridge", host.romDir, { ".cpr", ".cro", ".xpr", ".bin" }, [this](const std::string& p) { host.loadCartridgeFile(p); }); });
+    add("Cartridge: reload the file and reset", "", [this] { host.reloadCartridge(); });
+    add("Cartridge: reload the file at each reset, on or off", "", [this] { host.cartReloadOnReset = !host.cartReloadOnReset; });
     add("Snapshot: load...", "", [this] { browser.open("Load snapshot", host.romDir, { ".sna" }, [this](const std::string& p) { host.loadSnapshot(p); }); });
     add("Snapshot: save...", "", [this] { saver.open("Save snapshot", host.romDir, "snapshot.sna", [this](const std::string& p) { host.saveSnapshot(p); }); });
     for (int s = 1; s <= EmuHost::SLOT_COUNT; s++) {
@@ -216,7 +218,7 @@ void GuiShell::commandPalette() {
 std::vector<GuiShell::ShortcutKey> GuiShell::shortcutKeys() {
     auto runPause = [this] { if (host.paused) debugger.run(); else debugger.pause(); };
     return {
-        { "reset", "Machine: reset", ImGuiMod_Ctrl | ImGuiKey_R, false, false, [this] { host.reset(); } },
+        { "reset", "Machine: reset", ImGuiMod_Ctrl | ImGuiKey_R, false, false, [this] { host.userReset(); } },
         // F5 works everywhere: in full screen and from a text box too (user 2026-12-05). The
         // CPC's own f5 key is then the keypad's 5, or give "Run or pause" another key.
         { "run_pause", "Debugger: run or pause", ImGuiKey_F5, false, false, runPause },

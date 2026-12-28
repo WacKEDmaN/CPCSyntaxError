@@ -6,7 +6,7 @@
 # in a folder it can write, and copies the shipped ROMs there on the first start.
 app-id: io.github.wackedman.CPCSyntaxError
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: cpcse-flatpak
 finish-args:

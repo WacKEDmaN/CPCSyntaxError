@@ -33,7 +33,15 @@ namespace cpcse {
 // program's own folder is read-only there). Ends with a separator, or is "".
 // SDL_GetBasePath is Contents/Resources inside a macOS .app, and the folder of the
 // executable on Windows, Linux and a macOS build that is not a bundle.
+// A program folder that cannot be written (C:\Program Files, a read-only cpcse.ini, a folder
+// that Windows protects) gives the user's own folder for programs instead (on Windows
+// %APPDATA%\CPCSyntaxError): the settings were lost there, with no message.
 std::string homeDir();
+// The program's own folder, written or not: the ROMs that came with it are there. (CPCSE_HOME
+// when that is set.) Ends with a separator, or is "".
+std::string programDir();
+// The choice homeDir makes: `program` when cpcse.ini can be written in it, else own().
+std::string chooseHomeDir(const std::string& program, const std::function<std::string()>& own);
 
 class GX4000;
 class CPCTapeDrive;
@@ -451,6 +459,16 @@ public:
     // Out of the slot: the machine as it boots without it (a Plus on its system
     // cartridge). false when there is none.
     bool ejectCartridge();
+    // THE CARTRIDGE'S FILE READ AGAIN, and the machine restarted with it: for a person who
+    // builds a cartridge again and again. The machine, the CRO group, the cheats and the pause
+    // stay. A file that cannot be read leaves the old cartridge in, with a plain reset.
+    bool cartridgeHasFile() const;            // the slot holds a cartridge that came from a file
+    bool reloadCartridge();
+    // The user's Reset (menu, key, button, debugger command): the cartridge's file is read
+    // again first when the option is on. reset() itself never reads a file: the timeline and
+    // the movies replay it.
+    bool cartReloadOnReset = false;
+    void userReset();
     // The snapshot let go: the machine booted afresh. false when none is loaded.
     bool ejectSnapshot();
     bool saveSnapshot(const std::string& path);

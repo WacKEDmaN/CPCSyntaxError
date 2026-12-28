@@ -45,6 +45,12 @@ int main() {
     writeByte(p, 78);
     p.launch({}, path.u8string());
     if (p.savesWritten != 2 || p.save[0] != 78 || fs::file_size(staging(0)) != 4) return 7;
+    // The save before it is the backup.
+    const auto backup = fs::path(path).concat(".bak");
+    std::ifstream old(backup, std::ios::binary);
+    if (cpcse::Bytes(std::istreambuf_iterator<char>(old), {}) != original) return 8;
+    old.close();
+    fs::remove(backup);
     fs::remove(staging(0));
     fs::remove(path);
     fs::remove(path.parent_path());
