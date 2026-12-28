@@ -34,7 +34,9 @@ struct MachineSnapshot::Parts {
     alignas(GX4000) unsigned char core[sizeof(GX4000)];
     bool hasCore = false;
     std::optional<GXMemory> memory;
-    Bytes picoCroSession;
+    Bytes picoSession;
+    int picoBlock = -1;
+    uint8_t picoContact = 0;
     std::optional<PlusAsic> asic;
     std::optional<GateArray> gateArray;
     std::optional<V9990> v9990;
@@ -155,7 +157,13 @@ std::unique_ptr<MachineSnapshot> MachineSnapshot::capture(GX4000& m) {
         ownLines(p.coreCopy().rasterCapture);
     }
     { RomBulk roms; roms.take(*m.memory); p.memory.emplace(*m.memory); roms.give(*m.memory); }
-    if (m.memory->mapCroGroup && m.memory->picoGx) p.picoCroSession = m.memory->picoGx->saveSession();
+    if (auto* pico = m.memory->picoGx; pico && !pico->menuActive) {
+        p.picoSession = pico->saveSession();
+        if (!m.memory->mapCroGroup) {
+            p.picoBlock = pico->block;
+            p.picoContact = pico->contactState();
+        }
+    }
     { TapeBulk bulk; bulk.take(*m.tape); p.tape.emplace(*m.tape); bulk.give(*m.tape); }
     p.asic.emplace(*m.asic);
     p.gateArray.emplace(*m.gateArray);
@@ -183,7 +191,7 @@ std::unique_ptr<MachineSnapshot> MachineSnapshot::capture(GX4000& m) {
     p.cpu.emplace(*m.cpu);
     // what it holds: every buffer of any size in the copies (the budget counts this)
     size_t b = sizeof(Parts);
-    b += p.picoCroSession.capacity();
+    b += p.picoSession.capacity();
     b += p.memory->ram.capacity() + p.memory->asicRam.capacity() + p.memory->accessMap.capacity();
     b += p.tape->pulseQueue.capacity() * sizeof(PulseEvent) + p.tape->recordPulses.capacity() * sizeof(uint32_t)
        + p.tape->recorded.capacity() + p.tape->loopStack.capacity() * sizeof(LoopFrame)
@@ -205,6 +213,8 @@ void MachineSnapshot::restore(GX4000& m) const {
     // live bus before RomBulk below retains those bytes across the chip restore.
     if (p.memory->mapCroGroup && m.memory->croFingerprint == p.memory->croFingerprint)
         m.memory->selectCroGroup(p.memory->croSwitch.group);
+    if (p.picoBlock >= 0 && m.memory->picoGx)
+        m.memory->picoGx->restoreBus(p.picoBlock, p.picoContact);
     // The same for an XPR's 512 KB block (the image is shared, so the same pointer = the same file).
     if (p.memory->xprBanks && p.memory->xprBanks == m.memory->xprBanks)
         m.memory->selectXprBlock(p.memory->xprBlock);
@@ -227,7 +237,7 @@ void MachineSnapshot::restore(GX4000& m) const {
         m.memory->watchHook = watchHook; m.memory->watchArmed = watchArmed; m.memory->trackAccess = trackAccess;
         m.memory->picoGx = picoGx;
         m.memory->dandanator = dandanator;
-        if (picoGx && !p.picoCroSession.empty()) picoGx->restoreSession(p.picoCroSession);
+        if (picoGx && !p.picoSession.empty()) picoGx->restoreSession(p.picoSession);
         roms.give(*m.memory);
     }
     { TapeBulk bulk; bulk.take(*m.tape); *m.tape = *p.tape; bulk.give(*m.tape); }

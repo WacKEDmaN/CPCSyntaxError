@@ -83,6 +83,10 @@ public:
     int onRead(int page, int offset, int value, CroSwitchState* cro = nullptr, bool croMounted = false);
     // Returns the complete cartridge address of the command, or -1 while listening.
     static int contactCommand(int address, uint8_t& contact);
+    // Ordinary cartridge snapshots. CRO keeps its own contact and media ID in CRGS.
+    uint64_t fingerprint = 0;
+    uint8_t contactState() const { return sequence; }
+    void restoreBus(int selected, uint8_t contact);
     Bytes saveSession() const;
     static bool validSession(const Bytes& data, size_t offset = 0);
     void restoreSession(const Bytes& data);
