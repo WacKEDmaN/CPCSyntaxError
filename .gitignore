@@ -24,6 +24,8 @@ imgui.ini
 # ROMs that may NOT be redistributed: the program asks for them (roms/README.txt).
 /roms/yrw801*
 /roms/sp0256*
+# Your own Dandanator ROM files: other people's games
+/roms/[Dd]andanator/
 
 # Editor / OS noise
 .vscode/

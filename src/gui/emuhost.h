@@ -292,6 +292,17 @@ public:
     bool setMultiface(bool on);
     void multifaceStop();
     std::string multifaceRom() const;
+    // The CPC Dandanator! Mini: its 512 KB flash is this file, and what a program writes to the
+    // flash goes back into it (with diskWriteBack on, as a disc's). A reset with a button held:
+    // Dandanator::Left (slot 31) or Middle (the CPC's own firmware).
+    bool dandanatorEnabled = false;
+    std::string dandanatorRom;
+    bool setDandanator(bool on);
+    bool loadDandanatorFile(const std::string& path);   // put in, and the CPC reset
+    void dandanatorReset(int button);
+    void applyDandanator();
+    void flushDandanator();
+    bool dandanatorDirty() const;
     std::string symbifaceModule = "none";   // none / sf2 / sf3
     // Both cards' IDE/CF interface: this folder is its disc ("symide" beside the program,
     // set by main). Made when the card is turned on and the folder is not there yet.
@@ -793,6 +804,9 @@ private:
     void applyCroMapping(CroMapping mapping);
     void applyM4();
     void applySerial();                      // re-fit the serial card after a boot
+    std::string dandanatorLoaded;             // the file in the emulator's flash now
+    std::shared_ptr<std::vector<uint8_t>> dandanatorSaved;   // the flash as the file has it
+    long long dandanatorChecked = 0;
     void applyMultiface();                   // re-fit the Multiface II after a boot                          // re-enable M4 after a boot
     void applySymbiface();
     void applyLightgun();

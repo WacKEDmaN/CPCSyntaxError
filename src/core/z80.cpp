@@ -69,7 +69,9 @@ void Z80::busWrite(int address, int value, int cycles) {
 
 int Z80::fetchOpcode() {
     if (pc < 0x80 && onLowM1) onLowM1(pc);
+    if (m1Watcher) m1Watcher->m1Begin();
     int value = busRead(pc, 4, "execute");
+    if (m1Watcher) m1Watcher->m1End(value);
     pc = (pc + 1) & 0xffff;
     r = (r & 0x80) | ((r + 1) & 0x7f);
     return value;

@@ -13,7 +13,7 @@
 
 namespace cpcse {
 
-class GXMemory; class PlusAsic; class GateArray; class M4Board; class SymbifaceIde; class Hd20; class Multiface2; class V9990; class Opl4Card; class UltraboostCard;
+class GXMemory; class PlusAsic; class GateArray; class M4Board; class SymbifaceIde; class Hd20; class Multiface2; class Dandanator; class V9990; class Opl4Card; class UltraboostCard;
 class PlayCity; class AmstradSerial;
 class SpeechSynth; class Ch376; class AlbireoSerial;
 class SymbifaceMouse; class Symbiface2Rtc; class Symbiface3; class CtmMonitor;
@@ -46,6 +46,9 @@ public:
     // The Kempston mouse or the MultiPlay (mouse_interface.h). A value, not a chip pointer:
     // the timeline's copy of the machine takes its counters with the rest.
     MouseInterface mouseIf;
+    Dandanator* dandanator = nullptr;  // the CPC Dandanator! Mini (dandanator.h)
+    void fitDandanator(bool on);       // its hooks on the Z80 and the memory
+    int dandanatorButtons = 0;         // Dandanator::Button bits held during the next reset
     Multiface2* multiface = nullptr;   // Romantic Robot's Multiface II     // the SYMBiFACE II / III IDE, a host folder its disc
     CtmMonitor* monitorRenderer = nullptr;
     // WHICH MONITOR IS PLUGGED IN (monitor_model.h). The machine needs to know because

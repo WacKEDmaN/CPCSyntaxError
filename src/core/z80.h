@@ -18,6 +18,14 @@ struct AccessEvent {
     int port = -1;      // in/out only
 };
 
+// A card that watches every opcode fetch (/M1), prefixes too: told before and after each one
+// (the Dandanator takes its commands from them).
+struct M1Watcher {
+    virtual ~M1Watcher() = default;
+    virtual void m1Begin() = 0;
+    virtual void m1End(int opcode) = 0;
+};
+
 // The Z80's `memory` collaborator: the machine's memory (GXMemory, or the ZX memory).
 // The optional hooks (contend, accessTiming) default to doing nothing.
 struct Z80Memory {
@@ -191,6 +199,7 @@ public:
     // Every opcode fetch below &0080, before it is made (the Multiface II watches &0065
     // and &0066). Empty: none.
     std::function<void(int address)> onLowM1;
+    M1Watcher* m1Watcher = nullptr;    // null: none (almost always)
     int interrupt();
     int nmi();
 

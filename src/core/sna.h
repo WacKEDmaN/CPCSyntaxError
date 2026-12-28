@@ -14,6 +14,7 @@ struct Snapshot {
     Bytes plus;
     bool hasPlus = false;
     Bytes croState;           // CRGS extension: group bus state of the mounted CRO
+    Bytes dandanator;         // DAND extension: the Dandanator's registers (empty: none)
     int xprBlock = -1;        // XPRB extension: the 512 KB block of an XPR of more than 512 KB (-1: none)
     DebugMetadata debugMetadata;
     int version = 0;

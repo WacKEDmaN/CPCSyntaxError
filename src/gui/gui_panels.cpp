@@ -48,6 +48,7 @@
 #include "core/monitor_model.h"
 #include "core/sf3.h"
 #include "core/hd20.h"
+#include "core/dandanator.h"
 #include "core/v9990.h"
 #include "core/ultraboost.h"
 #include "core/opl4.h"
@@ -709,6 +710,48 @@ void GuiShell::sectionExpansions(bool asMenu) {
         if (ImGui::Checkbox("Multiface II", &mf)) host.setMultiface(mf);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Romantic Robot's freezer: F10 is its STOP button.\nIts ROM is not included: a file with \"multiface\" in its name in the roms folder.");
         if (host.multifaceEnabled) { if (after().smallButton("STOP (F10)")) host.multifaceStop(); }
+    }
+
+    // The CPC Dandanator! Mini: a 512 KB flash cartridge, a file as its flash
+    {
+        auto pick = [this]() {
+            const std::string start = host.dandanatorRom.empty() ? host.romDir : std::filesystem::u8path(host.dandanatorRom).parent_path().u8string();
+            browser.open("Dandanator ROM (512 KB)", start, { ".rom", ".bin" }, [this](const std::string& f) { host.loadDandanatorFile(f); });
+        };
+        const bool fitted = host.emu && host.emu->dandanator->enabled;
+        const char* leftTip = "A reset with the cartridge's left button held: it starts slot 31 (a test ROM in many ROM sets)";
+        const char* middleTip = "A reset with the cartridge's middle button held: the CPC starts its own BASIC";
+        bool on = host.dandanatorEnabled;
+        if (asMenu) {
+            ImGui::Separator();                 // its own section, as the other devices
+            if (ImGui::BeginMenu("Dandanator")) {
+                if (ImGui::MenuItem("Fitted", nullptr, &on, !host.dandanatorRom.empty())) host.setDandanator(on);
+                if (ImGui::MenuItem("ROM file...")) pick();
+                ImGui::Separator();
+                if (ImGui::MenuItem("Reset, left button held (slot 31)", nullptr, false, fitted)) host.dandanatorReset(Dandanator::Left);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", leftTip);
+                if (ImGui::MenuItem("Reset, middle button held (BASIC)", nullptr, false, fitted)) host.dandanatorReset(Dandanator::Middle);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", middleTip);
+                ImGui::EndMenu();
+            }
+        } else {
+            sectionHeading("Dandanator (512 KB flash cartridge)");
+            ImGui::BeginDisabled(host.dandanatorRom.empty());
+            if (ImGui::Checkbox("Dandanator", &on)) host.setDandanator(on);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("The CPC Dandanator! Mini. Its ROM file starts at a reset.\n"
+                                  "What a program writes to its flash is saved in the file, if Media > Save disc and tape writes is on.\n"
+                                  "Its USB port is not connected.");
+            if (after().smallButton("ROM file...##dandanator")) pick();
+            if (fitted) {
+                if (ImGui::SmallButton("Left button")) host.dandanatorReset(Dandanator::Left);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", leftTip);
+                if (after().smallButton("Middle button")) host.dandanatorReset(Dandanator::Middle);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", middleTip);
+            }
+            if (!host.dandanatorRom.empty()) ImGui::TextDisabled("  %s", std::filesystem::u8path(host.dandanatorRom).filename().u8string().c_str());
+        }
     }
 
     // Amstrad's RS232C interface, its line plugged into this computer

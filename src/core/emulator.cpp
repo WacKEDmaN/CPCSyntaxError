@@ -28,6 +28,7 @@
 #include "albireo_serial.h"
 #include "hd20.h"
 #include "multiface.h"
+#include "dandanator.h"
 #include "monitor_model.h"
 #include "monitor_renderer.h"
 #include "lightgun.h"
@@ -67,6 +68,8 @@ GX4000::GX4000() {
     albireoSerial = new AlbireoSerial();
     hd20 = new Hd20();
     multiface = new Multiface2();
+    dandanator = new Dandanator();
+    dandanator->clock = &machineCycles;
     memory->setUpperRomReadHandler([this](int address, int rom) {
         // The Ultraboost drives ROMDIS for its own ROM numbers (it decodes &DFxx itself)
         const int card = ultraboost->readUpperRom(address);
@@ -354,7 +357,7 @@ GX4000::GX4000() {
     cpu = new Z80(memory, ports);
     // The tape's fast loading asks who reads a block: the firmware's reader runs in the OS
     // ROM (&0000-&3FFF, the lower ROM in); a loader of the program's own runs in RAM.
-    tape->firmwareListening = [this]() { return memory->lowerEnabled && (cpu->pc & 0xffff) < 0x4000; };
+    tape->firmwareListening = [this]() { return memory->lowerEnabled && (cpu->pc & 0xffff) < 0x4000 && memory->dandanatorZone(cpu->pc & 0xffff) < 0; };
     multiface->attach(memory, cpu);
     cpu->onLowM1 = [this](int address) { if (multiface->enabled) multiface->opcodeFetch(address); };
     // The GATE ARRAY stretches every M-cycle out to a whole microsecond, so a bus
@@ -389,8 +392,14 @@ GX4000::GX4000() {
 
 GX4000::~GX4000() {
     delete cpu; delete fdc; delete gamepad; delete ppi; delete tape; delete dac; delete ay; delete keyboard;
-    delete crtc; delete monitorRenderer; delete sf3; delete ide; delete albireo[0]; delete albireo[1]; delete albireoSerial; delete hd20; delete multiface; delete sf2Rtc; delete symbifaceMouse; delete v9990; delete ultraboost; delete opl4; delete playcity; delete serial; delete speech;
+    delete crtc; delete monitorRenderer; delete sf3; delete ide; delete albireo[0]; delete albireo[1]; delete albireoSerial; delete hd20; delete multiface; delete dandanator; delete sf2Rtc; delete symbifaceMouse; delete v9990; delete ultraboost; delete opl4; delete playcity; delete serial; delete speech;
     delete m4; delete gateArray; delete asic; delete memory;
+}
+
+void GX4000::fitDandanator(bool on) {
+    dandanator->enabled = on && dandanator->flash;
+    memory->dandanator = dandanator->enabled ? dandanator : nullptr;
+    cpu->m1Watcher = dandanator->enabled ? dandanator : nullptr;
 }
 
 void GX4000::applyGunstickProbeBrightness(bool bright) {
@@ -698,9 +707,10 @@ void GX4000::sampleExpansionBus() {
         romdis = !builtIn && slot < (int)memory->upperRoms.size() && !memory->upperRoms[(size_t)slot].empty();
     }
     if (multiface->enabled && multiface->pagedIn && pc < 0x2000) romdis = true;          // its ROM over the lower ROM
-    p.set(pin::ROMDIS, romdis);
+    const bool dandanatorHere = memory->dandanatorZone(pc) >= 0;                          // it drives both
+    p.set(pin::ROMDIS, romdis || dandanatorHere);
     p.set(pin::RAMRD, true);                                     // the screen is read every microsecond
-    p.set(pin::RAMDIS, multiface->enabled && multiface->pagedIn); // its RAM at &2000-&3FFF while paged in
+    p.set(pin::RAMDIS, (multiface->enabled && multiface->pagedIn) || dandanatorHere); // its RAM at &2000-&3FFF while paged in
     p.set(pin::CURSOR, crtc->cursorOutput());
     if (crtc->lpenStrobes != p.seenLpen) { p.seenLpen = crtc->lpenStrobes; p.strobe(pin::LPEN); }
     p.set(pin::LPEN, false);
@@ -1988,7 +1998,7 @@ void GX4000::reset() {
     spritePatternSnapshot.clear(); spritePatternRevision = -1; crtc->reset();
     videoFrameRegisters = crtc->registers; videoCaptureRegisters = crtc->registers;
     ay->plusStereo = plusHardware;
-    keyboard->reset(); ay->reset(); ppi->reset(); fdc->reset(); dac->reset(); tape->reset(); m4->reset(); v9990->reset(); opl4->reset(); playcity->reset(); serial->reset(); speech->reset(); symbifaceMouse->reset(); sf2Rtc->reset(); sf3->reset(); ide->reset(); if (!albireoSerial->enabled || albireoSerial->s2) albireo[0]->reset(); albireo[1]->reset(); albireoSerial->reset(); hd20->reset(); multiface->reset(); cpu->reset();
+    keyboard->reset(); ay->reset(); ppi->reset(); fdc->reset(); dac->reset(); tape->reset(); m4->reset(); v9990->reset(); opl4->reset(); playcity->reset(); serial->reset(); speech->reset(); symbifaceMouse->reset(); sf2Rtc->reset(); sf3->reset(); ide->reset(); if (!albireoSerial->enabled || albireoSerial->s2) albireo[0]->reset(); albireo[1]->reset(); albireoSerial->reset(); hd20->reset(); multiface->reset(); dandanator->reset(dandanatorButtons); dandanatorButtons = 0; cpu->reset();
     cpu->sp = 0xbfff;
 }
 void GX4000::acknowledgeInterrupt() {

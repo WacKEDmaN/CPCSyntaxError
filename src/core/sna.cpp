@@ -1,5 +1,6 @@
 // CPCSyntaxError — CPC SNA snapshot codec.
 #include "sna.h"
+#include "dandanator.h"
 #include "emulator.h"
 #include "memory.h"
 #include "picogx.h"
@@ -188,7 +189,7 @@ Snapshot parseSna(const Bytes& bytes) {
     Bytes ram;
     int pos = 256;
     Bytes plus; bool hasPlus = false;
-    Bytes croState;
+    Bytes croState, dandanator;
     int xprBlock = -1;
     DebugMetadata debugMetadata = makeDebugMetadata();
     auto handleChunk = [&](const std::string& id, const Bytes& payload, int) {
@@ -197,6 +198,12 @@ Snapshot parseSna(const Bytes& bytes) {
             if (payload.size() < 2 || payload[0] != 1)
                 throw std::runtime_error("Invalid XPR block in snapshot.");
             xprBlock = payload[1];
+            return;
+        }
+        // DAND (this emulator's): the Dandanator's registers (dandanator.cpp, saveState)
+        if (id == "DAND") {
+            if (!Dandanator::validState(payload)) throw std::runtime_error("Invalid Dandanator state in snapshot.");
+            dandanator = payload;
             return;
         }
         // The CRGS chunk (the CRO group state): from TRONIC GPA (v0.18.0).
@@ -237,6 +244,7 @@ Snapshot parseSna(const Bytes& bytes) {
     Snapshot s; s.header = header; s.ram = ram; s.plus = plus; s.hasPlus = hasPlus; s.debugMetadata = debugMetadata; s.version = version; s.cpcType = header[0x6d];
     s.croState = std::move(croState);
     s.xprBlock = xprBlock;
+    s.dandanator = std::move(dandanator);
     return s;
 }
 
@@ -387,6 +395,7 @@ Bytes createSna(GX4000* emulator, bool compressed) {
         for (auto& c : buildDebugChunks(emulator)) parts.push_back(c);
     }
     const GXMemory& memory = *emulator->memory;
+    if (memory.dandanator) parts.push_back(buildChunk("DAND", memory.dandanator->saveState()));
     if (memory.xprBanks) parts.push_back(buildChunk("XPRB", Bytes{ 1, (uint8_t)memory.xprBlock }));   // (an XPR's block)
     // The CRGS chunk (the CRO group state): from TRONIC GPA (v0.18.0).
     if (memory.mapCroGroup) {
@@ -427,6 +436,15 @@ void applySna(GX4000* emulator, const Snapshot& snapshot) {
         if (snapshot.xprBlock >= memory.xprBlocks())
             throw std::runtime_error("Load the same XPR cartridge before this snapshot.");
         memory.selectXprBlock(snapshot.xprBlock);
+    }
+    // The Dandanator: a snapshot that uses it needs the same image; one made without it (or
+    // after it was switched off) runs with both zones off.
+    if (!snapshot.dandanator.empty() && Dandanator::stateActive(snapshot.dandanator) &&
+        (!memory.dandanator || memory.dandanator->fingerprint != Dandanator::stateFingerprint(snapshot.dandanator)))
+        throw std::runtime_error("Fit the same Dandanator ROM before loading this snapshot.");
+    if (memory.dandanator) {
+        if (snapshot.dandanator.empty()) memory.dandanator->standDown();
+        else memory.dandanator->restoreState(snapshot.dandanator);
     }
     const Bytes& h = snapshot.header;
     const Bytes& ram = snapshot.ram;

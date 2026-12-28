@@ -9,6 +9,7 @@
 namespace cpcse {
 
 class PicoGX;
+class Dandanator;
 
 inline constexpr int SLOT_SIZE = 0x2000;
 inline constexpr int ROM_SIZE = 0x4000;
@@ -154,6 +155,12 @@ public:
     bool selectCroGroup(uint32_t group);
     int readCartridgeBus(int page, int offset, int value);
     int lastReadCartPage = -1;
+    // The Dandanator, while it is fitted (dandanator.h; null: none). It takes a read off the
+    // ROMs and the RAM (ROMDIS and RAMDIS); a write always reaches the RAM as well. The ASIC's
+    // register page and a Multiface that is paged in are left in front of it.
+    Dandanator* dandanator = nullptr;
+    bool romReadAt(int address) const { return (lowerEnabled && lowerSlotFor(address)) || (upperEnabled && address >= 0xc000); }   // the Gate Array's /ROMEN
+    int dandanatorZone(int address) const;   // the zone that answers a read there, or -1
     // Debugger watchpoints. While armed, every read()/write() is reported to the hook;
     // the front end arms it only while the machine runs, so its own views stay silent.
     std::function<void(int address, int value, bool write)> watchHook;

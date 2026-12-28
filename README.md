@@ -9,6 +9,9 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.30.0:** the **CPC Dandanator! Mini**, a cartridge with 512 KB of flash memory. Drop its
+> `.rom` file on the window and it starts.
+
 > **New in 0.29.0:** the **disc controller** was checked again (DRIFT and FatMag load), **RASM 3.4.0**,
 > small **XPR** blocks and the PicoGX firmware 1.2.3, and **COAST FLYER**, a flight simulator for the
 > Ultraboost preview.
@@ -157,7 +160,7 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   - **For a new cartridge, use CRO, not XPR.** The XPR switch is not protected (a program that
     reads one of those bytes as data changes all its ROMs); a CRO group changes only after a
     contact sequence. See [docs/cartridge-formats.md](docs/cartridge-formats.md).
-- **Drag and drop**: drop a disc, cartridge, snapshot or tape on the window, or a **.zip** or
+- **Drag and drop**: drop a disc, cartridge, snapshot, tape or Dandanator ROM on the window, or a **.zip** or
   **.rar** file that holds one. The emulator loads the first one in the archive and unpacks it
   into the `unzipped` folder beside the program. After a drop, the keyboard goes to the CPC
   screen, so you can type at once. A disc dropped on the DSK editor opens in the editor. The
@@ -211,6 +214,15 @@ Select the expansions in the **Expansions** menu or in the Settings window.
     download plain HTTP files, as on the real board. `|NETSTAT` shows the network.
 - **Multiface II**: F10 is its STOP button. The menu, save and reload work. The ROM is from
   Romantic Robot and is not included. Put a file with "multiface" in its name in `roms/`.
+- **CPC Dandanator! Mini** (by Dandare): a cartridge with 512 KB of flash memory, in 32 slots of
+  16 KB. A program can show any slot at `&0000` or `&8000`, and one more at `&4000` or `&C000`.
+  - Drop a 512 KB `.rom` file on the window, or use **Expansions → Dandanator → ROM file...**.
+    It starts at once on a CPC or a Plus. A GX4000 has no expansion port for it.
+  - The menu also has a reset with the left button held (slot 31) or the middle button held
+    (the BASIC of the CPC).
+  - A program can write to the flash. The changes go into the `.rom` file when Media → "Save disc
+    and tape writes to their files" is on. Keep a copy of a file that must not change.
+  - Snapshots, the timeline and machine profiles keep it. Its USB port is not connected.
 - **RS232C serial interface** (from Amstrad and Pace): this card has a Z80 DART and an 8253 at
   `&FADC` and `&FBDC`. Its line can be one of these:
   - a TCP port for other programs (for example `telnet localhost 2323`)
@@ -323,7 +335,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
     what they do, its pointers and counters, and its memories in a hex view (RAM, ROM, buffers,
     VRAM, sector buffers, open files). A RAM byte changed there changes the device. For the M4,
     GFX9000, Ultraboost, OPL4, PlayCity, RS232C, the speech boards, the SYMBiFACE II and III, the
-    IDE, the Albireo, the HD20, the mice, the Multiface II, the printer port and the PicoGX.
+    IDE, the Albireo, the HD20, the mice, the Multiface II, the Dandanator, the printer port and
+    the PicoGX.
   - **Profiler**: press Record, let the program run, then press Stop. It shows the time of
     each routine (entered by a CALL, an RST or an interrupt), its own and with what it calls,
     the busiest instructions, and a map of the 64K. The disassembly shows the time of each
@@ -575,7 +588,7 @@ cpcse.exe --shot out.bmp --model cpc6128 --frames 200 [--disk game.dsk] [--type 
           [--disk-writeback] [--record-tape out.cdt] [--tape-fast <baud>|instant|off] [--disc-instant] [--raster-overlay]
           [--monitor-set <id>] [--hhold -79..79] [--vhold -50..50]
           [--brightness 0-100] [--contrast 0-100] [--intensity <R,G,B>]
-          [--m4 <folder>] [--m4-limit-256] [--multiface] [--sf2] [--sf3] [--xmass] [--ide <folder>] [--xrom <slot>=<rom file>]
+          [--m4 <folder>] [--m4-limit-256] [--multiface] [--dandanator <file.rom>] [--dandanator-button left|middle] [--sf2] [--sf3] [--xmass] [--ide <folder>] [--xrom <slot>=<rom file>]
           [--hd20 <file.img>] [--sf3-rombank <n>]
           [--picogx <folder>] [--picogx-launch <file>] [--picogx-menu <file.uf2>]
           [--keys <codes>] [--seq <n>] [--dumpram <file>] [--diag]
@@ -609,6 +622,8 @@ explains each option. Some of them:
   `--record-source` picks the picture.
 - `--gif out.gif` captures an animated GIF at the end of the run, with or without `--shot`:
   `--gif-frames` CPC frames (100), one of each `--gif-step` (1).
+- `--dandanator <file.rom>` fits a Dandanator with that 512 KB file as its flash.
+  `--dandanator-button left` or `middle` starts with that button held.
 - `--sf3-usb` and `--sf3-sd` fit a SYMBiFACE III with that folder as its USB stick or SD card.
 - `--albireo <folder>` fits an Albireo at `&FE80` with that folder as its SD card (`-` for
   none). `--albireo-usb` gives its USB port: a folder (a USB stick), `mouse` or `none`.
@@ -842,6 +857,7 @@ third_party/   Dear ImGui (docking branch), RASM, ymfm, the SP0256 core, minimp3
 | User interface | All options are available, in the menus Machine, Media, Video, Audio, Input, Expansions, Tools and Debug. Work continues. |
 | M4 board | Working. Files, DSK images and raw SD sectors use a folder on the PC. The ROM source of the M4 checks them. The WiFi uses the network of your PC. |
 | Multiface II | Working: STOP, the menu, save and reload. |
+| CPC Dandanator! Mini | Working: the slots, the flash writes and the buttons. The published design of its logic chip and the data sheet of its flash check it, and its author's menu ROM runs. Not emulated: the USB serial port. |
 | Symbiface II and III, X-MASS | Working: the mouse, the RTC and the IDE/CF interface. The ATA standard and SymbOS check them. |
 | Albireo | Working: the SD card, a USB stick, a USB mouse, and the Albireo 1.1 serial link with its interrupts. The CH376 and SC16C650B datasheets, the Albireo manual, its test program and UniDOS check them. |
 | SYMBiFACE III sound card, WiFi and functions | Working: SymAmp's MP3 driver, TMTLOGIC's programs (SEPLAYER, SAMPLER, SE-TALK, SE-SYNTH, EMR, WEB-DK) and ROM, and SF3Monitor. The ROM banks of the SD card work with SF3-RM.BAS. Not emulated: the file functions, DFU, MIDI files, the FM radio's sound. |
@@ -905,6 +921,7 @@ His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 - The assembler is **RASM by Edouard BERGE**.
 - Thanks to Fran Gallego for **CPCtelera** and to Arnaud6128 for **CPCtelera_next**.
 - The M4 ROM is by **Duke**.
+- The CPC Dandanator! Mini is by **Dandare** (dandare.es). Its published design is the source of our emulation.
 - The **SPS decoder library** (KryoFlux Products & Services) reads IPF images.
 - The user interface uses **Dear ImGui** by Omar Cornut, and **SDL2**.
 - RAR archives open with **UnRAR by Alexander Roshal** (RARLAB, freeware). Its licence asks for

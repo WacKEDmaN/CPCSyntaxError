@@ -1,5 +1,6 @@
 // CPCSyntaxError — CPC memory mapper.
 #include "memory.h"
+#include "dandanator.h"
 #include "picogx.h"
 #include <stdexcept>
 
@@ -231,6 +232,7 @@ static const Bytes* croUpper(const GXMemory& memory) {
 
 MemoryIdentity GXMemory::debugIdentity(int address) {
     address &= 0xffff;
+    if (const int z = dandanatorZone(address); z >= 0) return { "rom", 512 + dandanator->slot[(size_t)z], false, -1 };   // (512 up: its slots)
     if (lowerEnabled && lowerSlotFor(address)) {
         if (croRoms && !croRoms->lower.empty() && lowerLocation == 0) return { "rom", 256, false, -1 };
         int cart = cartridgeByte(lowerPage, address);
@@ -297,7 +299,22 @@ int GXMemory::readCartridgeBus(int page, int offset, int value) {
     return value;
 }
 
+int GXMemory::dandanatorZone(int address) const {
+    if (!dandanator || (overlayLow && address < 0x4000)) return -1;
+    const bool rom = romReadAt(address);
+    if (!rom && readMap[(unsigned)address >> 13] == 0xffffffff) return -1;
+    return dandanator->zoneAt(address, rom);
+}
+
 int GXMemory::read(int address) {
+    if (dandanator) {
+        address &= 0xffff;
+        const bool here = dandanatorZone(address) >= 0;
+        if (here || dandanator->serialIn) {
+            const int value = dandanator->cpuRead(address, here ? romReadAt(address) : false);
+            if (value >= 0) { if (watchArmed) watchHook(address, value, false); return value; }
+        }
+    }
     if (picoGx || mapCroGroup || xprBanks) {
         lastReadCartPage = -1;
         int value = readMapped(address);
@@ -318,6 +335,7 @@ int GXMemory::read(int address) {
 int GXMemory::readMapped(int address) {
     address &= 0xffff;
     if (overlayLow && address < 0x4000) return address < 0x2000 ? overlayLow[address] : overlayRam[address - 0x2000];
+    if (dandanator && dandanatorZone(address) >= 0) return dandanator->peek(address, romReadAt(address));
     if (lowerEnabled && lowerSlotFor(address)) {
         if (croRoms && !croRoms->lower.empty() && lowerLocation == 0) return croRoms->lower[address];
         int value = cartridgeByte(lowerPage, address); if (value != -1) { lastReadCartPage = lowerPage; return value; }
@@ -363,6 +381,7 @@ void GXMemory::write(int address, int value) {
     address &= 0xffff; value &= 0xff;
     if (watchArmed) watchHook(address, value, true);
     if (busWriteHook) busWriteHook(address, value);
+    if (dandanator) dandanator->busWrite(address, value);
     if (overlayRam && address >= 0x2000 && address < 0x4000) {
         overlayRam[address - 0x2000] = (uint8_t)value;
         // the card's RAMDIS stops only the read on a 464 or 664 (memory.h): the internal RAM
@@ -387,6 +406,7 @@ int GXMemory::physicalAddress(int address, bool write) const {
     address &= 0xffff;
     if (overlayLow && address < 0x4000 && (!write || address >= 0x2000)) return -1;   // the card's, not RAM
     if (!write) {   // readMapped()'s order: the ROMs and the cartridge before the RAM
+        if (dandanator && dandanatorZone(address) >= 0) return -1;
         if (lowerEnabled && lowerSlotFor(address)) {
             if (croRoms && !croRoms->lower.empty() && lowerLocation == 0) return -1;
             if (cartridgeByte(lowerPage, address) != -1) return -1;

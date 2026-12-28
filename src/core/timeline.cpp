@@ -15,6 +15,7 @@
 #include "sf2_rtc.h"
 #include "sf3.h"
 #include "multiface.h"
+#include "dandanator.h"
 #include "monitor_renderer.h"
 #include "crtc.h"
 #include "keyboard.h"
@@ -42,6 +43,7 @@ struct MachineSnapshot::Parts {
     std::optional<Symbiface2Rtc> sf2Rtc;
     std::optional<Symbiface3> sf3;
     std::optional<Multiface2> multiface;
+    std::optional<Dandanator> dandanator;       // (its flash is shared until a write)
     std::optional<CtmMonitor> monitor;
     std::optional<CRTC6845> crtc;
     std::optional<KeyboardMatrix> keyboard;
@@ -169,6 +171,7 @@ std::unique_ptr<MachineSnapshot> MachineSnapshot::capture(GX4000& m) {
     if (m.sf2Rtc) p.sf2Rtc.emplace(*m.sf2Rtc);
     if (m.sf3) p.sf3.emplace(*m.sf3);
     if (m.multiface) p.multiface.emplace(*m.multiface);
+    if (m.dandanator && m.dandanator->enabled) p.dandanator.emplace(*m.dandanator);
     p.monitor.emplace(*m.monitorRenderer);
     p.crtc.emplace(*m.crtc);
     p.keyboard.emplace(*m.keyboard);
@@ -219,9 +222,11 @@ void MachineSnapshot::restore(GX4000& m) const {
         auto watchHook = m.memory->watchHook;
         const bool watchArmed = m.memory->watchArmed, trackAccess = m.memory->trackAccess;
         PicoGX* picoGx = m.memory->picoGx;   // the host's cartridge device, as the media
+        Dandanator* dandanator = m.memory->dandanator;
         *m.memory = *p.memory;
         m.memory->watchHook = watchHook; m.memory->watchArmed = watchArmed; m.memory->trackAccess = trackAccess;
         m.memory->picoGx = picoGx;
+        m.memory->dandanator = dandanator;
         if (picoGx && !p.picoCroSession.empty()) picoGx->restoreSession(p.picoCroSession);
         roms.give(*m.memory);
     }
@@ -248,6 +253,7 @@ void MachineSnapshot::restore(GX4000& m) const {
     if (p.sf2Rtc && m.sf2Rtc) *m.sf2Rtc = *p.sf2Rtc;
     if (p.sf3 && m.sf3) *m.sf3 = *p.sf3;
     if (p.multiface && m.multiface) *m.multiface = *p.multiface;
+    if (p.dandanator && m.dandanator && m.dandanator->enabled) *m.dandanator = *p.dandanator;
     *m.monitorRenderer = *p.monitor;
     *m.crtc = *p.crtc;
     {
@@ -266,8 +272,10 @@ void MachineSnapshot::restore(GX4000& m) const {
     {
         auto accessObserver = m.cpu->accessObserver;
         auto onUnwiredEd = m.cpu->onUnwiredEd;
+        M1Watcher* m1Watcher = m.cpu->m1Watcher;
         *m.cpu = *p.cpu;
         m.cpu->accessObserver = accessObserver; m.cpu->onUnwiredEd = onUnwiredEd;
+        m.cpu->m1Watcher = m1Watcher;
     }
 }
 
@@ -277,7 +285,7 @@ MachineSnapshot::~MachineSnapshot() {
     GX4000& c = parts->coreCopy();
     c.memory = nullptr; c.asic = nullptr; c.gateArray = nullptr; c.m4 = nullptr; c.v9990 = nullptr; c.ultraboost = nullptr; c.opl4 = nullptr;
     c.playcity = nullptr; c.serial = nullptr; c.speech = nullptr; c.symbifaceMouse = nullptr; c.sf2Rtc = nullptr;
-    c.sf3 = nullptr; c.ide = nullptr; c.albireo[0] = nullptr; c.albireo[1] = nullptr; c.albireoSerial = nullptr; c.hd20 = nullptr; c.multiface = nullptr; c.monitorRenderer = nullptr; c.crtc = nullptr;
+    c.sf3 = nullptr; c.ide = nullptr; c.albireo[0] = nullptr; c.albireo[1] = nullptr; c.albireoSerial = nullptr; c.hd20 = nullptr; c.multiface = nullptr; c.dandanator = nullptr; c.monitorRenderer = nullptr; c.crtc = nullptr;
     c.keyboard = nullptr; c.ay = nullptr; c.dac = nullptr; c.tape = nullptr; c.ppi = nullptr; c.gamepad = nullptr;
     c.fdc = nullptr; c.cpu = nullptr;
     c.~GX4000();

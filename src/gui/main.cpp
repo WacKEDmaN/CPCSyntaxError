@@ -45,6 +45,7 @@
 #include "app_icon_png.h"
 #include "png_decode.h"
 #include "crash_report.h"
+#include "core/dandanator.h"
 #include "core/gif_encode.h"
 #include "core/ultraboost.h"
 #include "core/machine_sounds.h"
@@ -306,6 +307,7 @@ int main(int argc, char** argv) {
     {
         std::string croMode;
         bool croIgnoreHint = false, croWideRom = false;
+        std::string dandanatorArg, dandanatorButton;
         std::string picoGxSd, picoGxFile, picoGxMenu; std::string shot, gifPath, modelId, snaPath, saveSnaPath, dumpRamPath, diskPath, cartPath, tapePath, typeStr, keysStr; int64_t croGroup = -1; int wantCrtc = -1, wantGa = 0, frames = 200, f1at = -1, gifFrames = 100, gifStep = 1; bool f1first = false; int wantRam = -1, seq = 0; bool beam = false, diag = false, gfx9000 = false, opl4 = false, playcity = false; std::string v9990Shot, video9000Shot, m4Folder, ideFolder, mouseScript, mouseInterface, cbuildPath, cbuildCpct, cbuildSdcc, wavPath, speechKind, mp3Card, dacType; int cbuildLoc = -1; bool cbuildForce = false; std::string cbuildZ88dk, sf3Usb, sf3Sd, hd20Image; int sf3RomBank = -2; bool cbuildSccz80 = false; bool cbuildUseZ88dk = false; std::string albireoArg[2], albireoUsbArg[2], albireoSerialArg, albireoSwitchArg; bool sf2 = false, sf3 = false, xmass = false, multiface = false, diskWriteBack = false, discInstant = false; int monitorHHold = std::getenv("CPCSE_MONITOR_HHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_HHOLD")) : 0; int monitorVHold = std::getenv("CPCSE_MONITOR_VHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_VHOLD")) : 0; std::vector<std::string> xroms; std::string serialLine, recordTape, tapeFast, recordPath, recordFormat = "mjpeg", recordSource = "shown", gfx9000Monitor; bool rasterOverlayOn = false; bool z80Cmos = false, gx4000Ram128 = false, plusExpansionClassic = true; std::string monitorSet; TubeKnobs monitorKnobs; std::array<int, 3> monitorIntensity = TubeKnobs().intensity;
         std::string hdmiShot, cpcCopyShot, cpcCopyDump;   // the Ultraboost card's HDMI picture, its CPC screen, its copy of the CPC's 64K
         bool ultraboostOn = false; std::string ultraboostRomDir;
@@ -406,6 +408,8 @@ int main(int argc, char** argv) {
             else if (a == "--albireo-switches" && i + 1 < argc) albireoSwitchArg = argv[++i]; // its DIP switches S1-S4, four 0/1 digits (default 1100)
             else if (a == "--sf3") sf3 = true;                                // a Symbiface III instead (with --ide too)
             else if (a == "--disk-writeback") diskWriteBack = true;              // save the disc's writes into its .dsk (headless: off)
+            else if (a == "--dandanator" && i + 1 < argc) dandanatorArg = argv[++i];   // a Dandanator, this file its flash
+            else if (a == "--dandanator-button" && i + 1 < argc) dandanatorButton = argv[++i];   // held at the start: left / middle
             else if (a == "--multiface") multiface = true;                    // a Multiface II (its ROM from roms/); n in --mouse is STOP
             else if (a == "--serial" && i + 1 < argc) serialLine = argv[++i];  // the RS232C card: tcp:host:port, listen:port, com:COM3, loopback
             else if (a == "--xrom" && i + 1 < argc) xroms.push_back(argv[++i]);   // <slot>=<file>: an expansion ROM
@@ -444,6 +448,7 @@ int main(int argc, char** argv) {
             if (sf3) host.symbifaceModule = "sf3";
             if (xmass) host.symbifaceModule = "xmass";
             if (multiface) host.multifaceEnabled = true;
+            if (!dandanatorArg.empty()) { host.dandanatorRom = dandanatorArg; host.dandanatorEnabled = true; }
             host.diskWriteBack = diskWriteBack;
             if (discInstant) host.discInstantLoad = true;
             if (tapeFast == "off") host.tapeFastLoad = false;
@@ -497,6 +502,9 @@ int main(int argc, char** argv) {
                 }
             int mi = 0; for (int i = 0; i < (int)host.models.size(); i++) if (host.models[i].id == modelId) mi = i;
             if (!host.bootModel(mi, wantRam, wantCrtc)) { std::printf("[shot] %s\n", host.status.c_str()); return 2; }
+            if (!dandanatorArg.empty() && !host.emu->dandanator->enabled) { std::printf("[dandanator] %s\n", host.status.c_str()); return 2; }
+            if (dandanatorButton == "left") host.dandanatorReset(Dandanator::Left);
+            else if (dandanatorButton == "middle") host.dandanatorReset(Dandanator::Middle);
             if (monitorIntensity != TubeKnobs().intensity) host.setMonitorIntensity(monitorIntensity);   // for the set now plugged in
             const bool snapshotAfterCart = !cartPath.empty() || !picoGxFile.empty() || !picoGxMenu.empty();
             if (!snaPath.empty() && !snapshotAfterCart && !host.loadSnapshot(snaPath)) {
@@ -1125,6 +1133,8 @@ int main(int argc, char** argv) {
     host.m4Enabled      = geti("m4", 0) != 0;             // applied by applySettings during boot
     host.m4Network      = geti("m4net", 1) != 0;
     host.m4NetworkLan   = geti("m4netlan", 0) != 0;
+    host.dandanatorEnabled = geti("dandanator", 0) != 0;
+    host.dandanatorRom = gets("dandanator_rom", "");
     host.multifaceEnabled = geti("multiface", 0) != 0;   // applied by applySettings during boot
     host.serialKind     = gets("serialkind", "listen");
     host.serialTarget   = gets("serialtarget", "2323");
@@ -1697,6 +1707,8 @@ int main(int argc, char** argv) {
             f << "m4net=" << (host.m4Network ? 1 : 0) << "\n";
             f << "m4netlan=" << (host.m4NetworkLan ? 1 : 0) << "\n";
             f << "multiface=" << (host.multifaceEnabled ? 1 : 0) << "\n";
+            f << "dandanator=" << (host.dandanatorEnabled ? 1 : 0) << "\n";
+            f << "dandanator_rom=" << host.dandanatorRom << "\n";
             f << "serial=" << (host.serialEnabled ? 1 : 0) << "\n";
             f << "serialkind=" << host.serialKind << "\n";
             f << "serialtarget=" << host.serialTarget << "\n";

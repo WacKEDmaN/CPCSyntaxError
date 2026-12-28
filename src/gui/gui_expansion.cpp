@@ -13,6 +13,7 @@
 #include "core/expansion_bus.h"
 #include "core/m4.h"
 #include "core/multiface.h"
+#include "core/dandanator.h"
 #include "core/rs232.h"
 #include "core/opl4.h"
 #include "core/playcity.h"
@@ -594,6 +595,7 @@ std::vector<ExpansionPortWindow::Device> ExpansionPortWindow::fittedDevices() {
     if (e->albireoSerial && e->albireoSerial->enabled) d.push_back({ "Albireo serial", [e](DebugReport& r) { reportAlbireoSerial(*e->albireoSerial, r); } });
     if (e->hd20 && e->hd20->enabled()) d.push_back({ "HD20", [e](DebugReport& r) { e->hd20->debugReport(r); } });
     if (e->mouseIf.kind != MouseInterface::None) d.push_back({ "Mouse interface", [e](DebugReport& r) { reportMouseInterface(e->mouseIf, r); } });
+    if (e->dandanator && e->dandanator->enabled) d.push_back({ "Dandanator", [e](DebugReport& r) { e->dandanator->debugReport(r); } });
     if (e->multiface && e->multiface->enabled) d.push_back({ "Multiface II", [e](DebugReport& r) { e->multiface->debugReport(r); } });
     if (e->dac && e->dac->mode != "none") d.push_back({ "Printer port", [e](DebugReport& r) { reportDac(*e->dac, r); } });
     if (host.picoGx && !host.picoGx->pages.empty()) {

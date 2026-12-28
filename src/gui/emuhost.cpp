@@ -31,6 +31,8 @@
 #include "core/hd20.h"
 #include "core/symbiface_ide.h"
 #include "core/multiface.h"
+#include "core/dandanator.h"
+#include "core/file_write.h"
 #include "core/ch376.h"
 #include "core/albireo_serial.h"
 #include "core/rs232.h"
@@ -147,6 +149,7 @@ EmuHost::EmuHost() {
 EmuHost::~EmuHost() {
     flushDisks();
     flushTape();
+    flushDandanator();
     delete video;
     delete emu;
     delete matrixPrinter;
@@ -282,6 +285,7 @@ bool EmuHost::bootModel(int index, int ram, int crtc) {
         catch (const std::exception& ex) { status = ex.what(); return false; }
     }
     flushDisks();
+    flushDandanator();
     timelineEpoch += 1;                   // a new machine: the timeline starts again
     ModelProfile& m = models[index];
     if (index != currentModel) { osRomPath.clear(); basicRomPath.clear(); amsdosRomPath.clear(); }  // different model → different firmware
@@ -436,6 +440,7 @@ void EmuHost::applySettings() {
     applyExpansionRoms();
     applyM4();
     applyMultiface();
+    applyDandanator();
     applySerial();
     applySymbiface();
     applyAlbireo();
@@ -482,6 +487,80 @@ bool EmuHost::setMultiface(bool on) {
     applyMultiface();
     status = on ? "Multiface II fitted: F10 is its STOP button" : "Multiface II removed";
     return true;
+}
+
+// The Dandanator: a new machine gets the file's image (and is at its power-on, as the
+// cartridge); the same machine keeps its own, with what a program wrote.
+void EmuHost::applyDandanator() {
+    if (!emu || !emu->dandanator) return;
+    const bool port = !(emu->plusHardware && !emu->plusComputer);     // a GX4000 has no expansion port
+    if (!dandanatorEnabled || dandanatorRom.empty() || !port) {
+        flushDandanator();
+        emu->fitDandanator(false);
+        dandanatorLoaded.clear(); dandanatorSaved.reset();
+        return;
+    }
+    if (emu->dandanator->enabled && dandanatorLoaded == dandanatorRom) return;
+    flushDandanator();
+    bool ok = false;
+    const Bytes image = readFile(dandanatorRom, ok);
+    if (!ok || !emu->dandanator->setImage(image)) {
+        emu->fitDandanator(false);
+        dandanatorLoaded.clear(); dandanatorSaved.reset();
+        status = ok ? "Not a Dandanator ROM (512 KB at most): " + dandanatorRom : "Could not read " + dandanatorRom;
+        return;
+    }
+    emu->fitDandanator(true);
+    dandanatorLoaded = dandanatorRom;
+    dandanatorSaved = emu->dandanator->flash;
+}
+
+bool EmuHost::setDandanator(bool on) {
+    if (on && emu && emu->plusHardware && !emu->plusComputer) { status = "The GX4000 has no expansion port for the Dandanator."; return false; }
+    if (on && dandanatorRom.empty()) { status = "Choose a Dandanator ROM file first"; return false; }
+    dandanatorEnabled = on;
+    status.clear();
+    applyDandanator();
+    if (on && (!emu || !emu->dandanator->enabled)) {
+        dandanatorEnabled = false;
+        if (status.empty()) status = "The Dandanator could not start";
+        return false;
+    }
+    reset();
+    status = on ? "Dandanator: " + std::filesystem::u8path(dandanatorRom).filename().u8string() : "Dandanator removed";
+    return true;
+}
+
+bool EmuHost::loadDandanatorFile(const std::string& path) {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(std::filesystem::u8path(path), ec);
+    if (ec || size == 0 || size > Dandanator::IMAGE_SIZE) { status = "Not a Dandanator ROM (512 KB at most): " + path; return false; }
+    if (emu && emu->plusHardware && !emu->plusComputer) { status = "The GX4000 has no expansion port for the Dandanator."; return false; }
+    flushDandanator();
+    dandanatorLoaded.clear();                 // the same file again: read again
+    dandanatorRom = path;
+    return setDandanator(true);
+}
+
+void EmuHost::dandanatorReset(int button) {
+    if (!emu || !emu->dandanator->enabled || !booted() || liveInputBlocked()) return;
+    emu->dandanatorButtons = button;
+    emu->reset();
+    timelineEdited();                         // (the log has no button: a replay starts after it)
+    status = button == Dandanator::Left ? "Reset with the Dandanator's left button: slot 31" : "Reset with the Dandanator's middle button: the CPC's own firmware";
+}
+
+bool EmuHost::dandanatorDirty() const {
+    return emu && emu->dandanator->enabled && dandanatorSaved && emu->dandanator->flash != dandanatorSaved;
+}
+
+void EmuHost::flushDandanator() {
+    if (!dandanatorDirty() || !diskWriteBack || dandanatorLoaded.empty()) return;
+    auto now = emu->dandanator->flash;
+    std::string why;
+    if (*now != *dandanatorSaved && !writeFileSafely(dandanatorLoaded, now->data(), now->size(), &why))
+        status = "Could not save the Dandanator's flash: " + why;
+    dandanatorSaved = now;                    // (a failed save is reported once, not every second)
 }
 
 void EmuHost::multifaceStop() {
@@ -1313,6 +1392,12 @@ bool EmuHost::loadByExtension(const std::string& path) {
     if (ext == ".dsk" || ext == ".edsk" || ext == ".hfe" || ext == ".ipf") return loadDiskFile(path, 0);
     if (ext == ".cdt" || ext == ".tzx" || ext == ".tap" || ext == ".wav") return loadTapeFile(path);
     if (ext == ".sna") return loadSnapshot(path);
+    if (ext == ".rom") {      // a whole Dandanator flash; a ROM of another size goes in a ROM slot
+        std::error_code ec;
+        if (std::filesystem::file_size(std::filesystem::u8path(path), ec) == Dandanator::IMAGE_SIZE && !ec) return loadDandanatorFile(path);
+        status = "Put a ROM file in a slot in the ROMs window (a Dandanator ROM is 512 KB).";
+        return false;
+    }
     if (ext == MACHINE_PROFILE_EXT_NAME) return openMachineProfile(path);   // asks before it changes folders
     status = "Unrecognised file type: " + ext;
     return false;
@@ -2372,7 +2457,7 @@ std::string EmuHost::timelineFingerprint() const {
     std::string f = std::to_string(currentModel) + "|" + std::to_string(ramKiB) + "|" + std::to_string(emu && emu->crtc ? emu->crtc->type : -1)
         + "|" + std::to_string(gateArrayPart) + "|" + (z80Cmos ? "c" : "n") + "|" + dacType + "|" + lightgunType + "|"
         + (v9990Enabled ? "v" : "") + (opl4Enabled ? "o" : "") + (playCityEnabled ? "p" : "") + (m4Enabled ? "m" : "")
-        + (serialEnabled ? "s" : "") + (multifaceEnabled ? "f" : "") + (gx4000Ram128 ? "g" : "") + (plusExpansionClassic ? "e" : "")
+        + (serialEnabled ? "s" : "") + (multifaceEnabled ? "f" : "") + (dandanatorEnabled ? "d" + dandanatorRom : "") + (gx4000Ram128 ? "g" : "") + (plusExpansionClassic ? "e" : "")
         + "|" + speechKind + "|" + symbifaceModule + "|" + mouseInterface + "|" + (albireo[0].enabled ? "A" + albireo[0].usb : "") + (albireo[1].enabled ? "B" + albireo[1].usb : "")
         + "|" + diskName[0] + "|" + diskName[1] + "|" + tapeName + "|" + cartName;
     for (const auto& r : expansionRoms) f += "|" + std::to_string(r.slot) + ":" + r.name;
@@ -2892,6 +2977,7 @@ int EmuHost::runFrame() {
         }
     }
     for (int u = 0; u < 2; u++) if (diskDirty[u] && framesRun - diskLastWrite[u] > 50) flushDisk(u);   // a second idle
+    if (framesRun - dandanatorChecked > 100) { dandanatorChecked = framesRun; flushDandanator(); }   // every 2 seconds, when it changed
     if (!cheatList.cheats.empty()) cheatList.apply(emu->memory->ram);   // the freezes, every frame
     emu->memory->watchArmed = watchArmed;
     int elapsedTStates;
@@ -3347,6 +3433,8 @@ bool EmuHost::saveMachineProfile(const std::string& path, bool withMedia, std::s
     f << "m4net=" << (m4Network ? 1 : 0) << "\n";
     f << "m4netlan=" << (m4NetworkLan ? 1 : 0) << "\n";
     f << "multiface=" << (multifaceEnabled ? 1 : 0) << "\n";
+    f << "dandanator=" << (dandanatorEnabled ? 1 : 0) << "\n";
+    f << "dandanator_rom=" << dandanatorRom << "\n";
     f << "serial=" << (serialEnabled ? 1 : 0) << "\n";
     f << "serialkind=" << serialKind << "\n";
     f << "serialtarget=" << serialTarget << "\n";
@@ -3429,6 +3517,7 @@ std::vector<EmuHost::ProfileFolder> EmuHost::machineProfileFolders(const std::st
     check("sf3usb", "SYMBiFACE III USB stick", sf3UsbFolder);
     check("sf3sd", "SYMBiFACE III SD card", sf3SdFolder);
     check("hd20", "HD20 hard disc image", hd20Image);
+    check("dandanator_rom", "Dandanator ROM", dandanatorRom);
     return out;
 }
 
@@ -3448,7 +3537,7 @@ bool EmuHost::loadMachineProfile(const std::string& path, std::string& why, bool
     if (!readProfileFile(path, p)) { why = "Could not read " + path; return false; }
     // This computer's folders stay unless the profile's are taken (takeFolders, see emuhost.h).
     if (!takeFolders)
-        for (const char* k : { "m4folder", "idefolder", "albireo1sd", "albireo1usbfolder", "albireo2sd", "albireo2usbfolder", "sf3usb", "sf3sd", "hd20" })
+        for (const char* k : { "m4folder", "idefolder", "albireo1sd", "albireo1usbfolder", "albireo2sd", "albireo2usbfolder", "sf3usb", "sf3sd", "hd20", "dandanator_rom" })
             p.erase(k);
     const std::string keptHd20 = hd20Image;
     // A key the profile does not have takes the setting's default: the profile is the whole
@@ -3477,6 +3566,8 @@ bool EmuHost::loadMachineProfile(const std::string& path, std::string& why, bool
     m4Network = flag("m4net", true);
     m4NetworkLan = flag("m4netlan", false);
     multifaceEnabled = flag("multiface", false);
+    dandanatorEnabled = flag("dandanator", false);
+    dandanatorRom = str("dandanator_rom", dandanatorRom);
     serialEnabled = flag("serial", false);
     serialKind = str("serialkind", "listen");
     serialTarget = str("serialtarget", "2323");
