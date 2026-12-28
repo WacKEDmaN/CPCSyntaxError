@@ -67,7 +67,11 @@ be the lower ROM, so groups of 8 pages let a program use every page as the lower
 |---|---|---|
 | CPR | Up to 1.5 MB (3 blocks of 512 KB) | Up to 1.5 MB (the PicoGX's 3 blocks) |
 | XPR | Up to 4 MB, `NBBK` 1 to 32 | Three blocks (1.5 MB with `NBBK` 32), `NBBK` 1 to 32 (the real firmware 1.2.2: 32 only) |
-| CRO | All groups, with the group commands | All groups, with the group commands |
+| CRO | All groups, with the group commands | Up to 96 physical pages (1.5 MiB) across all groups |
+
+For PicoGX, each CRO group occupies the pages through its highest populated physical
+page, including gaps. RIFF headers and labels take no cartridge space. Use direct
+loading for larger CRO images. PicoGX also rejects CPR banks above cb95.
 
 - After a reset, an XPR starts again from its first block.
 - A snapshot (SNA) keeps the XPR block in an `XPRB` chunk, and the CRO group in a `CRGS` chunk.

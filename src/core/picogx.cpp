@@ -440,12 +440,12 @@ std::vector<Bytes> picoGxPages(const Bytes& file, int* blockBanks) {
         if ((id[0] == 'c' || id[0] == 'C') && (id[1] == 'b' || id[1] == 'B')
             && std::isdigit((unsigned char)id[2]) && std::isdigit((unsigned char)id[3])) {
             const int n = (id[2] - '0') * 10 + (id[3] - '0');
-            if (n < PicoGX::MAX_PAGES) {
-                if ((int)pages.size() <= n) pages.resize((size_t)n + 1);
-                Bytes page(0x4000, 0);
-                std::copy(file.begin() + (long)at, file.begin() + (long)at + std::min<long>((long)length, 0x4000), page.begin());
-                pages[(size_t)n] = page;
-            }
+            if (n >= PicoGX::MAX_PAGES)
+                throw std::runtime_error("CPR exceeds the PicoGX 1.5 MiB limit");
+            if ((int)pages.size() <= n) pages.resize((size_t)n + 1);
+            Bytes page(0x4000, 0);
+            std::copy(file.begin() + (long)at, file.begin() + (long)at + std::min<long>((long)length, 0x4000), page.begin());
+            pages[(size_t)n] = page;
         }
         at += length;   // as parseCartridge: cbNN chunks are 16 KB, never odd
     }

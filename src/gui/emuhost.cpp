@@ -1501,7 +1501,7 @@ int EmuHost::chooseCroModel(const CroGroup& group, const CroMapping& mapping) {
     return current;
 }
 
-bool EmuHost::loadCartridgeData(const Bytes& data, std::string path) {
+bool EmuHost::loadCartridgeData(const Bytes& data, std::string path, bool viaPicoGx) {
     const std::string shownName = path.empty() ? std::string("the CRO editor's file") : std::filesystem::u8path(path).filename().u8string();
     if (!isCro(data)) {
         if (lower(std::filesystem::u8path(path).extension().u8string()) == ".cro") {
@@ -1519,6 +1519,21 @@ bool EmuHost::loadCartridgeData(const Bytes& data, std::string path) {
     const bool chosen = croGroup >= 0 && (croGroupPath.empty() || croGroupPath == path);
     try {
         groups = parseCro(data);
+        if (viaPicoGx) {
+            // CRO guide: groups are consecutive in flash. Holes up to the highest
+            // physical page count towards capacity, RIFF metadata does not.
+            uint64_t pages = 0;
+            for (const auto& group : groups) {
+                uint64_t span = 0;
+                for (const auto& rom : group.roms)
+                    if (!rom.data.empty()) span = std::max(span, uint64_t(rom.physical) + 1);
+                pages += span;
+                if (pages > PicoGX::MAX_PAGES) {
+                    status = "PicoGX: " + shownName + " exceeds the 1.5 MiB limit. Open the CRO directly instead.";
+                    return false;
+                }
+            }
+        }
         if (chosen) {
             const auto found = std::find_if(groups.begin(), groups.end(), [&](const CroGroup& g) { return croGroup == g.number; });
             if (found == groups.end()) throw std::runtime_error("No group " + std::to_string(croGroup) + " in this file.");
@@ -1705,7 +1720,7 @@ bool EmuHost::launchPicoGx(const std::string& relative) {
     std::vector<Bytes> pages;
     int blockBanks = PicoGX::BLOCK_PAGES;
     if (ext == ".cro") {
-        if (!loadCartridgeData(data, file.u8string())) return false;
+        if (!loadCartridgeData(data, file.u8string(), true)) return false;
         pages = emu->memory->cartridge;
     } else {
         try { pages = picoGxPages(data, &blockBanks); } catch (const std::exception& ex) { status = std::string("PicoGX: ") + name + ": " + ex.what(); return false; }
