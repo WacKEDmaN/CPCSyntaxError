@@ -1137,7 +1137,7 @@ void GX4000::loadCartridge(const Cartridge& cart, LoadCartridgeOptions options) 
     // a cartridge machine has no classic BASIC or AMSDOS upper ROMs (a classic boot's would
     // otherwise answer over the cartridge); the host fits the expansion ROMs again after this
     for (auto& r : memory->upperRoms) r.clear();
-    memory->loadCartridge(cart.banks); cartridge = std::make_shared<Cartridge>(cart); reset();
+    memory->loadCartridge(cart.banks, cart.blockBanks); cartridge = std::make_shared<Cartridge>(cart); reset();
 }
 void GX4000::loadCartridge(const Cartridge& cart) { loadCartridge(cart, LoadCartridgeOptions{}); }
 
@@ -1146,7 +1146,7 @@ void GX4000::applyCroMapping(CroMapping mapping, const std::shared_ptr<Cartridge
     cartridge = onboard ? std::make_shared<Cartridge>(std::move(mapping.cartridge)) : systemCart;
     const bool wasCartridge = memory->cartridgeOnClassic;
     memory->cartridgeOnClassic = onboard && !plusHardware;
-    if (cartridge) memory->loadCartridge(cartridge->banks);
+    if (cartridge) memory->loadCartridge(cartridge->banks, cartridge->blockBanks);
     else memory->loadCartridge({});
     if (memory->cartridgeOnClassic && !wasCartridge) memory->selectUpperCartridgeFromPort(memory->upperRom);
     if (!memory->cartridgeOnClassic && wasCartridge) memory->setUpperRomSelect(memory->plusSelectedRom);
@@ -1159,7 +1159,7 @@ void GX4000::applyCroMapping(CroMapping mapping, const std::shared_ptr<Cartridge
 // fails as on the real CPC; one that does not (Alcon) runs.
 void GX4000::loadCartridgeOnClassic(const Cartridge& cart) {
     memory->cartridgeOnClassic = true;
-    memory->loadCartridge(cart.banks);
+    memory->loadCartridge(cart.banks, cart.blockBanks);
     cartridge = std::make_shared<Cartridge>(cart);
     reset();
 }

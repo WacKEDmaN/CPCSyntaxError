@@ -192,9 +192,9 @@ Snapshot parseSna(const Bytes& bytes) {
     int xprBlock = -1;
     DebugMetadata debugMetadata = makeDebugMetadata();
     auto handleChunk = [&](const std::string& id, const Bytes& payload, int) {
-        // XPRB (this emulator's): version 1, then the XPR's 512 KB block (0-7)
+        // XPRB (this emulator's): version 1, then the XPR's block (its number: 0-255)
         if (id == "XPRB") {
-            if (payload.size() < 2 || payload[0] != 1 || payload[1] > 7)
+            if (payload.size() < 2 || payload[0] != 1)
                 throw std::runtime_error("Invalid XPR block in snapshot.");
             xprBlock = payload[1];
             return;
@@ -424,7 +424,7 @@ void applySna(GX4000* emulator, const Snapshot& snapshot) {
         if (memory.picoGx) memory.picoGx->restoreSession(Bytes(state.begin() + 16, state.end()));
     }
     if (snapshot.xprBlock >= 0) {           // the XPR's block: the same cartridge must be in the slot
-        if (!memory.xprBanks || (size_t)snapshot.xprBlock * BANK_COUNT >= memory.xprBanks->size())
+        if (snapshot.xprBlock >= memory.xprBlocks())
             throw std::runtime_error("Load the same XPR cartridge before this snapshot.");
         memory.selectXprBlock(snapshot.xprBlock);
     }

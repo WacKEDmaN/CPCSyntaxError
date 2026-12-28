@@ -146,7 +146,7 @@ void GuiShell::picoGxPanel() {
         const PicoGX& p = *host.picoGx;
         const char* mode = p.mode == PicoGX::SAVE_READ ? "reading its save" : p.mode == PicoGX::SAVE_WRITE ? "writing its save" : "cartridge";
         if (p.large()) ImGui::TextDisabled("In the slot: %d KB, block %d of %d, %s", (int)p.pages.size() * 16, p.block + 1,
-                                           ((int)p.pages.size() + PicoGX::BLOCK_PAGES - 1) / PicoGX::BLOCK_PAGES, mode);
+                                           p.blockCount(), mode);
         else ImGui::TextDisabled("In the slot: %d KB, %s", (int)p.pages.size() * 16, mode);
         if (!p.lastEvent.empty()) textWrappedDisabled("Last: %s", p.lastEvent.c_str());
     }

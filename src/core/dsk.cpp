@@ -60,12 +60,19 @@ std::shared_ptr<Disk> parseDsk(const Bytes& input) {
             track->sizeCode = bytes[offset + 0x14];
             track->gap3 = bytes[offset + 0x16]; track->filler = bytes[offset + 0x17];
             int dataOffset = offset + (sectorCount > 29 ? 0x200 : 0x100);
+            // An extended image keeps each sector's own length, and 0 is an ID with no data after it
+            // (Defender of the Crown: the first of two IDs a track; given 8K, it took the bytes of
+            // the real sector). Only a track block with room for more than the lengths say means
+            // that the writer left them out: then 0 is the length of N.
+            int saidBytes = 0;
+            for (int index = 0; index < sectorCount; index += 1) saidBytes += word(bytes, offset + 0x18 + index * 8 + 6);
+            const bool zeroIsEmpty = extended && dataOffset - offset + saidBytes + 0x100 > trackSize;
             for (int index = 0; index < sectorCount; index += 1) {
                 int info = offset + 0x18 + index * 8;
                 int n = bytes[info + 3] & 0xff, nominal = nominalSize(n);
                 int stored = extended ? word(bytes, info + 6) : 0;
                 int maxTrackBytes = std::max(0, offset + trackSize - dataOffset);
-                int length = std::min(stored ? stored : nominal, maxTrackBytes);
+                int length = std::min(stored || zeroIsEmpty ? stored : nominal, maxTrackBytes);
                 int copies = stored && stored > nominal && stored % nominal == 0 ? stored / nominal : 1;
                 std::vector<Bytes> data;
                 for (int copy = 0; copy < copies; copy += 1)

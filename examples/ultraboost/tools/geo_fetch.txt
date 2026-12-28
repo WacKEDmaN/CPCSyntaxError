@@ -1,0 +1,26 @@
+COAST FLYER's data: what make_flightland.py reads from its data folder, and where it is from.
+All of it is open data. Nothing is from Google: its terms do not let a program keep its maps.
+
+hgt/<name>.hgt.gz     Heights, one file a degree (S33E150 and its neighbours).
+                      https://s3.amazonaws.com/elevation-tiles-prod/skadi/S33/S33E150.hgt.gz
+                      Mapzen / Tilezen terrain tiles (SRTM and others).
+cover_<name>.npy      Kinds of land, 10 m, made smaller.
+                      https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/
+                      ESA_WorldCover_10m_2021_v200_S33E150_Map.tif (S33E153, S36E150)
+                      (c) ESA WorldCover project 2021, contains modified Copernicus Sentinel data (2021)
+                      processed by the ESA WorldCover consortium. CC BY 4.0.
+aero.json             OpenStreetMap, by an Overpass server: aeroway = aerodrome, runway, taxiway, apron
+afbuild.json          buildings at the airfields
+tall.json             buildings with a height of 18 m or more, or 6 levels or more
+roads.json rail.json  main roads and railways
+places.json marks.json towns; bridges, towers and other marks
+                      (c) OpenStreetMap contributors, ODbL 1.0 (openstreetmap.org/copyright)
+
+The box: longitude 150.35 to 152.97 E, latitude 34.25 to 31.27 S.
+
+  python make_flightland.py <data folder>      -> disk_flight/LAND.WLD, asm/flight_data.inc
+  python make_flightplanes.py <data folder>    -> disk_flight/CHART.SCR, asm/flight_planes.inc
+  python make_flightfont.py                    -> asm/flight_font.inc
+  python make_disk.py                          -> disk_flight/COAST.BIN
+
+NOT FOR NAVIGATION. The runways and heights are made simpler, and the data can be old.

@@ -1,57 +1,67 @@
 ;; darkbase.asm - DARK BASE: a first-person shooter in 3D on the V9990, in machine code.
 ;;
-;; A base on a dead moon, overrun: find the red key, reach the exit. Cyborg grunts throw balls
-;; of plasma, horned brutes charge and claw. One blaster, health and ammo lying about, doors
-;; that slide up as you come to them, a red one that needs the key.
+;; A base on a dead moon, overrun. Four levels: the outpost, the reactor, the hive under them, and
+;; the surface, where the Warden waits. Three have a red key to find and a way out; kill the Warden
+;; and see the end. Cyborg grunts throw balls of plasma, horned brutes charge and claw. A pistol to
+;; start with; a shotgun, a machine gun and a blaster to find, their three kinds of ammo, medkits and
+;; armour lying about, barrels that blow up, stairs, pits, floors that burn, doors that slide up as
+;; you come to them, a red one that needs the key.
 ;;
-;; The card does the 3D: at the start of a level the Z80 builds the walls from the map (a 32 x
-;; 32 grid of 4 m cells) into the card's 3D world (W_VERTS, W_FACES: every wall face between a
-;; floor cell and a wall cell, textured, lit by its direction, darker with distance), and paints
-;; five wall textures (TEX_DEF). The enemies, pickups and the gun are pictures sent beforehand
-;; by DBART.BIN. Each frame: the camera at the player's eye (W_CAMERA), the floor and ceiling
-;; graded by distance (W_SKY), the walls (W_DRAW, through the Z-buffer), every enemy, corpse and
-;; pickup as a billboard (W_SPRITE), plasma, blood and sparks (W_PARTS), the gun and the status
-;; line (SPR_PUT, GTEXT), the V9990's pages flipped. The Z80 runs the game: moving and sliding
-;; along walls, the doors, the enemies (they see you along the grid, chase, throw, claw), the
-;; shots (along the aim, the nearest enemy before the wall), the AY's sounds, and the map on the
-;; CPC's own screen.
+;; The levels, their textures and the art are data in the card's memory (tools/make_darkbase.py makes
+;; them with tools/ubworld.py; DBART1.BIN ... send them, packed). At the start of a level the Z80 has
+;; the card put the level's textures in their slots and its world - 1000 to 1500 faces: walls, floors, ceilings,
+;; stairs, each with its own light - in place (ubworld.inc: ub_tex, ub_world: made for any game), and
+;; keeps the map itself: a code and a floor's height for each of 32 x 32 cells of 2.5 m.
+;; Each frame: the camera at the player's eye (W_CAMERA), the stars and the planet on the surface,
+;; the faces that can be seen (W_DRAWV, through the Z-buffer), every enemy, thing and corpse as a
+;; billboard (ACT_DRAW, W_SPRITEX), plasma, blood, sparks (W_PARTS) and explosions (PS_EMIT,
+;; PS_DRAW), the gun and the status bar, the V9990's pages flipped. The Z80 runs the game: moving and
+;; sliding along walls, up and down stairs, the doors, the enemies (they see you along the grid,
+;; chase, throw, claw), the shots (along the aim, the nearest enemy or barrel before the wall), the
+;; sounds (darkbase_sound.inc), and the map on the CPC's own screen.
 ;;
 ;; Keys: cursor keys or joystick (up/down: walk, left/right: turn), Z and X: step sideways,
-;; SPACE or fire: shoot. Q: give up, M: the menu. Load DBART.BIN, then this at &4000 after
-;; MEMORY &3FFF (DARKBASE.BAS).
+;; SPACE or fire: shoot, 1-4: a gun he has (the second button: the next). Q: give up, M: leave,
+;; S: the sound (the OPL4 / the CPC's own chip).
+;; Cheats, typed while playing: IDKFA every gun, all the ammo and the key; IDDQD nothing hurts;
+;; IDINF the ammo never runs out; IDCLIP through walls; IDCLEV1 to IDCLEV4 that level; IDEND the end.
+;; Load DBART1.BIN ... and DBSND.BIN, then this at &4000 after MEMORY &3FFF (DARKBASE.BAS).
 
         org &4000
         jp start
 
         include "ub.inc"
+        include "ubworld.inc"
 
 ;; the constants come before their first use: RASM takes -X as +X for an X defined later
 CELL    equ 64                  ; units (1/25.6 m) a cell: 2.5 m
 WALL_H  equ 80                  ; the walls: 3.1 m
 EYE     equ 41                  ; the eye: 1.6 m up
-NVG     equ 33*33*2             ; the grid's vertices: two heights at every corner
+VIEW_H  equ 180                 ; the view's lines: the status bar is under it
+ZUP     equ 128                 ; every height as the card has it is this much more
+STEP_UP equ 16                  ; the highest step he walks up
 PR      equ 88                  ; the player's radius (subunits: units x 8): 0.7 m
 ER      equ 72                  ; an enemy's
 DOOR_PASS equ 60                ; a door this far up can be walked under
 DOOR_SPD equ 3                  ; units a tick x 4 (a door opens in about a second)
 NE      equ 24                  ; enemies at most
-NPK     equ 16                  ; pickups
-NFB     equ 8                   ; plasma balls
+NPK     equ 44                  ; things: pickups, barrels, lamps
+NFB     equ 12                  ; plasma balls
 NPT     equ 32                  ; particles
 NDOOR   equ 12
 E_SIZE  equ 16
-PK_SIZE equ 6
+PK_SIZE equ 8                   ; type, x(2), y(2), height, a barrel's health, its fuse
 FB_SIZE equ 8
 PT_SIZE equ 10
 D_SIZE  equ 8
 KEY_T   equ &E3                 ; the art's see-through value
-HAZE    equ &00                 ; far things fade into the dark
 WALK_V  equ 48                  ; subunits a tick x 16 (4.7 m/s)
 TURN_V  equ 100                 ; angle a tick (65536 a turn: 165 degrees a second)
-FIRE_T  equ 105                 ; ticks between shots (0.35 s)
+K_3     equ 57
+K_4     equ 56
 
 ;; an enemy (IX)
-E_T     equ 0                   ; 0 none, 1 a grunt, 2 a brute
+E_T     equ 0                   ; 0 none, 1 a grunt, 2 a brute, 3 the Warden
 E_X     equ 1                   ; 2: subunits
 E_Y     equ 3                   ; 2
 E_HP    equ 5
@@ -64,26 +74,14 @@ E_LK    equ 11                  ; and its look (0 walking, 1 attacking, 2 dead; 
 E_DIST  equ 12                  ; the distance to the player in cells (rough, 255 far)
 E_DIR   equ 13                  ; the way to the player along the map (MAP_DIRS; 255 none)
 E_WANT  equ 14                  ; the way it wants to walk this frame (255: stand)
+E_Z     equ 15                  ; its feet's height
 
 ;; the card's commands not in ub.inc
-C_ZBUF_CLEAR equ &02
-C_VIEWPORT  equ &03
-C_SCREEN    equ &15
-C_MEM_WRITE equ &80
-C_SPR_PUT   equ &9B
-C_TEX_DEF   equ &B4
-C_W_VERTS   equ &D5
-C_W_FACES   equ &D6
-C_W_CAMERA  equ &D7
-C_W_DRAW    equ &D8
-C_W_SKY     equ &D9
-C_W_SPRITE  equ &DE
-C_W_PARTS   equ &F4
-MC_SOUND_REGISTER equ &BD34
 SCR_SET_INK2 equ &BC32
 TXT_SET_CURSOR equ &BB75
 TXT_SET_PEN equ &BB90
 K_Z     equ 71
+BOSS_HP equ 250
 K_X     equ 63
 
 start:  push ix
@@ -98,22 +96,18 @@ start:  push ix
         call op
         ld a,&FF
         call op
-        ld a,C_VIEWPORT                 ; the whole picture
-        call cmd
-        ld hl,vp_all
-        ld e,8
-        call opblk
+        call vp_full
         ld a,1
         call gbuf                       ; two pages: drawn into the hidden one, flipped
-        ld a,C_DRAW_MODE                ; the gun and the status line into the hidden page only
+        ld a,C_DRAW_MODE                ; the gun and the status bar into the hidden page only, outside the view too
         call cmd
-        ld a,1
+        ld a,3
         call op
         ld a,C_GFX_CLS
         call cmd
         ld hl,0
         call op16
-        call paint_walls                ; the wall textures (slots 0-4)
+        call load_art
         call snd_setup
 
 ;; ---------------------------------------------------------------- the title (attract mode)
@@ -121,9 +115,15 @@ title:  call flushkeys
         call cpc_title
         xor a
         ld (level),a
+        ld (win_t),a
         call level_start
+        call vp_full
         ld a,1
         ld (attract),a
+        xor a
+        ld (noclip),a
+        ld (godmode),a
+        ld (infammo),a
 ti_loop:
         call frame_time
         ld hl,(pang)                    ; the camera looks round the start
@@ -150,7 +150,7 @@ ti_loop:
         ld a,K_SPACE
         call key
         jr nz,game
-        ld a,J_FIRE1
+        ld a,J_FIRE2
         call key
         jr nz,game
         ld a,K_M
@@ -164,17 +164,41 @@ ti_loop:
 ;; ---------------------------------------------------------------- the game
 game:   call flushkeys
         xor a
+        ld (level),a
+        ld hl,tot_kills
+        ld b,6
+gm_t:   ld (hl),a
+        inc hl
+        djnz gm_t
+        ld hl,inv_new
+        ld de,inv
+        ld bc,6
+        ldir
+;; the level (level) begun with what he has now
+level_go:
+        ld hl,inv
+        ld de,inv_at
+        ld bc,6
+        ldir
+level_run:
+        xor a
         ld (attract),a
+        ld (at_exit),a
+        ld (lv_go),a
+        ld (win_t),a
         call level_start
+        call vp_view_on
         call cpc_map
-        ld hl,msg_start
+        ld hl,lvinfo+128                ; its name
         call message
 gm_loop:
         call frame_time
+        call cheat_step
         call player_input
         call doors_step
         call enemies_step
         call shots_step
+        call things_step
         call parts_step
         call pickups_check
         call draw_frame
@@ -183,22 +207,226 @@ gm_loop:
         call cpc_dot
         call fps_count
         call c,cpc_fps
-        ld a,(health)
+        ld a,(win_t)
+        or a
+        jr z,gm_l1
+        call boss_dies
+        jp nc,won
+gm_l1:  ld a,(health)
         or a
         jp z,dead
         ld a,(at_exit)
         or a
         jp nz,done
+        ld a,(lv_go)                    ; (a cheat: a level, 5 the end)
+        or a
+        jr nz,gm_go
         ld a,K_Q
         call key
+        jr z,gm_l2
+        call typing                     ; (not the Q of IDDQD)
         jp nz,title
-        ld a,K_M
+gm_l2:  ld a,K_M
         call key
         jp nz,quit
         jr gm_loop
+gm_go:  dec a
+        cp 4
+        jp z,ending
+        ld (level),a
+        jp level_go
+next_level:
+        ld hl,level
+        inc (hl)
+        ld a,(health)                   ; never less than 50 to begin with
+        cp 50
+        jp nc,level_go
+        ld a,50
+        ld (health),a
+        jp level_go
+;; the same level again, with what it began with
+again:  ld hl,inv_at
+        ld de,inv
+        ld bc,6
+        ldir
+        jp level_run
+won:    call totals
+        jp ending
+;; totals: this level's kills, enemies and time added up for the end
+totals: ld hl,(tot_kills)
+        ld a,(kills)
+        call addhla
+        ld (tot_kills),hl
+        ld hl,(tot_foes)
+        ld a,(n_enemy)
+        call addhla
+        ld (tot_foes),hl
+        ld hl,(tot_time)
+        ld de,(lv_time)
+        add hl,de
+        ld (tot_time),hl
+        ret
+addhla: add a,l
+        ld l,a
+        ret nc
+        inc h
+        ret
+;; the picture used: all of it, or the view above the status bar
+vp_view_on:
+        ld hl,vp_view
+        jr vp_set
+vp_full:
+        ld hl,vp_all
+vp_set: ld a,C_VIEWPORT
+        call cmd
+        ld e,8
+        jp opblk
+;; to_z: A, a height -> HL, as the card has it: 128 higher, for its particles bounce on 0
+to_z:   call sext
+        push de
+        ld de,ZUP
+        add hl,de
+        pop de
+        ret
+;; sext: A (signed) -> HL
+sext:   ld l,a
+        rla
+        sbc a,a
+        ld h,a
+        ret
+
+;; ---------------------------------------------------------------- the cheats
+;; cheat_step: the letters and digits typed, the last seven kept; one of the words: done
+cheat_step:
+        call KM_READ_CHAR
+        ret nc
+        cp 'a'
+        jr c,cs1
+        sub 32
+cs1:    cp '0'
+        jr c,cheat_step
+        cp 'Z'+1
+        jr nc,cheat_step
+        ld hl,chbuf+1
+        ld de,chbuf
+        ld bc,6
+        ldir
+        ld (de),a
+        ld hl,ch_tab
+cs2:    ld a,(hl)
+        cp 255
+        jr z,cheat_step
+        ld de,chbuf
+        ld b,7
+        ld c,0
+cs3:    ld a,(hl)
+        or a
+        jr z,cs4                        ; (0: any)
+        ex de,hl
+        cp (hl)
+        ex de,hl
+        jr z,cs4
+        inc c
+cs4:    inc hl
+        inc de
+        djnz cs3
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ld a,c
+        or a
+        jr nz,cs2
+        xor a
+        ld (chbuf+6),a                  ; (once)
+        push de
+        ret
+ch_tab: db 0,0,"IDKFA"
+        dw ch_kfa
+        db 0,0,"IDDQD"
+        dw ch_god
+        db 0,0,"IDINF"
+        dw ch_inf
+        db 0,"IDCLIP"
+        dw ch_clip
+        db "IDCLEV1"
+        dw ch_l1
+        db "IDCLEV2"
+        dw ch_l2
+        db "IDCLEV3"
+        dw ch_l3
+        db "IDCLEV4"
+        dw ch_l4
+        db 0,0,"IDEND"
+        dw ch_l5
+        db 255
+ch_kfa: ld a,15
+        ld (guns),a
+        ld a,1
+        ld (has_key),a
+        ld hl,50*256+200
+        ld (ammo),hl
+        ld a,100
+        ld (ammo+2),a
+        ld hl,msg_kfa
+        jr ch_say
+ch_god: ld a,(health)
+        cp 100
+        jr nc,cg1
+        ld a,100
+        ld (health),a
+cg1:    ld de,godmode
+        ld hl,msg_god
+        jr ch_sw
+ch_inf: ld de,infammo
+        ld hl,msg_inf
+        jr ch_sw
+ch_clip: ld de,noclip
+        ld hl,msg_clip
+;; ch_sw: the switch at DE over; HL: its message when on, the one for off after it
+ch_sw:  ld a,(de)
+        xor 1
+        ld (de),a
+        jr nz,ch_say
+        ld a,(hl)
+        inc a
+        call addhla
+ch_say: call message
+        ld a,8
+        jp snd_pickup
+ch_l1:  ld a,1
+        jr ch_lv
+ch_l2:  ld a,2
+        jr ch_lv
+ch_l3:  ld a,3
+        jr ch_lv
+ch_l4:  ld a,4
+        jr ch_lv
+ch_l5:  ld a,5
+ch_lv:  ld (lv_go),a
+        ret
+;; typing: Z when IDDQD is being typed: "IDD" among the last five
+typing: ld hl,chbuf+2
+        ld b,3
+ty1:    ld a,(hl)
+        inc hl
+        cp 'I'
+        jr nz,ty2
+        ld a,(hl)
+        cp 'D'
+        jr nz,ty2
+        inc hl
+        ld a,(hl)
+        dec hl
+        cp 'D'
+        ret z
+ty2:    djnz ty1
+        or 1
+        ret
 
 ;; dead: the view sinks to the floor, then the message until SPACE
-dead:   ld hl,txt_dead
+dead:   call snd_dead
+        ld hl,txt_dead
         ld (big_txt),hl
         ld b,0
 dd1:    push bc
@@ -211,7 +439,9 @@ dd1:    push bc
         jr c,dd2
         dec a
         ld (eye_h),a
-dd2:    call draw_frame
+dd2:    ld hl,hurt_t
+        ld (hl),7
+        call draw_frame
         call big_text
         call gflipq
         call snd_step
@@ -231,10 +461,10 @@ dd3:    call frame_time
         call snd_step
         ld a,K_SPACE
         call key
-        jp nz,game
-        ld a,J_FIRE1
+        jp nz,again
+        ld a,J_FIRE2
         call key
-        jp nz,game
+        jp nz,again
         ld a,K_Q
         call key
         jp nz,title
@@ -245,6 +475,7 @@ dd3:    call frame_time
 
 ;; done: the level's end: kills and time
 done:   call snd_done
+        call totals
         ld a,(kills)
         call dec2
         ld (txt_kl+7),hl
@@ -273,10 +504,10 @@ dn1:    call frame_time
         call snd_step
         ld a,K_SPACE
         call key
-        jp nz,title
-        ld a,J_FIRE1
+        jp nz,next_level
+        ld a,J_FIRE2
         call key
-        jp nz,title
+        jp nz,next_level
         ld a,K_M
         call key
         jp nz,quit
@@ -335,35 +566,106 @@ ft3:    ld (msg_t),a
         ret
 
 ;; ---------------------------------------------------------------- a level
-;; level_start: the map, the player, the things, the doors; the walls sent to the card
+;; level_start: the level's page, map and heights out of the card's store; its textures and its world
+;; put in place; the player, the things, the doors
 level_start:
-        ld hl,lv0_map                   ; (one level so far)
+        call drain
+        xor a
+        ld (q_pend),a
+        ld hl,lv_pages
+        ld a,(level)
+        add a,a
+        call addhla
+        ld a,(hl)
+        inc hl
+        ld h,(hl)
+        ld l,a
+        ld de,lvinfo
+        ld b,2
+        call ub_get
         ld de,map
-        ld bc,1024
-        ldir
-        ld a,(lv0_start)                ; the player: in the middle of his cell
+        ld b,4
+        call ub_get
+        ld de,hmap
+        ld b,4
+        call ub_get
+        ld (lv_world),hl
+        ld hl,hmap
+        ld (ub_hmap),hl
+        ld hl,lvinfo+56
+        ld (ub_kinds),hl
+        ;; the textures: those not in their slot already
+        ld ix,lvinfo+104
+        ld iy,tx_slots
+        ld b,11
+lt1:    push bc
+        ld l,(ix+0)
+        ld h,(ix+1)
+        ld e,(iy+11)
+        ld d,(iy+22)
+        or a
+        sbc hl,de
+        add hl,de
+        jr z,lt2
+        ld (iy+11),l
+        ld (iy+22),h
+        ld a,(iy+0)
+        ld bc,64*256+KEY_T
+        call ub_tex
+lt2:    inc ix
+        inc ix
+        inc iy
+        pop bc
+        djnz lt1
+        ld a,C_TEX_SCROLL               ; the floor that burns: it flows
+        call cmd
+        ld a,2
+        call op
+        ld hl,0
+        ld a,(lvinfo+127)
+        and 4
+        jr z,lt3
+        ld hl,90
+lt3:    call op16
+        call op16
+        ld hl,stars_no                  ; the stars, where there is a sky: a band above the horizon
+        ld a,(lvinfo+127)
+        and 1
+        jr z,lt4
+        ld hl,stars_up
+lt4:    ld de,0
+        call stars_in
+        ;; the player: in the middle of his cell
+        ld a,(lvinfo)
         call cell_mid
         ld (px),hl
-        ld a,(lv0_start+1)
+        ld a,(lvinfo+1)
         call cell_mid
         ld (py),hl
-        ld a,(lv0_start+2)
+        ld a,(lvinfo+2)
         ld h,a
         ld l,0
         ld (pang),hl
-        ld a,100
-        ld (health),a
-        ld a,50
-        ld (ammo),a
+        ld de,(px)
+        ld hl,(py)
+        call ub_floor
+        ld (p_fl),a
+        ld (pz),a
         xor a
         ld (has_key),a
         ld (kills),a
         ld (at_exit),a
         ld (hurt_t),a
+        ld (pick_t),a
+        ld (boom_t),a
         ld (fire_cd),a
         ld (gun_f),a
+        ld (gun_dn),a
         ld (msg_t),a
         ld (los_i),a
+        ld (burn_t),a
+        ld (boss_ph),a
+        ld (boss_n),a
         ld a,EYE
         ld (eye_h),a
         ld hl,0
@@ -375,17 +677,19 @@ level_start:
         ld e,l
         inc de
         ldir
+        ld a,1
+        ld (th_new),a
         ;; the things: enemies and pickups
-        ld hl,lv0_things
-        ld b,lv0_nthing
+        ld hl,lvinfo+160
+        ld b,(hl)
+        inc hl
         ld ix,enemies
         ld iy,pickups
         xor a
         ld (n_enemy),a
 lv1:    push bc
-        ld a,(hl)
+        ld c,(hl)
         inc hl
-        ld c,a
         ld a,(hl)
         inc hl
         push hl
@@ -396,71 +700,167 @@ lv1:    push bc
         inc hl
         push hl
         call cell_mid                   ; HL = y
+        push de
+        push hl
+        call ub_floor
+        ld b,a                          ; B: the floor there
+        pop hl
+        pop de
         ld a,c
-        cp 3
+        cp 15
+        jr nz,lv2
+        ld a,3                          ; the Warden
+        jr lv3
+lv2:    cp 3
         jr nc,lv_pk
-        ld (ix+E_T),a
-        ld (ix+E_X),e
-        ld (ix+E_X+1),d
-        ld (ix+E_Y),l
-        ld (ix+E_Y+1),h
-        cp 1
-        ld a,30                         ; a grunt's health
-        jr z,lv_hp
-        ld a,90                         ; a brute's
-lv_hp:  ld (ix+E_HP),a
-        ld (ix+E_DIST),255
+lv3:    call new_enemy
+        push de
         ld de,E_SIZE
         add ix,de
-        ld a,(n_enemy)
-        inc a
-        ld (n_enemy),a
+        pop de
         jr lv_n
-lv_pk:  ld (iy+0),a                     ; 3 health, 4 ammo, 5 the key
-        ld (iy+1),e
+lv_pk:  ld (iy+0),a                     ; 3 health, 4 bullets, 5 the key, 6 shells, 7 cells, 8-10 a gun,
+        ld (iy+1),e                     ; 11 a barrel, 12 a lamp, 13 armour, 14 bones
         ld (iy+2),d
         ld (iy+3),l
         ld (iy+4),h
+        ld (iy+5),b
+        ld (iy+6),20
         ld de,PK_SIZE
         add iy,de
 lv_n:   pop hl
         pop bc
         djnz lv1
         ;; the doors
-        ld hl,lv0_doors
-        ld de,doors
-        ld b,lv0_ndoor
-        ld a,b
+        ld hl,lvinfo+4
+        ld ix,doors
+        ld a,(lvinfo+3)
         ld (n_door),a
-lv_d:   ld a,(hl)                       ; x y axis, then height 0, its time
-        ld (de),a
+        ld b,a
+lv_d:   ld a,(hl)                       ; x y axis height
+        ld (ix+0),a
         inc hl
-        inc de
         ld a,(hl)
-        ld (de),a
+        ld (ix+1),a
         inc hl
-        inc de
         ld a,(hl)
-        ld (de),a
+        ld (ix+2),a
         inc hl
-        inc de
+        ld a,(hl)
+        ld (ix+6),a
+        inc hl
         xor a
-        ld (de),a                       ; +3 height (units x 4)
-        inc de
-        ld (de),a                       ; +4 0 shut, 1 opening, 2 open, 3 shutting
-        inc de
-        ld (de),a                       ; +5 ticks / 4 open
-        inc de
-        inc de
-        inc de
+        ld (ix+3),a                     ; how far up
+        ld (ix+4),a                     ; 0 shut, 1 opening, 2 open, 3 shutting
+        ld (ix+5),a                     ; ticks / 4 open
+        ld de,D_SIZE
+        add ix,de
         djnz lv_d
-        call build_world
-        call map_send                   ; the map and the enemies to the card
+        ;; the world: the doors' corners (vertices 0-47), then the rest as it was made
+        call map_send
+        ld a,(n_door)
+        ld b,a
+        xor a
+lv_v:   push bc
+        push af
+        call door_verts
+        pop af
+        inc a
+        pop bc
+        djnz lv_v
+        ld hl,(lvinfo+54)
+        ex de,hl
+        ld hl,(lv_world)
+        call ub_world
+        ld a,C_W_GRID                   ; each face to its cell (W_DRAWV)
+        call cmd
+        ld hl,0
+        call op16
+        ld hl,(lvinfo+52)
+        call op16
+        call idle
         call act_init
         call fps_reset
         call ticks
         ld (t_last),hl
         ret
+;; stars_in: HL -> two layers of the sky from slot 15: on, the texture's row at the horizon; DE = the drift
+stars_in:
+        ld b,2
+stn1:   push bc
+        ld a,C_W_SKYLAYER
+        call cmd
+        pop bc
+        push bc
+        ld a,2
+        sub b
+        call op
+        ld a,15
+        call op
+        ld a,(hl)
+        inc hl
+        call op
+        push de
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ex (sp),hl                      ; HL: the drift, the table kept
+        push hl
+        ld hl,512                       ; texels a turn, the row, texels to 45 degrees up
+        call op16
+        ex de,hl
+        call op16
+        ld hl,64
+        call op16
+        pop hl
+        call op16
+        ex de,hl
+        pop hl
+        xor a
+        call op
+        ld a,KEY_T
+        call op
+        pop bc
+        djnz stn1
+        ret
+stars_no: ds 6
+stars_up: db 1                          ; (a band from the horizon to 45 degrees)
+        dw 62
+        ds 3
+stars_all: db 1
+        dw 62
+        db 1
+        dw -2
+
+;; new_enemy: IX = its record: type A at DE, HL (subunits), its feet B up (BC, DE, HL kept)
+new_enemy:
+        ld (ix+E_T),a
+        ld (ix+E_X),e
+        ld (ix+E_X+1),d
+        ld (ix+E_Y),l
+        ld (ix+E_Y+1),h
+        ld (ix+E_Z),b
+        cp 2
+        ld a,30                         ; a grunt's health
+        jr c,ne1
+        ld a,90                         ; a brute's
+        jr z,ne1
+        ld (ix+E_ST),1                  ; the Warden is awake
+        ld (ix+E_CD),200
+        ld a,BOSS_HP
+ne1:    ld (ix+E_HP),a
+        ld (ix+E_DIST),255
+        ld (ix+E_LK),255
+        ld (ix+E_VS),254
+        ld (ix+E_DIR),255
+        ld (ix+E_WANT),255
+        ld a,(n_enemy)
+        inc a
+        ld (n_enemy),a
+        ret
+tx_slots: db 0, 1, 2, 3, 4, 9, 10, 11, 12, 14, 15
+tx_now: ds 22,255                       ; the page in each: low bytes, high bytes
 
 ;; cell_mid: A = a cell -> HL = its middle in subunits (A x 512 + 256)
 cell_mid:
@@ -468,262 +868,6 @@ cell_mid:
         ld l,0
         add hl,hl
         inc h
-        ret
-
-;; ---------------------------------------------------------------- the walls into the card
-;; build_world: the grid's corners (two heights each), each door's four corners, then a face for
-;; every side of a floor cell that has a wall cell next to it, then the doors' faces
-build_world:
-        xor a
-        ld (bw_y),a
-bw_row: ld a,C_W_VERTS                  ; one row of corners: 33 x 2
-        call cmd
-        ld a,(bw_y)
-        ld l,a
-        ld h,0
-        ld e,l
-        ld d,h
-        add hl,hl                       ; x 2
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl                       ; x 32
-        add hl,de                       ; x 33
-        add hl,hl                       ; x 2: the first
-        call op16
-        ld a,66
-        call op
-        ld a,(bw_y)
-        ld h,a
-        ld l,0
-        srl h
-        rr l
-        srl h
-        rr l                            ; y x 64
-        ld (bw_vy),hl
-        ld hl,0
-        ld (bw_vx),hl
-        ld b,33
-bw_c:   push bc
-        ld hl,(bw_vx)
-        call op16
-        ld hl,(bw_vy)
-        call op16
-        ld hl,0
-        call op16
-        ld hl,(bw_vx)
-        call op16
-        ld hl,(bw_vy)
-        call op16
-        ld hl,WALL_H
-        call op16
-        ld hl,(bw_vx)
-        ld de,CELL
-        add hl,de
-        ld (bw_vx),hl
-        pop bc
-        djnz bw_c
-        call idle
-        ld a,(bw_y)
-        inc a
-        ld (bw_y),a
-        cp 33
-        jr c,bw_row
-        ;; the doors' corners (all shut)
-        ld a,(n_door)
-        or a
-        jr z,bw_f
-        ld b,a
-        xor a
-bw_dv:  push bc
-        push af
-        call door_verts
-        pop af
-        inc a
-        pop bc
-        djnz bw_dv
-        ;; the faces
-bw_f:   ld hl,0
-        ld (n_face),hl
-        xor a
-        ld (bw_y),a
-bw_fy:  xor a
-        ld (bw_x),a
-bw_fx:  ld a,(bw_x)
-        ld c,a
-        ld a,(bw_y)
-        ld b,a
-        call map_at                     ; A = this cell
-        cp 1
-        jr c,bw_fl
-        cp 4
-        jr c,bw_nx                      ; a wall: its faces belong to its neighbours
-bw_fl:  ld a,0                          ; east: x+1
-        call bw_side
-        ld a,1                          ; south: y+1
-        call bw_side
-        ld a,2                          ; west
-        call bw_side
-        ld a,3                          ; north
-        call bw_side
-bw_nx:  ld a,(bw_x)
-        inc a
-        ld (bw_x),a
-        cp 32
-        jr c,bw_fx
-        call idle
-        ld a,(bw_y)
-        inc a
-        ld (bw_y),a
-        cp 32
-        jr c,bw_fy
-        ;; the doors' faces (both sides)
-        ld a,(n_door)
-        or a
-        ret z
-        ld b,a
-        ld ix,doors
-        ld hl,NVG
-        ld (bw_va),hl
-bw_df:  push bc
-        ld a,C_W_FACES
-        call cmd
-        ld hl,(n_face)
-        call op16
-        inc hl
-        ld (n_face),hl
-        ld a,1
-        call op
-        ld hl,(bw_va)                   ; a b c d
-        call op16
-        inc hl
-        call op16
-        inc hl
-        call op16
-        inc hl
-        call op16
-        inc hl
-        ld (bw_va),hl
-        ld a,&49
-        call op
-        ld a,(ix+0)                     ; the slot: 3 a door, 4 the red one
-        ld c,a
-        ld a,(ix+1)
-        ld b,a
-        call map_at
-        dec a
-        call op
-        ld a,7                          ; lit, hazed, both sides
-        call op
-        ld hl,bw_uv
-        ld e,4
-        call opblk
-        ld de,D_SIZE
-        add ix,de
-        pop bc
-        djnz bw_df
-        jp idle
-
-;; bw_side: A = a side (0 east, 1 south, 2 west, 3 north) of cell bw_x, bw_y: a face when the
-;; cell there is a wall (1-3). Seen from this cell: a = the bottom left, b the bottom right,
-;; c the top right, d the top left
-bw_side:
-        ld (bw_s),a
-        add a,a
-        add a,a
-        ld e,a
-        ld d,0
-        ld hl,side_tab                  ; dx dy (the neighbour), then left x y, right x y
-        add hl,de
-        add hl,de
-        push hl
-        ld a,(bw_x)
-        add a,(hl)
-        ld c,a
-        inc hl
-        ld a,(bw_y)
-        add a,(hl)
-        ld b,a
-        call map_at
-        pop hl
-        or a
-        ret z
-        cp 4
-        ret nc                          ; not a wall
-        dec a
-        ld (bw_slot),a
-        inc hl
-        inc hl
-        ld a,(bw_x)                     ; the left corner
-        add a,(hl)
-        ld c,a
-        inc hl
-        ld a,(bw_y)
-        add a,(hl)
-        ld b,a
-        inc hl
-        push hl
-        call corner
-        ld (bw_vl),hl
-        pop hl
-        ld a,(bw_x)                     ; the right corner
-        add a,(hl)
-        ld c,a
-        inc hl
-        ld a,(bw_y)
-        add a,(hl)
-        ld b,a
-        call corner
-        ld (bw_vr),hl
-        ld a,C_W_FACES
-        call cmd
-        ld hl,(n_face)
-        call op16
-        inc hl
-        ld (n_face),hl
-        ld a,1
-        call op
-        ld hl,(bw_vl)                   ; a: the left, at the floor
-        call op16
-        ld hl,(bw_vr)                   ; b: the right
-        call op16
-        inc hl                          ; c: the right, at the top
-        call op16
-        ld hl,(bw_vl)                   ; d: the left, at the top
-        inc hl
-        call op16
-        ld a,&49
-        call op
-        ld a,(bw_slot)
-        call op
-        ld a,3                          ; lit, hazed
-        call op
-        ld hl,bw_uv
-        ld e,4
-        jp opblk
-bw_uv:  db 0, 64, 64, 0                 ; u0 v0 u1 v1: the texture upright
-;; side_tab: dx dy, left x y, right x y (corners from the cell's own), a pad
-side_tab:
-        db 1, 0, 1, 1, 1, 0, 0, 0       ; east
-        db 0, 1, 0, 1, 1, 1, 0, 0       ; south (+y)
-        db -1, 0, 0, 0, 0, 1, 0, 0      ; west
-        db 0, -1, 1, 0, 0, 0, 0, 0      ; north (-y)
-
-;; corner: C = x, B = y (0-32) -> HL = its floor vertex ((y x 33 + x) x 2; the top one + 1)
-corner: ld l,b
-        ld h,0
-        ld e,l
-        ld d,h
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,de
-        ld e,c
-        ld d,0
-        add hl,de
-        add hl,hl
         ret
 
 ;; door_verts: A = a door: its four corners sent (W_VERTS), the bottom ones at its height
@@ -743,8 +887,6 @@ door_verts:
         ld h,0
         add hl,hl
         add hl,hl
-        ld de,NVG
-        add hl,de
         call op16
         ld a,4
         call op
@@ -788,9 +930,16 @@ dv_ay:  ld hl,(dv_x0)                   ; along y: (x+32, y) to (x+32, y+64)
         add hl,de
         ld (dv_by),hl
 dv_send:
-        ld a,(ix+3)                     ; the height (units)
-        ld l,a
-        ld h,0
+        ld a,(ix+6)                     ; its floor's height
+        call to_z
+        push hl
+        ld de,WALL_H
+        add hl,de
+        ld (dv_t),hl
+        pop hl
+        ld e,(ix+3)                     ; how far up it is (units)
+        ld d,0
+        add hl,de
         ld (dv_z),hl
         ld hl,(dv_ax)                   ; a: one end, at the bottom
         call op16
@@ -808,13 +957,13 @@ dv_send:
         call op16
         ld hl,(dv_by)
         call op16
-        ld hl,WALL_H
+        ld hl,(dv_t)
         call op16
         ld hl,(dv_ax)                   ; d: the first end, at the top
         call op16
         ld hl,(dv_ay2)
         call op16
-        ld hl,WALL_H
+        ld hl,(dv_t)
         jp op16
 
 ;; map_at: C = x, B = y -> A = the map there (outside: 1, a wall)
@@ -846,7 +995,10 @@ ma_out: ld a,1
         ret
 
 ;; ---------------------------------------------------------------- what is solid
-;; solid: DE = x, HL = y (subunits) -> NZ when that place is in a wall or a shut door
+;; solid: DE = x, HL = y (subunits) -> NZ when that place is in a wall or a shut door, or its floor is
+;; above sol_z (127: any will do); sol_w: 1 for one who walks (boxes and barrels stop him). BC used
+sol_z:  db 127
+sol_w:  db 0
 solid:  bit 7,d
         jr nz,so_yes
         bit 7,h
@@ -857,16 +1009,35 @@ solid:  bit 7,d
         ld a,h
         srl a
         ld b,a
+        call solid_cell
+        ret nz
+        ld a,(sol_z)
+        cp 127
+        ret z
+        call ub_floor
+        xor &80
+        ld b,a
+        ld a,(sol_z)
+        xor &80
+        cp b
+        jr c,so_yes
+        jr so_no
 ;; solid_cell: C = x, B = y -> NZ when that cell stops things (DE, HL kept)
 solid_cell:
         call map_at
         or a
         ret z                           ; floor
-        cp 6
-        jr z,so_no                      ; the exit
         cp 4
         jr c,so_yes                     ; a wall
-        push hl                         ; a door: shut unless high enough
+        cp 6
+        jr z,so_no                      ; the exit
+        cp 8
+        jr z,so_no                      ; a floor that burns
+        jr c,so_dr
+        ld a,(sol_w)                    ; a box, a barrel, a lamp: only on foot
+        or a
+        ret
+so_dr:  push hl                         ; a door: shut unless high enough
         push de
         push ix
         call door_find
@@ -911,6 +1082,14 @@ df_no:  or 1
 
 ;; clear_at: DE = x, HL = y, coll_r = a radius (subunits) -> Z when the square there is clear
 clear_at:
+        ld a,(noclip)                   ; (a cheat: through everything but the map's edge)
+        or a
+        jr z,ca_1
+        ld a,d
+        or h
+        and &C0
+        ret
+ca_1:
         ld (ca_x),de
         ld (ca_y),hl
         ld bc,(coll_r)
@@ -947,7 +1126,11 @@ clear_at:
         ex de,hl
         ld hl,(ca_y)
         add hl,bc
-        jp solid
+        call solid
+        ret nz
+        ld de,(ca_x)
+        ld hl,(ca_y)
+        jp boss_near
 
 ;; slide: (mv_x, mv_y) a place (subunits), mv_dx, mv_dy a move -> the place moved, along each
 ;; axis that is clear (sliding along walls); carry when neither was
@@ -1007,18 +1190,18 @@ map_send:
         ld hl,0
         call op16
         call op16
+        ld hl,kinds_tab                 ; the exit, an open door, a floor that burns: open; a box, a
+        ld b,5                          ; barrel: solid, but seen past
+ms_k:   push bc
         ld a,C_MAP_KIND
         call cmd
-        ld a,6
-        call op
-        xor a
-        call op
-        ld a,C_MAP_KIND
-        call cmd
-        ld a,7
-        call op
-        xor a
-        call op
+        ld e,2
+        call opblk
+        pop bc
+        djnz ms_k
+        jr ms_0
+kinds_tab: db 6,0, 7,0, 8,0, 9,1, 10,1
+ms_0:
         xor a
         ld (bw_y),a
 ms1:    ld a,C_MAP_WRITE                ; a row a command
@@ -1049,17 +1232,23 @@ ms1:    ld a,C_MAP_WRITE                ; a row a command
         ret
 ;; map_door: IX = a door, A = its cell's code on the card's map now (and the flow again)
 map_door:
+        ld c,(ix+0)
+        ld b,(ix+1)
+;; map_code: cell C, B on the card's map: code A
+map_code:
         push af
+        push bc
         ld a,C_MAP_WRITE
         call cmd
-        ld l,(ix+1)                     ; y x 32 + x
+        pop bc
+        ld l,b                          ; y x 32 + x
         ld h,0
         add hl,hl
         add hl,hl
         add hl,hl
         add hl,hl
         add hl,hl
-        ld e,(ix+0)
+        ld e,c
         ld d,0
         add hl,de
         call op16
@@ -1156,7 +1345,10 @@ act_look:
         dec a
         add a,a
         add a,a
-        add a,5
+        cp 8                            ; (the Warden's are the brute's)
+        jr c,al0
+        ld a,4
+al0:    add a,5
         ld e,a
         ld a,(al_lk)
         or a
@@ -1180,8 +1372,10 @@ al2:    call op
         ld h,(ix+E_Y+1)
         call asr3
         call op16
+        ld a,(ix+E_Z)                   ; z
+        call to_z
+        call op16
         ld hl,0
-        call op16                       ; z
         call op16                       ; vx vy vz
         call op16
         call op16
@@ -1190,6 +1384,9 @@ al2:    call op
         ld hl,26
         jr z,al3
         ld hl,34
+        cp 2
+        jr z,al3
+        ld hl,48                        ; the Warden 48 (3.8 m)
 al3:    call op16
         ld a,(al_lk)                    ; on, key see-through, hazed; living ones slide on the map
         cp 2                            ; and step only while they move
@@ -1216,6 +1413,9 @@ act_way:
         ld hl,61
         jr z,aw1
         ld hl,94
+        cp 2
+        jr z,aw1
+        ld hl,76
 aw1:    ld (aw_v),hl
         ld a,(aw_a)
         call cos_a
@@ -1260,9 +1460,17 @@ aq_g:   ld ix,enemies
         xor a
         ld (as_i),a
         ld (aq_n),a
-aq1:    ld a,(ix+E_T)
+aq1:    call aq_flag                    ; none, asleep (0) or dead (4): it does not move
+        ld (hl),0
+        ld a,(ix+E_T)
         or a
         jr z,aq2
+        ld a,(ix+E_ST)
+        or a
+        jr z,aq2
+        cp 4
+        jr z,aq2
+        ld (hl),1
         ld hl,aq_n
         inc (hl)
         ld a,C_ACT_GET
@@ -1285,8 +1493,11 @@ aq2:    ld de,E_SIZE
         call op
         ld ix,enemies
         ld b,NE
+        ld de,aq_on
 aq3:    push bc
-        ld a,(ix+E_T)
+        ld a,(de)
+        inc de
+        push de
         or a
         jr z,aq4
         ld l,(ix+E_X)
@@ -1299,11 +1510,16 @@ aq3:    push bc
         call op16
 aq4:    ld de,E_SIZE
         add ix,de
+        pop de
         pop bc
         djnz aq3
         ld a,1
         ld (q_pend),a
         ret
+;; aq_flag: HL = enemy as_i's place in aq_on
+aq_flag: ld hl,aq_on
+        ld a,(as_i)
+        jp addhla
 ;; act_answers: (the card idle) the last frame's answers: each enemy's place, then its way
 act_answers:
         ld a,(q_pend)
@@ -1311,50 +1527,100 @@ act_answers:
         ret z
         xor a
         ld (q_pend),a
-        ld ix,enemies
+        ld ix,enemies                   ; (idle waited already: every answer is there)
         ld b,NE
+        ld de,aq_on
 an1:    push bc
-        ld a,(ix+E_T)
+        ld a,(de)
+        inc de
+        push de
         or a
         jr z,an2
-        call res8                       ; x (units) -> subunits
-        ld l,a
-        call res8
-        ld h,a
+        ld bc,P_RES
+        in l,(c)                        ; x (units) -> subunits
+        in h,(c)
         add hl,hl
         add hl,hl
         add hl,hl
         ld (ix+E_X),l
         ld (ix+E_X+1),h
-        call res8
-        ld l,a
-        call res8
-        ld h,a
+        in l,(c)
+        in h,(c)
         add hl,hl
         add hl,hl
         add hl,hl
         ld (ix+E_Y),l
         ld (ix+E_Y+1),h
-        call res8                       ; z, and whether it was stopped: not needed
-        call res8
-        call res8
+        in a,(c)                        ; z, and whether it was stopped: not needed
+        in a,(c)
+        in a,(c)
+        call enemy_z
 an2:    ld de,E_SIZE
         add ix,de
+        pop de
         pop bc
         djnz an1
+        ld a,(aq_n)
+        or a
+        jp z,boss_calls
         ld ix,enemies
         ld b,NE
+        ld de,aq_on
 an3:    push bc
-        ld a,(ix+E_T)
+        ld a,(de)
+        inc de
+        push de
         or a
         jr z,an4
-        call res8
+        ld bc,P_RES
+        in a,(c)
         ld (ix+E_DIR),a
 an4:    ld de,E_SIZE
         add ix,de
+        pop de
         pop bc
         djnz an3
+        jp boss_calls
+
+;; enemy_z: IX = an enemy whose place is new: up or down to the floor there, a little at a time (sent by
+;; act_sync when it changes)
+enemy_z:
+        ld a,(ix+E_ST)
+        or a
+        ret z
+        cp 4
+        ret z
+        ld e,(ix+E_X)
+        ld d,(ix+E_X+1)
+        ld l,(ix+E_Y)
+        ld h,(ix+E_Y+1)
+        call ub_floor
+        ld c,(ix+E_Z)
+        ld b,6
+        call glide
+        cp (ix+E_Z)
+        ret z
+        ld (ix+E_Z),a
+        ld (ix+E_LK),255
         ret
+;; glide: A = C moved towards A by B at most (signed heights)
+glide:  cp c
+        ret z
+        sub c
+        jp m,gl2
+        cp b
+        jr c,gl1
+        ld a,b
+gl1:    add a,c
+        ret
+gl2:    neg
+        cp b
+        jr c,gl3
+        ld a,b
+gl3:    neg
+        add a,c
+        ret
+
 
 ;; ---------------------------------------------------------------- the player
 player_input:
@@ -1371,7 +1637,13 @@ pi0:    ld a,(gun_f)
         jr z,pi01
         dec a
         ld (gun_f),a
-pi01:   ld a,(hurt_t)
+pi01:   ld a,(gun_dn)                   ; a gun just taken out: it comes up
+        sub 6
+        jr nc,pi01a
+        xor a
+pi01a:  ld (gun_dn),a
+        call pick_gun
+        ld a,(hurt_t)
         or a
         jr z,pi02
         dec a
@@ -1472,7 +1744,14 @@ pi_m4:  ;; dx = f cos + s sin, dy = f sin - s cos (the right is (sin, -cos))
         ld (mv_y),hl
         ld hl,PR
         ld (coll_r),hl
+        ld a,(p_fl)                     ; up a step at most
+        add a,STEP_UP
+        ld (sol_z),a
+        ld a,1
+        ld (sol_w),a
         call slide
+        xor a
+        ld (sol_w),a
         ld hl,(mv_x)
         ld (px),hl
         ld hl,(mv_y)
@@ -1496,10 +1775,8 @@ pi_m4:  ;; dx = f cos + s sin, dy = f sin - s cos (the right is (sin, -cos))
         ld a,1
         ld (at_exit),a
 pi_fire:
+        call player_z
         ld a,K_SPACE
-        call key
-        jr nz,pi_sh
-        ld a,J_FIRE1
         call key
         jr nz,pi_sh
         ld a,J_FIRE2
@@ -1508,23 +1785,244 @@ pi_fire:
 pi_sh:  ld a,(fire_cd)
         or a
         ret nz
-        ld a,(ammo)
+        call gun_rec
+        call ammo_at
+        ld a,(hl)
         or a
         jr nz,pi_sh2
+        ;; none left: the best other gun that has some
+        ld c,3
+pi_e1:  ld a,c
+        push bc
+        call has_gun
+        pop bc
+        ld a,c
+        jp nz,gun_take
+        dec c
+        jp p,pi_e1
         ld a,(msg_t)
         or a
         ret nz
+        call snd_click
         ld hl,msg_noammo
         jp message
-pi_sh2: dec a
-        ld (ammo),a
-        ld a,FIRE_T
+pi_sh2: ld a,(infammo)
+        or a
+        jr nz,pi_sh3
+        dec (hl)
+pi_sh3:
+        ld a,(ix+1)
         ld (fire_cd),a
-        ld a,3
+        ld a,(ix+2)
         ld (gun_f),a
         call snd_shot
         call wake_near
         jp shoot
+
+;; ---------------------------------------------------------------- his height
+;; player_z: p_fl = the highest floor under him (his four corners), pz glides to it; standing on a floor
+;; that burns hurts
+player_z:
+        ld de,(px)
+        ld hl,(py)
+        call ub_floor
+        ld (p_mid),a
+        ld (p_max),a
+        ld a,(noclip)
+        or a
+        jr nz,pz2
+        ld hl,pz_off
+        ld b,4
+pz1:    push bc
+        push hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ld a,(hl)
+        inc hl
+        ld h,(hl)
+        ld l,a
+        ld bc,(py)
+        add hl,bc
+        ex de,hl
+        ld bc,(px)
+        add hl,bc
+        ex de,hl
+        call ub_floor
+        ld hl,p_max
+        ld c,(hl)
+        xor &80
+        ld b,a
+        ld a,c
+        xor &80
+        cp b
+        jr nc,pz1a
+        ld a,b
+        xor &80
+        ld (hl),a
+pz1a:   pop hl
+        pop bc
+        inc hl
+        inc hl
+        inc hl
+        inc hl
+        djnz pz1
+pz2:    ld a,(p_max)
+        ld (p_fl),a
+        ld a,(pz)
+        ld c,a
+        ld a,(dt)                       ; a third of a unit a tick up, half down
+        srl a
+        inc a
+        ld b,a
+        ld a,(p_fl)
+        call glide
+        ld (pz),a
+        ld hl,p_fl
+        cp (hl)
+        jr nz,pz_no
+        ld hl,p_mid
+        cp (hl)
+        jr nz,pz_no
+        call player_cell
+        call map_at
+        cp 8
+        jr nz,pz_no
+        ld hl,burn_t                    ; burning: 6 every 0.4 s
+        ld a,(dt)
+        add a,(hl)
+        ld (hl),a
+        cp 120
+        ret c
+        ld (hl),0
+        ld a,6
+        jp hurt_player
+pz_no:  xor a
+        ld (burn_t),a
+        ret
+pz_off: dw PR, PR, -PR, PR, PR, -PR, -PR, -PR
+
+
+;; ---------------------------------------------------------------- the guns
+;; a gun: its ammo (0 bullets, 1 shells, 2 cells), ticks between shots, frames of flash, the least
+;; damage and how much more there may be, and its name
+G_SIZE  equ 8
+gun_tab: db 0, 100, 3, 11, 10           ; the pistol: 11-20
+        dw msg_g0
+        db 0
+        db 1, 240, 4, 64, 22            ; the shotgun: 64-85 with all its shot on (shoot: less far away)
+        dw msg_g1
+        db 0
+        db 0, 33, 2, 9, 9               ; the machine gun: 9-17
+        dw msg_g2
+        db 0
+        db 2, 115, 4, 38, 24            ; the blaster: 38-61
+        dw msg_g3
+        db 0
+;; gun_rec: IX = the record of the gun in hand (gun_ix: of gun A). BC, HL kept
+gun_rec:
+        ld a,(gun)
+gun_ix: push bc
+        add a,a
+        add a,a
+        add a,a
+        ld c,a
+        ld b,0
+        ld ix,gun_tab
+        add ix,bc
+        pop bc
+        ret
+;; ammo_at: HL = where the ammo of the gun IX is counted
+ammo_at:
+        ld a,(ix+0)
+ammo_a: ld hl,ammo                      ; (of kind A)
+        add a,l
+        ld l,a
+        ret nc
+        inc h
+        ret
+;; has_gun: NZ when he has gun A (0-3) and ammo for it
+has_gun:
+        ld c,a
+        call gun_ix
+        ld b,c
+        ld a,(guns)
+        inc b
+hg1:    dec b
+        jr z,hg2
+        rra
+        jr hg1
+hg2:    and 1
+        ret z
+        call ammo_at
+        ld a,(hl)
+        or a
+        ret
+;; gun_take: gun A in hand: it comes up, its name in the message line
+gun_take:
+        ld (gun),a
+        ld a,48
+        ld (gun_dn),a
+        ld a,60
+        ld (fire_cd),a
+        xor a
+        ld (gun_f),a
+        call snd_draw
+        call gun_rec
+        ld l,(ix+5)
+        ld h,(ix+6)
+        jp message
+;; pick_gun: 1-4, and the second button (J_FIRE1: a one-button joystick is J_FIRE2) for the next one
+pick_gun:
+        ld hl,gun_keys
+        ld b,0
+pg1:    push bc
+        push hl
+        ld a,(hl)
+        call key
+        pop hl
+        pop bc
+        jr nz,pg3
+        inc hl
+        inc b
+        ld a,b
+        cp 5
+        jr c,pg1
+        xor a
+        ld (gun_k),a
+        ret
+pg3:    ld a,(gun_k)                    ; (once a press)
+        or a
+        ret nz
+        inc a
+        ld (gun_k),a
+        ld a,b
+        cp 4
+        jr z,pg5
+        ld hl,gun
+        cp (hl)
+        ret z
+        push af
+        call has_gun
+        pop bc
+        ret z
+        ld a,b
+        jr gun_take
+pg5:    ld a,(gun)
+        ld b,3
+pg6:    inc a
+        and 3
+        push bc
+        push af
+        call has_gun
+        pop bc
+        ld a,b
+        pop bc
+        jr nz,gun_take
+        djnz pg6
+        ret
+gun_keys: db K_1, K_2, K_3, K_4, J_FIRE1
 
 ;; key2: A = a cursor key -> NZ when it or its joystick twin is down (DE, HL kept)
 key2:   push af
@@ -1559,16 +2057,47 @@ shoot:  ld a,(pang+1)
         ld (sh_wall),hl
         ld hl,32767
         ld (sh_best),hl
+        xor a
+        ld (sh_thing),a
+        ld iy,0
         ld ix,enemies
         ld b,NE
-        ld iy,0
 sh1:    push bc
         ld a,(ix+E_T)
         or a
-        jp z,sh_n
-        ld a,(ix+E_ST)
+        jr z,sh_n
+        ld de,-15                       ; a grunt: 15 units either side
+        cp 2
+        jr c,sh_w
+        ld de,-24
+        jr z,sh_w
+        ld de,-34
+sh_w:   ld a,(ix+E_ST)
         cp 4
-        jp z,sh_n                       ; dead
+        call nz,sh_aim
+sh_n:   ld de,E_SIZE
+        add ix,de
+        pop bc
+        djnz sh1
+        ld ix,pickups                   ; the barrels
+        ld b,NPK
+sh_b1:  push bc
+        ld a,(ix+0)
+        cp 11
+        jr nz,sh_b2
+        ld de,-13
+        call sh_aim
+        jr nc,sh_b2
+        ld a,1
+        ld (sh_thing),a
+sh_b2:  ld de,PK_SIZE
+        add ix,de
+        pop bc
+        djnz sh_b1
+        jp sh_near
+;; sh_aim: IX = a record (its place at + 1 to + 4), DE = - its half-width: on the line of the shot and
+;; nearer than the nearest so far: carry, and IY = it
+sh_aim: ld (sh_hw),de
         ld l,(ix+E_X)                   ; dx, dy in units
         ld h,(ix+E_X+1)
         ld de,(px)
@@ -1592,11 +2121,11 @@ sh1:    push bc
         call smul16x8
         pop de
         add hl,de
-        bit 7,h
-        jr nz,sh_n                      ; behind
         ld a,h
         or l
-        jr z,sh_n
+        ret z
+        bit 7,h
+        ret nz                          ; behind (no carry: OR cleared it)
         ld (sh_f),hl
         ld hl,(sh_dy)                   ; across: dy c - dx s
         ld a,(sh_c)
@@ -1611,27 +2140,33 @@ sh1:    push bc
         sbc hl,de
         bit 7,h
         call nz,neghl
-        ld a,(ix+E_T)
+        ld de,(sh_hw)
+        ld a,(gun)
         cp 1
-        ld de,-15                       ; a grunt: 15 units either side
-        jr z,sh_w
-        ld de,-24
-sh_w:   add hl,de
-        jr c,sh_n                       ; wide of it
+        jr nz,sh_w1
+        push hl                         ; the shotgun: wider by an eighth of the way
+        ld hl,(sh_f)
+        call asr3
+        ex de,hl
+        or a
+        sbc hl,de
+        ex de,hl
+        pop hl
+sh_w1:  add hl,de
+        ccf
+        ret nc                          ; wide of it
         ld hl,(sh_f)
         ld de,(sh_best)
         or a
         sbc hl,de
-        jr nc,sh_n
+        ret nc
         ld hl,(sh_f)
         ld (sh_best),hl
         push ix
         pop iy
-sh_n:   ld de,E_SIZE
-        add ix,de
-        pop bc
-        dec b
-        jp nz,sh1
+        scf
+        ret
+sh_near:
         ;; the nearest: before the wall?
         push iy
         pop hl
@@ -1645,11 +2180,66 @@ sh_n:   ld de,E_SIZE
         jr nc,sh_miss
         push iy
         pop ix
-        ld c,15                         ; 15-29
+        push ix
+        call gun_rec
+        ld c,(ix+4)
         call rand_below
-        add a,15
-        jp hurt_enemy
+        add a,(ix+3)
+        pop ix
+        ld b,a
+        ld a,(gun)
+        cp 1
+        ld a,b
+        jp nz,sh_do
+        ;; the shotgun: all of it up to 120 units (4.7 m); then 120 / the distance of it
+        ld hl,(sh_best)
+        ld de,120
+        or a
+        sbc hl,de
+        jp c,sh_do
+        ld l,a
+        ld h,0
+        ld a,120
+        call mul16x8u
+        ld de,(sh_best)
+        call div16
+        ld a,l
+        or a
+        jr nz,sh_do
+        inc a
+;; the damage A to what was hit: IX, an enemy or a barrel
+sh_do:  ld c,a
+        ld a,(sh_thing)
+        or a
+        ld a,c
+        jp z,hurt_enemy
+        ld a,(ix+6)
+        sub c
+        ld (ix+6),a
+        jr c,sh_bx
+        ret nz
+sh_bx:  ld (ix+7),1                     ; it goes up at once (things_step)
+        ret
 sh_miss:
+        call snd_spark
+        ld a,(gun)
+        cp 1
+        jr nz,sh_sp
+        ld a,(pang+1)                   ; the shotgun: three marks, side by side
+        sub 5
+        call sh_mark
+        ld a,(pang+1)
+        add a,5
+        call sh_mark
+        ld a,(pang+1)
+sh_mark:
+        push af
+        call cos_a
+        ld (sh_c),a
+        pop af
+        call sin_a
+        ld (sh_s),a
+sh_sp:
         ld hl,(sh_wall)                 ; sparks where it hit: the place along the aim
         ld de,-2
         add hl,de
@@ -1665,9 +2255,17 @@ sh_miss:
         ld de,(py)
         call asr_px
         ld (pt_y),hl
-        ld hl,EYE-4
+        ld a,(pz)
+        call sext
+        ld de,EYE-4
+        add hl,de
         ld (pt_z),hl
-        ld a,&FC                        ; yellow sparks
+        ld a,(gun)
+        cp 3
+        ld a,&8B                        ; the blaster: blue sparks; the others yellow
+        jr z,sh_co
+        ld a,&FC
+sh_co:
         ld b,5
         jp burst
 ;; asr_px: HL + DE / 8 (DE a place in subunits)
@@ -1701,6 +2299,8 @@ ray_wall:
         ld (rw_y),hl
         ld hl,0
         ld (rw_d),hl
+        ld a,127
+        ld (sol_z),a
 rw1:    ld hl,(rw_x)
         ld de,(rw_dx)
         add hl,de
@@ -1736,7 +2336,13 @@ hurt_enemy:
         ld b,6
         call burst
         pop bc
-        ld a,(ix+E_HP)
+        ld a,(ix+E_T)
+        cp 3
+        jr nz,he0
+        srl c                           ; the Warden: a quarter of it
+        srl c
+        inc c
+he0:    ld a,(ix+E_HP)
         sub c
         jr c,he_die
         jr z,he_die
@@ -1745,13 +2351,21 @@ hurt_enemy:
         or a
         jr nz,he1
         ld (ix+E_ST),1                  ; asleep: awake now
-he1:    ld c,3
+he1:    ld a,(ix+E_T)
+        cp 3
+        jr z,he2b                       ; nothing stops the Warden
+        ld c,3
         call rand_below
         or a
         jr z,he2                        ; one time in three it keeps on
         ld (ix+E_ST),3                  ; hurt: it stops a moment
         ld (ix+E_TM),40
 he2:    jp snd_pain
+he2b:   ld c,5
+        call rand_below
+        or a
+        ret nz
+        jp snd_pain
 he_die: ld (ix+E_ST),4
         ld (ix+E_HP),0
         ld a,(kills)
@@ -1761,7 +2375,12 @@ he_die: ld (ix+E_ST),4
         ld a,&1C
         ld b,10
         call burst
-        jp snd_die
+        ld a,(ix+E_T)
+        cp 3
+        jr nz,he_d1
+        ld a,1                          ; the Warden falls: the game is won
+        ld (win_t),a
+he_d1:  jp snd_die
 
 ;; enemy_pt: IX = an enemy -> pt_x, pt_y (units) its place, pt_z its middle's height
 enemy_pt:
@@ -1773,9 +2392,187 @@ enemy_pt:
         ld h,(ix+E_Y+1)
         call asr3
         ld (pt_y),hl
-        ld hl,26
+        ld a,(ix+E_Z)
+        call sext
+        ld de,26
+        add hl,de
         ld (pt_z),hl
         ret
+
+;; ---------------------------------------------------------------- explosions
+;; things_step: the barrels whose fuse burns
+things_step:
+        ld a,(boom_t)
+        sub 1
+        adc a,0
+        ld (boom_t),a
+        ld ix,pickups
+        ld b,NPK
+ts1:    ld a,(ix+0)
+        cp 11
+        jr nz,ts2
+        ld a,(ix+7)
+        or a
+        jr z,ts2
+        dec (ix+7)
+        jr nz,ts2
+        push bc
+        push ix
+        call barrel_up
+        pop ix
+        pop bc
+ts2:    ld de,PK_SIZE
+        add ix,de
+        djnz ts1
+        ret
+;; barrel_up: the barrel IX blows up: what is within two cells is hurt, other barrels follow
+barrel_up:
+        ld (ix+0),0
+        ld a,1
+        ld (th_new),a
+        ld l,(ix+1)
+        ld h,(ix+2)
+        ld (ex_x),hl
+        ld a,h
+        srl a
+        ld c,a
+        ld l,(ix+3)
+        ld h,(ix+4)
+        ld (ex_y),hl
+        ld a,h
+        srl a
+        ld b,a
+        push bc
+        push ix
+        call map_adr                    ; its cell is free
+        pop ix
+        ld (hl),0
+        pop bc
+        xor a
+        call map_code
+        ld a,(ix+5)
+        add a,12
+        ld (ex_z),a
+        call boom
+        ld hl,(px)                      ; the player
+        ld (ex_o+1),hl
+        ld hl,(py)
+        ld (ex_o+3),hl
+        ld ix,ex_o
+        call ex_near
+        jr nc,bx1
+        ld a,h                          ; 50, less 8 for each half cell
+        add a,a
+        add a,a
+        add a,a
+        neg
+        add a,50
+        call hurt_player
+bx1:    ld ix,enemies
+        ld b,NE
+bx2:    push bc
+        ld a,(ix+E_T)
+        or a
+        jr z,bx3
+        call ex_near
+        jr nc,bx3
+        ld a,h
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        neg
+        add a,110
+        call hurt_enemy
+bx3:    ld de,E_SIZE
+        add ix,de
+        pop bc
+        djnz bx2
+        ld ix,pickups
+        ld b,NPK
+bx4:    push bc
+        ld a,(ix+0)
+        cp 11
+        jr nz,bx5
+        ld a,(ix+7)
+        or a
+        jr nz,bx5
+        call ex_near
+        jr nc,bx5
+        ld (ix+7),5
+bx5:    ld de,PK_SIZE
+        add ix,de
+        pop bc
+        djnz bx4
+        ret
+;; ex_near: carry when IX's place is within 1100 subunits (|dx| + |dy|, HL) of (ex_x, ex_y)
+ex_near:
+        ld l,(ix+1)
+        ld h,(ix+2)
+        ld de,(ex_x)
+        or a
+        sbc hl,de
+        bit 7,h
+        call nz,neghl
+        push hl
+        ld l,(ix+3)
+        ld h,(ix+4)
+        ld de,(ex_y)
+        or a
+        sbc hl,de
+        bit 7,h
+        call nz,neghl
+        pop de
+        add hl,de
+        ld de,1100
+        or a
+        sbc hl,de
+        push af
+        add hl,de
+        pop af
+        ret
+;; boom: an explosion at (ex_x, ex_y), ex_z up: fire and smoke (the card's particles), a flash, its sound
+boom:   ld a,4
+        ld (boom_t),a
+        ld hl,boom_tab
+        ld b,3
+bm1:    push bc
+        push hl
+        ld a,C_PS_EMIT
+        call cmd
+        ld hl,(ex_x)
+        call asr3
+        call op16
+        ld hl,(ex_y)
+        call asr3
+        call op16
+        ld a,(ex_z)
+        call to_z
+        call op16
+        pop hl
+        ld e,6
+        call opblk
+        pop bc
+        djnz bm1
+        jp snd_boom
+boom_tab: db 10, &FC, 60, 30, 20, 7     ; how many, the colour, speed, life, fall, size
+        db 14, &9C, 80, 40, 25, 5
+        db 10, &49, 40, 70, 0, 8
+;; map_adr: C = x, B = y -> HL = that cell in map
+map_adr:
+        ld l,b
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld a,c
+        call addhla
+        ld de,map
+        add hl,de
+        ret
+
 
 ;; wake_near: the shot is heard: every enemy within 8 cells wakes
 wake_near:
@@ -1836,6 +2633,7 @@ ds1:    push bc
         jp nz,ds_n
         ld hl,msg_needkey
         call message
+        call snd_deny
         jp ds_n
 ds_open:
         ld (ix+4),1
@@ -1994,7 +2792,13 @@ enemy_look:
 el1:    srl e
         add a,e
         ld (ix+E_DIST),a
-        cp 14
+        ld e,14                         ; (out in the open, the Warden: further)
+        ld a,(ix+E_T)
+        cp 3
+        jr nz,el2
+        ld e,30
+el2:    ld a,(ix+E_DIST)
+        cp e
         jr nc,el_no
         call los
         jr nz,el_no
@@ -2133,6 +2937,8 @@ en_chase:
         or a
         jr nz,ec_mv
         ld a,(ix+E_T)
+        cp 3
+        jr z,ec_bo
         cp 1
         jr nz,ec_br
         ld a,(ix+E_DIST)                ; a grunt: from under 10 cells, now and then
@@ -2150,6 +2956,9 @@ ec_br:  call enemy_near                 ; a brute: when it is within a cell and 
         ld (ix+E_ST),2
         ld (ix+E_TM),60
         ret
+ec_bo:  ld (ix+E_ST),2                  ; the Warden: whenever he is ready
+        ld (ix+E_TM),70
+        ret
 ec_mv:  ;; walk: towards the player (a grunt stops 3 cells off when it can see him), or round
         ;; something it is stuck on
         ld a,(ix+E_T)
@@ -2162,10 +2971,17 @@ ec_mv:  ;; walk: towards the player (a grunt stops 3 cells off when it can see h
         cp 4
         ret c
 ec_m0:  ld a,(ix+E_T)
-        cp 2
-        jr nz,ec_m1
+        cp 1
+        jr z,ec_m1
+        cp 3
+        jr z,ec_b3
         call enemy_near                 ; a brute next to him: no closer
         ret c
+        jr ec_m1
+ec_b3:  call en_d
+        ld de,-1250
+        add hl,de
+        ret nc
 ec_m1:  ld a,(ix+E_DIR)                 ; walk the way the map's flow says (the card moves it)
         ld (ix+E_WANT),a
         ret
@@ -2175,6 +2991,8 @@ en_attack:
         ret nz
         ld (ix+E_ST),1                  ; the wind-up over: the blow or the throw
         ld a,(ix+E_T)
+        cp 3
+        jp z,boss_fire
         cp 1
         jr nz,ea_br
         ld c,100                        ; a grunt: 2-4 s to the next
@@ -2185,10 +3003,202 @@ en_attack:
 ea_br:  ld (ix+E_CD),90
         call enemy_near
         ret nc
+        call snd_claw
         ld c,9                          ; a claw: 6-14
         call rand_below
         add a,6
         jp hurt_player
+
+;; ---------------------------------------------------------------- the Warden
+;; boss_near: HL, DE = a place (y, x): NZ when it is in the Warden's way: nearer than BOSS_R (the card draws no
+;; billboard nearer than twice its size), and he is not already
+BOSS_R  equ 1080
+boss_near:
+        ld a,(boss_n)
+        or a
+        ret z
+        call bn_d
+        jr nc,bn_no
+        ld de,(px)
+        ld hl,(py)
+        call bn_d
+        jr c,bn_no
+        or 1
+        ret
+bn_no:  xor a
+        ret
+bn_d:   push hl                         ; carry: nearer
+        ld hl,(bs_x)
+        or a
+        sbc hl,de
+        bit 7,h
+        call nz,neghl
+        ex de,hl
+        pop hl
+        ld bc,(bs_y)
+        or a
+        sbc hl,bc
+        bit 7,h
+        call nz,neghl
+        add hl,de
+        ld de,BOSS_R
+        or a
+        sbc hl,de
+        ret
+;; boss_fire: IX: his blow when the player is next to him, else a fan of three balls; five when half dead
+boss_fire:
+        ld c,40
+        call rand_below
+        add a,70
+        ld (ix+E_CD),a
+        call en_d                       ; (his arm is longer: 2.7 cells)
+        ld de,-1400
+        add hl,de
+        jr c,bf1
+        call snd_claw
+        ld c,14
+        call rand_below
+        add a,14
+        jp hurt_player
+bf1:    xor a
+        call throw_at
+        ld a,-9
+        call throw_at
+        ld a,9
+        call throw_at
+        ld a,(ix+E_HP)
+        cp BOSS_HP/2
+        ret nc
+        ld a,-18
+        call throw_at
+        ld a,18
+        jp throw_at
+;; boss_calls: (the last answers read: a new enemy asks nothing yet) at two thirds and one third of his health
+;; he calls two grunts
+boss_calls:
+        ld ix,enemies
+        ld b,NE
+        ld de,E_SIZE
+bc1:    ld a,(ix+E_T)
+        cp 3
+        jr z,bc2
+        add ix,de
+        djnz bc1
+        ret
+bc2:    ld a,(ix+E_HP)
+        ld (boss_n),a                   ; (the status bar shows it)
+        or a
+        ret z
+        ld e,(ix+E_X)
+        ld d,(ix+E_X+1)
+        ld (bs_x),de
+        ld e,(ix+E_Y)
+        ld d,(ix+E_Y+1)
+        ld (bs_y),de
+        ld hl,boss_ph
+        ld c,(hl)
+        cp BOSS_HP/3
+        ld b,2
+        jr c,bc3
+        cp BOSS_HP*2/3
+        ld b,1
+        jr c,bc3
+        ld b,0
+bc3:    ld a,c
+        cp b
+        ret nc
+        inc (hl)
+        ld a,c                          ; the first two places, or the others
+        ld hl,bc_at
+        add a,a
+        add a,a
+        call addhla
+        ld b,2
+bc4:    push bc
+        ld a,(hl)
+        inc hl
+        push hl
+        call cell_mid
+        ex de,hl
+        pop hl
+        ld a,(hl)
+        inc hl
+        push hl
+        call cell_mid
+        call bc_new
+        pop hl
+        pop bc
+        djnz bc4
+        ld hl,msg_calls
+        jp message
+bc_new: ld (ex_x),de                    ; a grunt in a free record, awake, out of a burst of light
+        ld (ex_y),hl
+        ld ix,enemies
+        ld b,NE
+bn1:    ld a,(ix+E_T)
+        or a
+        jr z,bn2
+        push de
+        ld de,E_SIZE
+        add ix,de
+        pop de
+        djnz bn1
+        ret
+bn2:    ld b,0
+        ld a,1
+        call new_enemy
+        ld (ix+E_ST),1
+        ld a,20
+        ld (ex_z),a
+        jp boom
+bc_at:  db 7,13, 24,13, 7,24, 24,24
+;; boss_dies: win_t counts the frames: explosions all over him; no carry at the end
+boss_dies:
+        ld hl,win_t
+        inc (hl)
+        ld a,(hl)
+        cp 100
+        ret nc
+        and 7
+        cp 1
+        scf
+        ret nz
+        ld ix,enemies
+        ld b,NE
+        ld de,E_SIZE
+bd1:    ld a,(ix+E_T)
+        cp 3
+        jr z,bd2
+        add ix,de
+        djnz bd1
+        scf
+        ret
+bd2:    call rand                       ; somewhere on him
+        and 255
+        ld l,a
+        ld h,0
+        ld de,-128
+        add hl,de
+        ld e,(ix+E_X)
+        ld d,(ix+E_X+1)
+        add hl,de
+        ld (ex_x),hl
+        call rand
+        ld l,a
+        ld h,0
+        ld de,-128
+        add hl,de
+        ld e,(ix+E_Y)
+        ld d,(ix+E_Y+1)
+        add hl,de
+        ld (ex_y),hl
+        call rand
+        and 31
+        add a,(ix+E_Z)
+        ld (ex_z),a
+        call boom
+        scf
+        ret
 
 ;; enemy_near: IX -> carry when it is within 1.4 cells of the player (|dx| + |dy| < 720 subunits)
 enemy_near:
@@ -2234,7 +3244,11 @@ to_player:
         jp atan2
 
 ;; throw: IX a grunt -> a ball of plasma from its hand towards the player
-throw:  ld iy,balls
+;; throw: IX -> a ball of plasma from its hand towards the player (throw_at: A to the left of him)
+throw:  xor a
+throw_at:
+        ld (th_a),a
+        ld iy,balls
         ld b,NFB
 th1:    ld a,(iy+0)
         or a
@@ -2243,7 +3257,17 @@ th1:    ld a,(iy+0)
         add iy,de
         djnz th1
         ret
-th2:    ld (iy+0),1
+th2:    ld a,(ix+E_T)
+        cp 3
+        ld a,1
+        ld b,34
+        jr nz,th3
+        inc a                           ; the Warden's: green, from higher up
+        ld b,50
+th3:    ld (iy+0),a
+        ld a,(ix+E_Z)
+        add a,b
+        ld (iy+7),a                     ; its height
         ld a,(ix+E_X)
         ld (iy+1),a
         ld a,(ix+E_X+1)
@@ -2252,16 +3276,38 @@ th2:    ld (iy+0),1
         ld (iy+3),a
         ld a,(ix+E_Y+1)
         ld (iy+4),a
+        push iy
         call to_player
+        pop iy
+        ld hl,th_a
+        add a,(hl)
         ld (iy+5),a
         ld (iy+6),200                   ; its life: ticks / 2
         jp snd_throw
+;; ball_z: the ball IY towards the height of the player's chest; sol_z = it
+ball_z: ld a,(iy+7)
+        ld c,a
+        ld a,(dt)
+        srl a
+        srl a
+        srl a
+        inc a
+        ld b,a
+        ld a,(pz)
+        add a,30
+        call glide
+        ld (iy+7),a
+        ld (sol_z),a
+        ret
 
 ;; hurt_player: A = the damage
 hurt_player:
         ld c,a
         ld a,(attract)
-        or a
+        ld hl,godmode
+        or (hl)
+        ld hl,win_t
+        or (hl)
         ret nz
         ld a,(health)
         sub c
@@ -2313,6 +3359,7 @@ sb1:    push bc
         add hl,de
         ld (iy+3),l
         ld (iy+4),h
+        call ball_z
         ;; a wall?
         ld e,(iy+1)
         ld d,(iy+2)
@@ -2344,8 +3391,15 @@ sb1:    push bc
         ld c,8                          ; 5-12
         call rand_below
         add a,5
+        ld c,a
+        ld a,(iy+0)                     ; (the Warden's: 7 more)
+        dec a
+        jr z,sb_g
+        ld a,7
+sb_g:   add a,c
         call hurt_player
 sb_burst:
+        call snd_burst
         ld l,(iy+1)
         ld h,(iy+2)
         call asr3
@@ -2354,9 +3408,15 @@ sb_burst:
         ld h,(iy+4)
         call asr3
         ld (pt_y),hl
-        ld hl,EYE-4
+        ld a,(iy+7)
+        call sext
         ld (pt_z),hl
-        ld a,&9C                        ; orange
+        ld a,(iy+0)
+        dec a
+        ld a,&9C                        ; orange, or green
+        jr z,sb_c
+        ld a,&F4
+sb_c:
         ld b,6
         push iy
         call burst
@@ -2372,6 +3432,19 @@ sb_n:   ld de,FB_SIZE
 ;; ---------------------------------------------------------------- particles
 ;; burst: B particles of colour A at (pt_x, pt_y, pt_z), thrown out at random
 burst:  ld (bu_c),a
+        push de                         ; the floor under them
+        ld hl,(pt_x)
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ex de,hl
+        ld hl,(pt_y)
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        call ub_floor
+        ld (bu_f),a
+        pop de
 bu1:    push bc
         ld iy,parts
         ld b,NPT
@@ -2414,6 +3487,8 @@ bu3:    ld c,9                          ; -4..4 units from the place
         ld (iy+6),a
         ld a,(bu_c)
         ld (iy+7),a
+        ld a,(bu_f)
+        ld (iy+9),a
         ld c,60
         call rand_below
         add a,60
@@ -2450,9 +3525,16 @@ ps2:    ld (iy+8),a
         ld l,(iy+4)
         ld h,(iy+5)
         add hl,de
+        ex de,hl
+        ld a,(iy+9)                     ; not under its floor
+        call sext
+        ex de,hl
+        or a
+        sbc hl,de
         bit 7,h
-        jr z,ps3
-        ld hl,0                         ; on the floor
+        jr z,ps3a
+        ld hl,0
+ps3a:   add hl,de
 ps3:    ld (iy+4),l
         ld (iy+5),h
 ps_n:   ld de,PT_SIZE
@@ -2461,13 +3543,28 @@ ps_n:   ld de,PT_SIZE
         ret
 
 ;; ---------------------------------------------------------------- pickups
+;; what 4 bullets, (5), 6 shells, 7 cells, 8 the shotgun, 9 the machine gun and 10 the blaster give:
+;; the ammo's kind, how much, the most he can carry, the message
+pk_tab: db 0, 20, 200
+        dw msg_ammo
+        ds 5
+        db 1, 8, 50
+        dw msg_shells
+        db 2, 15, 100
+        dw msg_cells
+        db 1, 8, 50
+        dw msg_f1
+        db 0, 40, 200
+        dw msg_f2
+        db 2, 20, 100
+        dw msg_f3
 pickups_check:
         ld iy,pickups
         ld b,NPK
 pc1:    push bc
         ld a,(iy+0)
         or a
-        jr z,pc_n
+        jp z,pc_n
         ld l,(iy+1)
         ld h,(iy+2)
         ld de,(px)
@@ -2477,7 +3574,7 @@ pc1:    push bc
         call nz,neghl
         ld de,-200
         add hl,de
-        jr c,pc_n
+        jp c,pc_n
         ld l,(iy+3)
         ld h,(iy+4)
         ld de,(py)
@@ -2487,39 +3584,88 @@ pc1:    push bc
         call nz,neghl
         ld de,-200
         add hl,de
-        jr c,pc_n
+        jp c,pc_n
         ld a,(iy+0)
-        cp 3
+        cp 11                           ; barrels, lamps, bones: left there
+        jr c,pc_0
+        cp 13
+        jp nz,pc_n
+        ld a,(health)                   ; armour: 100 more, up to 200
+        add a,100
+        jr c,pc_v
+        cp 200
+        jr c,pc_v1
+pc_v:   ld a,200
+pc_v1:  ld (health),a
+        ld hl,msg_vest
+        jp pc_take
+pc_0:   cp 3
         jr nz,pc_a
         ld a,(health)                   ; health: +25 up to 100 (left when full)
         cp 100
-        jr nc,pc_n
+        jp nc,pc_n
         add a,25
         cp 100
         jr c,pc_h
         ld a,100
 pc_h:   ld (health),a
         ld hl,msg_health
-        jr pc_take
-pc_a:   cp 4
-        jr nz,pc_k
-        ld a,(ammo)                     ; ammo: +20 up to 200
-        cp 200
-        jr nc,pc_n
-        add a,20
-        cp 200
+        jp pc_take
+pc_a:   cp 5
+        jr z,pc_k
+        ld a,(iy+0)
+        sub 4
+        ld e,a
+        add a,a
+        add a,a
+        add a,e                         ; x 5
+        ld e,a
+        ld d,0
+        ld ix,pk_tab
+        add ix,de
+        call ammo_at
+        ld a,(iy+0)
+        cp 8
+        jr nc,pc_a2                     ; (a gun is always taken)
+        ld a,(hl)
+        cp (ix+2)
+        jp nc,pc_n                      ; full
+pc_a2:  ld a,(hl)
+        add a,(ix+1)
+        cp (ix+2)
         jr c,pc_am
-        ld a,200
-pc_am:  ld (ammo),a
-        ld hl,msg_ammo
+        ld a,(ix+2)
+pc_am:  ld (hl),a
+        ld a,(iy+0)
+        sub 7
+        jr c,pc_am2
+        jr z,pc_am2
+        ld b,a                          ; the gun: his, and in his hand
+        ld c,a
+        ld a,1
+pc_g:   add a,a
+        djnz pc_g
+        ld hl,guns
+        or (hl)
+        ld (hl),a
+        ld a,c
+        push ix
+        call gun_take
+        pop ix
+pc_am2: ld l,(ix+3)
+        ld h,(ix+4)
         jr pc_take
 pc_k:   ld a,1
         ld (has_key),a
         ld hl,msg_key
 pc_take:
-        ld (iy+0),0
         call message
+        ld a,(iy+0)
+        ld (iy+0),0
+        ld (th_new),a                   ; (any value but 0)
         call snd_pickup
+        ld a,5
+        ld (pick_t),a
 pc_n:   ld de,PK_SIZE
         add iy,de
         pop bc
@@ -2547,9 +3693,12 @@ draw_frame:
         ld hl,(py)
         call asr3
         call op16
-        ld a,(eye_h)                      ; the eye, bobbing a little while walking
-        ld l,a
-        ld h,0
+        ld a,(pz)                       ; the eye, bobbing a little while walking
+        call to_z
+        ld a,(eye_h)
+        ld e,a
+        ld d,0
+        add hl,de
         ld a,(attract)
         or a
         jr nz,df_e
@@ -2578,47 +3727,86 @@ df_e:   call op16
         call op16
         ld hl,160                       ; the dark from 6 m
         call op16
-        ld hl,1400                      ; to all of it at 55 m
-        call op16
-        ld a,HAZE
+        ld hl,1400                      ; to all of it at 55 m; outside twice as far
+        ld a,(lvinfo+127)
+        and 1
+        jr z,df_f
+        ld hl,3000
+df_f:   call op16
+        ld a,(lvinfo+126)               ; the level's colour of it
         call op
         ld a,C_ZBUF_CLEAR
         call cmd
-        ld hl,floor_cmd                 ; the floor and the ceiling: textured planes
-        ld e,19
-        ld a,C_W_PLANE
+        ld a,(lvinfo+127)
+        and 1
+        jr z,df_w
+        ld a,C_W_SKYTEX                 ; the stars, and the planet low over the rocks
         call cmd
-        call opblk
-        ld hl,ceil_cmd
-        ld e,19
-        ld a,C_W_PLANE
+        ld a,C_W_SPRITE
         call cmd
-        call opblk
-        ld a,C_W_DRAW                   ; the walls
-        call cmd
-        ld hl,0
+        ld a,2
+        call op
+        ld hl,(px)
+        call asr3
+        ld de,-900
+        add hl,de
         call op16
-        ld hl,(n_face)
+        ld hl,(py)
+        call asr3
+        ld de,-1500
+        add hl,de
+        call op16
+        ld hl,330
+        call op16
+        ld hl,300
+        call op16
+        ld a,KEY_T
+        call op
+        ld a,1
+        call op
+df_w:   ld a,C_W_DRAWV                  ; the faces that can be seen
+        call cmd
+        ld hl,2400
         call op16
         ld a,C_ACT_DRAW                 ; the enemies: moved and drawn by the card
         call cmd
         call act_queries
         call draw_things
         call draw_parts
+        ld a,C_PS_DRAW                  ; the explosions
+        call cmd
         ;; the gun (not in the title)
         ;; hurt: the picture tinted red, fading (W_TINT)
+        ld a,(boom_t)                   ; a flash of white, then red when hurt, a touch of yellow
+        or a
+        ld b,&FF
+        ld c,24
+        jr nz,df_t
         ld a,(hurt_t)
         or a
+        ld b,&1C
+        ld c,11
+        jr nz,df_t
+        ld a,(pick_t)
+        or a
         jr z,df_gun
+        dec a
+        ld (pick_t),a
+        ld b,&FC
+        ld c,16
+df_t:   ld e,a
+        push bc
         ld a,C_W_TINT
         call cmd
-        ld a,&1C
+        pop bc
+        push bc
+        ld a,b
         call op
-        ld a,(hurt_t)
-        add a,a
-        add a,a
-        add a,a
-        add a,a
+        pop bc
+        xor a
+        ld b,e
+df_t1:  add a,c
+        djnz df_t1
         call op
 df_gun: ;; the gun (not in the title, not when dead), bobbing as the player walks
         ld a,(attract)
@@ -2633,7 +3821,10 @@ df_gun: ;; the gun (not in the title, not when dead), bobbing as the player walk
         or a
         jr z,df_g
         ld a,1
-df_g:   call op
+df_g:   ld hl,gun                       ; shapes: two for each gun
+        add a,(hl)
+        add a,(hl)
+        call op
         ld a,(bob)                      ; across: +-4, down: 0-3
         add a,64
         call sin_a
@@ -2662,22 +3853,51 @@ df_b:   srl a
         srl a
         ld l,a
         ld h,0
-        ld de,133
+        ld de,VIEW_H-62
+        add hl,de
+        ld a,(gun_dn)
+        ld e,a
+        ld d,0
         add hl,de
         call op16
         xor a
         call op
 df_hud: jp draw_hud
 
-;; draw_things: the pickups, then every enemy and corpse, as billboards
+;; draw_things: the pickups, barrels and lamps, as billboards. They stand still, so the card keeps them as
+;; its list 2: sent again only when one has gone (th_new)
 draw_things:
-        ld iy,pickups
+        ld a,(th_new)
+        or a
+        jr z,dt_run
+        xor a
+        ld (th_new),a
+        ld a,C_LIST_BEGIN
+        call cmd
+        ld a,2
+        call op
+        call dt_all
+        ld a,C_LIST_END
+        call cmd
+dt_run: ld a,C_LIST_RUN
+        call cmd
+        ld a,2
+        jp op
+dt_all: ld iy,pickups
         ld b,NPK
 dt1:    push bc
         ld a,(iy+0)
         or a
-        jr z,dt_n
-        sub 3                           ; its part of the sheet (slot 13): 32 across each
+        jp z,dt_n
+        sub 3                           ; its part of the sheet (slot 13): 32 x 32, four across
+        ld c,a
+        and 12
+        add a,a
+        add a,a
+        add a,a
+        ld (pk_v),a
+        ld a,c
+        and 3
         add a,a
         add a,a
         add a,a
@@ -2696,18 +3916,33 @@ dt1:    push bc
         ld h,(iy+4)
         call asr3
         call op16
-        ld hl,10                        ; its middle 10 up, 10 either way
-        call op16
+        ld b,10                         ; 10 either way; a barrel, a lamp more
+        ld a,(iy+0)
+        cp 11
+        jr c,dt_s
+        ld b,17
+        jr z,dt_s
+        cp 12
+        jr nz,dt_s
+        ld b,22
+dt_s:   ld a,(iy+5)
+        call to_z
+        ld e,b
+        ld d,0
+        add hl,de
+        call op16                       ; its middle
+        ex de,hl
         call op16
         call op16
         ld a,(pk_u)
         call op                         ; u0
-        xor a
+        ld a,(pk_v)
         call op                         ; v0
         ld a,(pk_u)
         add a,31
         call op                         ; u1
-        ld a,31
+        ld a,(pk_v)
+        add a,31
         call op                         ; v1
         ld a,KEY_T
         call op
@@ -2716,7 +3951,8 @@ dt1:    push bc
 dt_n:   ld de,PK_SIZE
         add iy,de
         pop bc
-        djnz dt1
+        dec b
+        jp nz,dt1
         ret
 ;; draw_parts: the plasma balls (an orange ball round a yellow core) and the particles
 draw_parts:
@@ -2767,7 +4003,8 @@ dp5:    push bc
         ld h,(iy+4)
         call asr3
         ld (pt_y),hl
-        ld hl,EYE-4
+        ld a,(iy+7)
+        call sext
         ld (pt_z),hl
         ld a,&FD                        ; the core
         ld c,4
@@ -2798,8 +4035,12 @@ dp_s:   push bc
         ld hl,(pt_z)
         add hl,de
         ld (pt_z),hl
+        ld a,(iy+0)
+        dec a
         ld a,&9C
-        ld c,3
+        jr z,dp_c
+        ld a,&F4
+dp_c:   ld c,3
         call part_op
         pop hl
         ld (pt_z),hl
@@ -2843,6 +4084,8 @@ part_op:
         ld hl,(pt_y)
         call op16
         ld hl,(pt_z)
+        ld de,ZUP
+        add hl,de
         call op16
         pop bc
         pop af
@@ -2852,19 +4095,39 @@ part_op:
         ld a,c
         jp op
 
-;; draw_hud: the status line (a band at the bottom), the message, the frames a second
+;; draw_hud: the status bar under the view: its plates and words (list 1 on the card), then the ammo, the
+;; health, his face, the guns he has, the key, the kills; the message, the Warden's health
 draw_hud:
         ld a,(attract)
         or a
         ret nz
-        ld a,&49                        ; the band
-        ld hl,0
-        ld de,196
-        ld b,255
-        ld c,16
-        call box
+        ld a,C_LIST_RUN
+        call cmd
+        ld a,1
+        call op
+        call gun_rec                    ; what is left for the gun in hand
+        call ammo_at
+        push hl
+        ld a,(ix+0)
+        add a,a
+        add a,a
+        ld hl,ammo_n
+        call addhla
+        ld de,txt_an+1
+        ld bc,4
+        ldir
+        pop hl
+        ld a,(hl)
+        ld de,txt_am+1
+        call put3
+        ld hl,st_am
+        ld de,txt_am
+        call gtext
+        ld hl,st_an
+        ld de,txt_an
+        call gtext
         ld a,(health)
-        ld de,txt_hp+8
+        ld de,txt_hp+1
         call put3
         ld hl,st_hp
         ld a,(health)
@@ -2873,37 +4136,145 @@ draw_hud:
         ld hl,st_hp_low
 dh1:    ld de,txt_hp
         call gtext
-        ld a,(ammo)
-        ld de,txt_am+6
-        call put3
-        ld hl,st_am
-        ld de,txt_am
+        ;; his face: dead, nothing hurts him, hit, badly hurt, or looking about
+        ld a,(hud_fr)
+        inc a
+        ld (hud_fr),a
+        rlca
+        rlca
+        rlca
+        and 3
+        ld c,a
+        cp 2
+        jr c,df_1
+        ld c,0
+        jr z,df_1
+        ld c,2
+df_1:   ld a,(health)
+        ld b,a
+        cp 35
+        jr nc,df_2
+        ld c,4
+df_2:   ld a,(hurt_t)
+        cp 4
+        jr c,df_3
+        ld c,3
+df_3:   ld a,(godmode)
+        or a
+        jr z,df_4
+        ld c,6
+df_4:   ld a,b
+        or a
+        jr nz,df_5
+        ld c,5
+df_5:   push bc
+        ld a,C_SPR_PUT
+        call cmd
+        pop bc
+        ld a,c
+        add a,8
+        call op
+        ld hl,112
+        call op16
+        ld hl,VIEW_H
+        call op16
+        xor a
+        call op
+        ;; the guns he has
+        ld a,(guns)
+        ld hl,txt_arms+1
+        ld bc,4*256+'1'
+dh_g:   rra
+        ld (hl),c
+        jr c,dh_g1
+        ld (hl),'-'
+dh_g1:  inc hl
+        inc c
+        djnz dh_g
+        ld hl,st_arms
+        ld de,txt_arms
         call gtext
         ld a,(kills)
         call dec2
-        ld (txt_k+3),hl
+        ld (txt_k+1),hl
         ld a,(n_enemy)
         call dec2
-        ld (txt_k+6),hl
+        ld (txt_k+4),hl
         ld hl,st_k
         ld de,txt_k
         call gtext
         ld a,(has_key)
         or a
+        ld hl,hud_key
+        call nz,boxes
+        ld a,(boss_n)                   ; the Warden's health
+        or a
         jr z,dh2
-        ld a,&1C                        ; the key: a red card
-        ld hl,244
-        ld de,199
-        ld b,8
-        ld c,10
+        srl a
+        inc a
+        ld b,a
+        ld c,6
+        ld hl,65
+        ld de,18
+        ld a,&1C
         call box
 dh2:    ld a,(msg_t)
         or a
-        jr z,dh3
+        ret z
         ld hl,st_msg
         ld de,(msg_p)
+        jp gtext
+;; hud_list: the bar's fixed part kept on the card
+hud_list:
+        ld a,C_LIST_BEGIN               ; (list 1: W_GRID works in list 0's memory)
+        call cmd
+        ld a,1
+        call op
+        ld hl,hud_box
+        call boxes
+        ld hl,st_l1
+        ld de,txt_l1
         call gtext
-dh3:    ret
+        ld hl,st_l2
+        ld de,txt_l2
+        call gtext
+        ld hl,st_l3
+        ld de,txt_l3
+        call gtext
+        ld a,C_LIST_END
+        jp cmd
+;; boxes: HL -> w h colour y x of each, ending 0
+boxes:  ld a,(hl)
+        or a
+        ret z
+        ld b,a
+        inc hl
+        ld c,(hl)
+        inc hl
+        ld a,(hl)
+        ld (bx_c),a
+        inc hl
+        ld e,(hl)
+        ld d,0
+        inc hl
+        ld a,(hl)
+        inc hl
+        push hl
+        ld l,a
+        ld h,0
+        ld a,(bx_c)
+        call box
+        pop hl
+        jr boxes
+bx_c:   db 0
+hud_box: db 255,32,&49,180,0, 1,32,&49,180,255
+        db 255,1,&92,180,0, 255,1,&24,211,0
+        db 1,30,&24,181,55, 1,30,&92,181,56
+        db 1,30,&24,181,110, 1,30,&92,181,145
+        db 1,30,&24,181,186, 1,30,&92,181,187
+        db 34,30,&24,181,111
+        db 0
+hud_key: db 10,12,&1C,183,240, 6,3,&FF,185,242, 0
 
 ;; big_text: big_txt (length first) large across the middle
 big_text:
@@ -2966,188 +4337,46 @@ ft4:    add a,'0'
         ld (hl),d
         ret
 
-;; ---------------------------------------------------------------- the wall textures
-;; paint_walls: each paint list into tex, then into its slot (TEX_DEF 64 x 64, MEM_WRITE)
-paint_walls:
-        ld hl,paint_stone
+;; ---------------------------------------------------------------- the art into its places
+;; load_art: what every level uses: the grunt (slots 5-8), the sheet of things (13), the guns and the
+;; faces (sprite shapes 0-7 and 8-14)
+load_art:
+        ld hl,PG_GRUNT0
+        ld a,5
+la1:    push af
+        push hl
+        ld bc,64*256+KEY_T
+        call ub_tex
+        pop hl
+        ld de,16
+        add hl,de
+        pop af
+        inc a
+        cp 9
+        jr c,la1
+        ld hl,PG_THINGS
+        ld a,13
+        ld bc,128*256+KEY_T
+        call ub_tex
+        ld hl,PG_GUN0
         xor a
-        call paint
-        ld hl,paint_metal
-        ld a,1
-        call paint
-        ld hl,paint_tech
-        ld a,2
-        call paint
-        ld hl,paint_door
-        ld a,3
-        call paint
-        ld hl,paint_rdoor
-        ld a,4
-        call paint
-        ld hl,paint_floor
-        ld a,14
-        call paint
-        ld hl,paint_ceil
-        ld a,15
-        call paint
-        ;; every slot's mipmaps (the card makes them): walls, floor and ceiling with nothing
-        ;; see-through, the art with its key
-        ld b,16
-        ld c,0
-pw1:    push bc
-        ld a,C_TEX_MIP
-        call cmd
-        pop bc
-        push bc
-        ld a,c
-        call op
-        ld a,c
-        cp 5
-        ld a,255
-        jr c,pw2
-        cp 14
-        jr nc,pw2
-        ld a,KEY_T
-pw2:    call op
-        call idle
-        pop bc
-        inc c
-        djnz pw1
+la2:    push af
+        ld bc,64*256+KEY_T
+        ld e,64
+        cp 8
+        jr c,la3
+        ld b,32
+        ld e,32
+la3:    call ub_shape
+        pop af
+        inc a
+        cp 15
+        jr c,la2
         ld a,C_W_OPTIONS                ; the haze along every span
         call cmd
         ld a,1
-        jp op
-;; paint: HL -> a paint list, A = the slot
-paint:  ld (pa_slot),a
-pa1:    ld a,(hl)
-        inc hl
-        or a
-        jr z,pa_send
-        ld (pa_op),a
-        ld a,(hl)                       ; x y w h
-        ld (pa_x),a
-        inc hl
-        ld a,(hl)
-        ld (pa_y),a
-        inc hl
-        ld a,(hl)
-        ld (pa_w),a
-        inc hl
-        ld a,(hl)
-        ld (pa_h),a
-        inc hl
-        ld de,pa_c
-        ld bc,1
-        ld a,(pa_op)
-        cp 1
-        jr z,pa2
-        ld c,4
-pa2:    ldir
-        push hl
-        ld a,(pa_y)                     ; the box
-        ld b,a
-pa_r:   ld a,(pa_y)
-        ld c,a
-        ld a,(pa_h)
-        add a,c
-        cp b
-        jr z,pa_rd
-        jr c,pa_rd
-        ld l,b                          ; tex + y x 64 + x
-        ld h,0
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        ld a,(pa_x)
-        ld e,a
-        ld d,0
-        add hl,de
-        ld de,tex
-        add hl,de
-        ld a,(pa_w)
-        ld c,a
-pa_d:   ld a,(pa_op)
-        cp 1
-        ld a,(pa_c)
-        jr z,pa_p
-        push hl
-        push bc
-        call rand
-        and 3
-        ld e,a
-        ld d,0
-        ld hl,pa_c
-        add hl,de
-        ld a,(hl)
-        pop bc
-        pop hl
-pa_p:   ld (hl),a
-        inc hl
-        dec c
-        jr nz,pa_d
-        inc b
-        ld a,b
-        cp 64
-        jr c,pa_r
-pa_rd:  pop hl
-        jp pa1
-pa_send:
-        ld a,C_TEX_DEF
-        call cmd
-        ld a,(pa_slot)
         call op
-        ld a,64
-        call op
-        ld a,64
-        call op
-        ld hl,tex
-        xor a
-        ld (pa_k),a
-        ld b,4                          ; four pieces of 1K
-ps_k:   push bc
-        call idle
-        ld a,C_MEM_WRITE                ; &520000 + slot x 16K + k x 1K
-        call cmd
-        xor a
-        call op
-        ld a,(pa_slot)
-        and 3
-        rrca
-        rrca
-        ld b,a
-        ld a,(pa_k)
-        add a,a
-        add a,a
-        add a,b
-        call op
-        ld a,(pa_slot)
-        srl a
-        srl a
-        add a,&52
-        call op
-        push hl
-        ld hl,1024
-        call op16
-        pop hl
-        ld bc,1024
-ps_b:   ld a,(hl)
-        push bc
-        call op
-        pop bc
-        inc hl
-        dec bc
-        ld a,b
-        or c
-        jr nz,ps_b
-        ld a,(pa_k)
-        inc a
-        ld (pa_k),a
-        pop bc
-        djnz ps_k
-        jp idle
+        jp hud_list
 
 ;; ---------------------------------------------------------------- maths
 ;; sin_a, cos_a: A = an angle (256 a turn) -> A = its sine / cosine x 127 (signed)
@@ -3249,42 +4478,6 @@ at_r2:  ld a,e
 atan_tab:
         db 0, 1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18
         db 19, 20, 21, 22, 22, 23, 24, 25, 26, 27, 27, 28, 29, 29, 30, 31, 32
-;; mul16x8u: AHL = HL x A (unsigned; 24 bits; DE used)
-mul16x8u:
-        ex de,hl
-        ld hl,0
-        ld c,a
-        xor a
-        ld b,8
-m168:   add hl,hl
-        rla
-        sla c
-        jr nc,m168n
-        add hl,de
-        adc a,0
-m168n:  djnz m168
-        ret
-;; smul16x8: HL = HL x A / 128 (both signed; BC, DE used)
-smul16x8:
-        ld c,a
-        xor h
-        ld (sm_sign),a
-        bit 7,h
-        jr z,sm1
-        call neghl
-sm1:    ld a,c
-        bit 7,a
-        jr z,sm2
-        neg
-sm2:    call mul16x8u
-        add hl,hl
-        rla
-        ld l,h
-        ld h,a
-        ld a,(sm_sign)
-        bit 7,a
-        ret z
-        jp neghl
 ;; div16: HL = HL / DE (unsigned), div_rem the remainder
 div16:  ld a,h
         ld c,l
@@ -3302,13 +4495,6 @@ dv3:    djnz dv1
         ld (div_rem),hl
         ld h,a
         ld l,c
-        ret
-neghl:  xor a
-        sub l
-        ld l,a
-        sbc a,a
-        sub h
-        ld h,a
         ret
 ;; arithmetic shifts right of HL
 asr4:   call asr1
@@ -3355,6 +4541,8 @@ cm2:    ld a,(cm_x)
         ld e,0
         or a
         jr z,cm_p
+        cp 7
+        jr nc,cm_p
         ld e,&F0                        ; walls: pen 1
         cp 4
         jr c,cm_p
@@ -3470,45 +4658,43 @@ cf1:    ld a,(hl)
         djnz cf1
         ret
 
-;; ---------------------------------------------------------------- sound (the AY)
-;; A: tones that slide (shots, cries), B: a short beep, C: noise (shots, hits, doors)
-snd_setup:
-        ld a,7                          ; the mixer: tones A and B, noise on C
-        ld c,%00011100
-        call MC_SOUND_REGISTER
-        ret
-snd_off:
-        ld a,8
-        ld c,0
-        call MC_SOUND_REGISTER
-        ld a,9
-        ld c,0
-        call MC_SOUND_REGISTER
-        ld a,10
-        ld c,0
-        jp MC_SOUND_REGISTER
+;; ---------------------------------------------------------------- sound
+        include "darkbase_sound.inc"
+;; the sound on the AY. A: tones that slide (shots, cries), B: a short beep, C: noise (shots, hits, doors)
 ;; the effects: A's period, its change a frame, its volume and its fall; B's; C's noise
-snd_shot:
+ay_shot:
         ld a,15
         ld (sn_cv),a
-        ld a,2
+        ld hl,ay_guns
+        ld a,(gun)
+        add a,l
+        ld l,a
+        jr nc,ay_sh1
+        inc h
+ay_sh1: ld a,(hl)
         ld (sn_cf),a
+        cp 2
+        ld a,9
+        jr nz,ay_sh2                    ; (only the blaster's has a tone)
         ld a,4
         ld (sn_cp),a
         ld hl,80
         ld de,40
         ld a,13
-        jp snd_a
-snd_pain:
+        jp ay_a
+ay_sh2: ld (sn_cp),a
+        ret
+ay_guns: db 3, 1, 4, 2                  ; how fast the noise dies away: each gun's
+ay_pain:
         ld hl,300
         ld de,30
         ld a,14
-        jp snd_a
-snd_die:
+        jp ay_a
+ay_die:
         ld hl,500
         ld de,24
         ld a,15
-        call snd_a
+        call ay_a
         ld a,14
         ld (sn_cv),a
         ld a,1
@@ -3516,17 +4702,17 @@ snd_die:
         ld a,20
         ld (sn_cp),a
         ret
-snd_wake:
+ay_wake:
         ld hl,700
         ld de,-30
         ld a,12
-        jp snd_a
-snd_throw:
+        jp ay_a
+ay_throw:
         ld hl,160
         ld de,12
         ld a,11
-        jp snd_a
-snd_hurt:
+        jp ay_a
+ay_hurt:
         ld a,15
         ld (sn_cv),a
         ld a,1
@@ -3534,7 +4720,7 @@ snd_hurt:
         ld a,28
         ld (sn_cp),a
         ret
-snd_door:
+ay_door:
         ld a,11
         ld (sn_cv),a
         ld a,1
@@ -3542,24 +4728,24 @@ snd_door:
         ld a,31
         ld (sn_cp),a
         ret
-snd_pickup:
+ay_pickup:
         ld hl,90
         ld (sn_bp),hl
         ld a,14
         ld (sn_bv),a
         ret
-snd_done:
+ay_done:
         ld hl,120
         ld de,-4
         ld a,15
-        jp snd_a
-;; snd_a: HL = A's period, DE = its change a frame, A = its volume
-snd_a:  ld (sn_ap),hl
+        jp ay_a
+;; ay_a: HL = A's period, DE = its change a frame, A = its volume
+ay_a:  ld (sn_ap),hl
         ld (sn_ad),de
         ld (sn_av),a
         ret
-;; snd_step: once a frame
-snd_step:
+;; ay_step: once a frame
+ay_step:
         ld a,(sn_av)
         or a
         jr z,ss_b
@@ -3569,28 +4755,28 @@ snd_step:
         ld (sn_ap),hl
         ld a,0
         ld c,l
-        call MC_SOUND_REGISTER
+        call ay_reg
         ld a,1
         ld hl,(sn_ap)
         ld c,h
-        call MC_SOUND_REGISTER
+        call ay_reg
         ld a,(sn_av)
         dec a
         ld (sn_av),a
 ss_b:   ld a,8
         ld hl,sn_av
         ld c,(hl)
-        call MC_SOUND_REGISTER
+        call ay_reg
         ld a,(sn_bv)
         or a
         jr z,ss_c
         ld a,2
         ld hl,(sn_bp)
         ld c,l
-        call MC_SOUND_REGISTER
+        call ay_reg
         ld a,3
         ld c,0
-        call MC_SOUND_REGISTER
+        call ay_reg
         ld a,(sn_bv)
         sub 2
         jr nc,ss_b1
@@ -3599,15 +4785,15 @@ ss_b1:  ld (sn_bv),a
 ss_c:   ld a,9
         ld hl,sn_bv
         ld c,(hl)
-        call MC_SOUND_REGISTER
+        call ay_reg
         ld a,6
         ld hl,sn_cp
         ld c,(hl)
-        call MC_SOUND_REGISTER
+        call ay_reg
         ld a,(sn_cv)
         ld c,a
         ld a,10
-        call MC_SOUND_REGISTER
+        call ay_reg
         ld a,(sn_cv)
         ld hl,sn_cf
         sub (hl)
@@ -3618,18 +4804,8 @@ ss_c1:  ld (sn_cv),a
 
 ;; ---------------------------------------------------------------- data
 vp_all: dw 0, 0, 256, 212
+vp_view: dw 0, 0, 256, VIEW_H
 
-;; W_PLANE: z slot flags scale uo vo x0 y0 x1 y1 colour (a texel a unit; no bounds)
-floor_cmd:
-        dw 0
-        db 14, 3
-        dw 16, 0, 0, 0, 0, 0, 0
-        db 0
-ceil_cmd:
-        dw WALL_H
-        db 15, 3
-        dw 16, 0, 0, 0, 0, 0, 0
-        db 0
 inks_cpc: db 0, 13, 24, 6
 
 st_t1:  dw 32, 60, &FC, &FFFF           ; the title: DARK BASE
@@ -3638,20 +4814,36 @@ txt_t1: db 9,"DARK BASE"
 st_t2:  dw 48, 150, &FF, &0000
         db 0, 1
 txt_t2: db 20,"SPACE OR FIRE: START"
-st_hp:  dw 4, 200, &FF, &FFFF
+st_am:  dw 4, 183, &FC, &FFFF
+        db 0, 2
+txt_am: db 3,"000"
+st_an:  dw 12, 201, &DB, &FFFF
         db 0, 1
-st_hp_low: dw 4, 200, &1C, &FFFF
+txt_an: db 4,"AMMO"
+ammo_n: db "AMMOSHOTCELL"
+st_hp:  dw 60, 183, &FC, &FFFF
+        db 0, 2
+st_hp_low: dw 60, 183, &1C, &FFFF
+        db 0, 2
+txt_hp: db 3,"000"
+st_l1:  dw 60, 201, &DB, &FFFF
         db 0, 1
-txt_hp: db 11,"HEALTH 000 "
-st_am:  dw 96, 200, &FC, &FFFF
+txt_l1: db 6,"HEALTH"
+st_l2:  dw 151, 201, &DB, &FFFF
         db 0, 1
-txt_am: db 9,"AMMO 000 "
-st_k:   dw 176, 200, &FF, &FFFF
+txt_l2: db 4,"ARMS"
+st_l3:  dw 192, 201, &DB, &FFFF
         db 0, 1
-txt_k:  db 8,"K 00/00 "
+txt_l3: db 5,"KILLS"
+st_arms: dw 150, 187, &FC, &FFFF
+        db 0, 1
+txt_arms: db 4,"1---"
+st_k:   dw 192, 187, &FF, &FFFF
+        db 0, 1
+txt_k:  db 5,"00/00"
 st_msg: dw 4, 4, &FF, &0000
         db 0, 1
-st_big: dw 20, 70, &1C, &FFFF
+st_big: dw 20, 70, &FC, &FFFF
         db 0, 2
 st_again: dw 40, 120, &FF, &0000
         db 0, 1
@@ -3659,20 +4851,37 @@ txt_again: db 22,"SPACE: AGAIN   Q: MENU"
 st_again2: dw 72, 150, &FF, &0000
         db 0, 1
 txt_again2: db 13,"SPACE OR FIRE"
+msg_kfa: db 21,"ALL GUNS, AMMO, KEYS!"
+msg_god: db 18,"NOTHING HURTS YOU."
+        db 20,"YOU CAN BE HURT NOW."
+msg_inf: db 20,"THE AMMO NEVER ENDS."
+        db 19,"THE AMMO ENDS NOW. "
+msg_clip: db 20,"WALLS? WHAT WALLS?  "
+        db 16,"WALLS ARE WALLS."
+msg_calls: db 22,"THE WARDEN CALLS HELP!"
 st_kl:  dw 72, 100, &FF, &0000
         db 0, 1
-txt_kl: db 13,"KILLS 00/00  "
+txt_kl: db 11,"KILLS 00/00"
 st_tm:  dw 72, 112, &FF, &0000
         db 0, 1
-txt_tm: db 10,"TIME 0:00 "
+txt_tm: db 9,"TIME 0:00"
 txt_dead: db 13,"YOU ARE DEAD!"
-txt_done: db 13,"OUTPOST CLEAR"
-msg_start: db 22,"FIND THE RED KEY. EXIT"
+txt_done: db 13,"LEVEL CLEARED"
 msg_needkey: db 22,"THE RED KEY IS NEEDED."
 msg_noammo: db 8,"NO AMMO!"
 msg_health: db 14,"A MEDKIT (+25)"
-msg_ammo: db 19,"ENERGY CELLS (+20) "
+msg_ammo: db 13,"BULLETS (+20)"
+msg_shells: db 11,"SHELLS (+8)"
+msg_cells: db 18,"ENERGY CELLS (+15)"
+msg_f1: db 18,"A SHOTGUN! (KEY 2)"
+msg_f2: db 22,"A MACHINE GUN! (KEY 3)"
+msg_f3: db 18,"A BLASTER! (KEY 4)"
+msg_g0: db 6,"PISTOL"
+msg_g1: db 7,"SHOTGUN"
+msg_g2: db 11,"MACHINE GUN"
+msg_g3: db 7,"BLASTER"
 msg_key: db 15,"THE RED KEY! GO"
+msg_vest: db 13,"ARMOUR (+100)"
 
 txt_ctitle:
         db "DARK BASE",13,10,13,10
@@ -3680,7 +4889,651 @@ txt_ctitle:
         db "V9990: the card draws it all.",13,10,13,10
         db "Cursor keys / joystick: walk and turn",13,10
         db "Z X: step sideways  SPACE/fire: shoot",13,10
-        db "Q: give up    M: the menu",0
+        db "1-4: the guns you have found",13,10
+        db "Q: give up  M: leave  S: OPL4/AY sound",0
+
+;; ---------------------------------------------------------------- the end of the game
+;; ending: the ship away, the moon in pieces, the way home, the cast, THE END; 25 frames a second.
+;; SPACE: the next scene
+EN_X    equ 600                         ; the moon, ahead
+EN_Z    equ 2000                        ; (far above the floor the card's particles bounce on)
+EN_1    equ 125                         ; the frames each scene begins at: the explosion,
+EN_2    equ 260                         ; the way home,
+EN_3    equ 600                         ; the cast: 90 frames each,
+EN_4    equ 870                         ; THE END
+ending: call drain
+        xor a
+        ld (q_pend),a
+        ld (win_t),a
+        ld (boom_t),a
+        inc a
+        ld (attract),a
+        ld hl,balls                     ; (no hum from balls left in the air)
+        ld b,NFB*FB_SIZE
+en_c:   ld (hl),0
+        inc hl
+        djnz en_c
+        call flushkeys
+        call vp_full
+        ld hl,en_tex                    ; the pictures
+en_t:   ld a,(hl)
+        cp 255
+        jr z,en_t1
+        inc hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        push hl
+        ex de,hl
+        ld bc,64*256+KEY_T
+        call ub_tex
+        pop hl
+        jr en_t
+en_t1:  ld hl,tx_now                    ; (the levels' textures: to be sent again)
+        ld b,22
+en_t2:  ld (hl),255
+        inc hl
+        djnz en_t2
+        ld a,C_TEX_SCROLL
+        call cmd
+        ld a,2
+        call op
+        ld hl,0
+        call op16
+        call op16
+        ld hl,stars_all                 ; the stars, drifting
+        ld de,40
+        call stars_in
+        ld a,(tot_kills)                ; the count of it all
+        ld de,txt_ek+8
+        call put3
+        ld a,(tot_foes)
+        ld de,txt_ek+12
+        call put3
+        ld hl,(tot_time)
+        ld de,600
+        call div16
+        ld a,l
+        call dec2
+        ld (txt_et+7),hl
+        ld hl,(div_rem)
+        ld de,10
+        call div16
+        ld a,l
+        call dec2
+        ld (txt_et+10),hl
+        ld hl,0
+        ld (en_f),hl
+        ld hl,seq_end
+        call seq
+        call ticks
+        ld (t_last),hl
+en_loop:
+        call ticks                      ; 12 ticks a frame
+        ld de,(t_last)
+        or a
+        sbc hl,de
+        ld de,12
+        sbc hl,de
+        jr c,en_loop
+        call ticks
+        ld (t_last),hl
+        call en_draw
+        call gflipq
+        call snd_step
+        ld a,(seq_t)                    ; the tune again
+        or a
+        ld hl,seq_end
+        call z,seq
+        ld hl,(en_f)
+        inc hl
+        ld (en_f),hl
+        ld a,K_M
+        call key
+        jp nz,quit
+        ld a,K_SPACE
+        call key
+        jr nz,en_k
+        ld a,J_FIRE2
+        call key
+        jr nz,en_k
+        ld (en_kd),a
+        jr en_loop
+en_k:   ld hl,en_kd                     ; once a press: the next scene
+        ld a,(hl)
+        or a
+        jr nz,en_loop
+        inc (hl)
+        ld hl,en_scenes
+en_k1:  ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ld a,d
+        or e
+        jp z,title
+        push hl
+        ld hl,(en_f)
+        or a
+        sbc hl,de
+        pop hl
+        jr nc,en_k1
+        ld (en_f),de
+        jr en_loop
+en_scenes: dw EN_1, EN_2, EN_3, EN_4, 0
+en_tex: db 0
+        dw PG_PLANET
+        db 1
+        dw PG_SHIP
+        db 2
+        dw PG_MOON
+        db 3
+        dw PG_BRUTE0
+        db 4
+        dw PG_BRUTE0+16
+        db 14
+        dw PG_BRUTE0+48
+        db 9
+        dw PG_WARDEN0
+        db 10
+        dw PG_WARDEN0+16
+        db 12
+        dw PG_WARDEN0+48
+        db 15
+        dw PG_STARS
+        db 255
+
+en_draw:
+        call idle
+        ld a,C_GFX_FILL                 ; (GFX_CLS would clear the page on the screen too)
+        call cmd
+        ld hl,en_all
+        ld e,10
+        call opblk
+        ld a,C_W_CAMERA                 ; at 0, 0, EN_Z, looking along x; no haze
+        call cmd
+        ld hl,en_cam
+        ld e,21
+        call opblk
+        ld a,C_ZBUF_CLEAR
+        call cmd
+        ld a,C_W_SKYTEX
+        call cmd
+        ld hl,(en_f)
+        ld de,EN_1
+        or a
+        sbc hl,de
+        jp c,en_s1
+        ld hl,(en_f)
+        ld de,EN_2
+        or a
+        sbc hl,de
+        jp c,en_s2
+        ld hl,(en_f)
+        ld de,EN_3
+        or a
+        sbc hl,de
+        jp c,en_s3
+        ld hl,(en_f)
+        ld de,EN_4
+        or a
+        sbc hl,de
+        jp c,en_s4
+        ;; THE END, over the planet
+        ld hl,900
+        ld (es_x),hl
+        ld hl,0
+        ld (es_y),hl
+        ld hl,-150
+        ld (es_z),hl
+        ld hl,460
+        xor a
+        call en_spr
+        jp en_words
+;; the ship comes up from the moon
+en_s1:  ld hl,EN_X
+        ld (es_x),hl
+        ld hl,0
+        ld (es_y),hl
+        ld hl,-80
+        ld (es_z),hl
+        ld hl,260
+        ld a,2
+        call en_spr
+        ld hl,(en_f)                    ; from x = 560 to 60, up and to the left
+        add hl,hl
+        add hl,hl
+        ex de,hl
+        ld hl,560
+        or a
+        sbc hl,de
+        ld (es_x),hl
+        ld hl,(en_f)
+        srl h
+        rr l
+        srl h
+        rr l
+        ld (es_y),hl
+        ld de,-20
+        add hl,de
+        ld (es_z),hl
+        ld hl,15
+        ld a,1
+        call en_spr
+        jp en_words
+;; the moon goes: white, then its four quarters fly apart in fire, a ring of light round them
+en_s2:  ld hl,(en_f)
+        ld de,-EN_1
+        add hl,de
+        ld a,l
+        ld (en_u),a
+        ld hl,EN_X
+        ld (es_x),hl
+        ld b,4
+en_q:   push bc
+        dec b
+        ld a,b
+        ld (en_qn),a
+        ld a,(en_u)                     ; how far out: 130 + 5 a frame
+        ld l,a
+        ld h,0
+        ld e,l
+        ld d,h
+        add hl,hl
+        add hl,hl
+        add hl,de
+        ld de,130
+        add hl,de
+        push hl
+        ld a,(en_qn)
+        rra
+        call c,neghl                    ; quarters 1, 3: on the right (y down)
+        ld (es_y),hl
+        pop hl
+        ld a,(en_qn)
+        and 2
+        call nz,neghl                   ; 2, 3: below
+        ld de,-80
+        add hl,de
+        ld (es_z),hl
+        ld a,C_W_SPRITEX
+        call cmd
+        ld a,2
+        call op
+        call en_place
+        ld hl,130
+        call op16
+        call op16
+        ld a,(en_qn)
+        rra
+        ld a,0
+        jr nc,en_q1
+        ld a,32
+en_q1:  push af
+        call op                         ; u0
+        ld a,(en_qn)
+        and 2
+        rlca
+        rlca
+        rlca
+        rlca
+        push af
+        call op                         ; v0
+        pop bc
+        pop af
+        push bc
+        add a,31
+        call op                         ; u1
+        pop af
+        add a,31
+        call op                         ; v1
+        ld a,KEY_T
+        call op
+        ld a,1
+        call op
+        pop bc
+        djnz en_q
+        ;; fire, for 40 frames
+        ld a,(en_u)
+        cp 40
+        jr nc,en_r
+        and 3
+        jr nz,en_r
+        ld a,C_PS_EMIT
+        call cmd
+        ld hl,EN_X-40
+        call op16
+        call rand
+        ld l,a
+        ld h,0
+        ld de,-128
+        add hl,de
+        call op16
+        call rand
+        ld l,a
+        ld h,0
+        ld de,EN_Z-208
+        add hl,de
+        call op16
+        ld hl,en_ps
+        ld e,6
+        call opblk
+        ld a,(en_u)
+        and 7
+        call z,en_boom
+        ;; the ring: 24 lines
+en_r:   ld a,(en_u)
+        cp 60
+        jr nc,en_fl
+        ld l,a                          ; its radius: 14 a frame
+        ld h,0
+        ld e,l
+        ld d,h
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        sbc hl,de
+        add hl,hl
+        ld (en_rr),hl
+        ld a,C_W_LINES
+        call cmd
+        ld a,24
+        call op
+        xor a
+        ld b,24
+en_r1:  push bc
+        push af
+        call en_pt
+        pop af
+        add a,11
+        cp 253                          ; (23 x 11 = 253: the last one closes it)
+        jr c,en_r2
+        xor a
+en_r2:  push af
+        call en_pt
+        ld a,&FC
+        call op
+        pop af
+        pop bc
+        djnz en_r1
+        ;; the flash
+en_fl:  ld a,C_PS_DRAW
+        call cmd
+        ld a,(en_u)
+        cp 32
+        jp nc,en_words
+        add a,a
+        add a,a
+        add a,a
+        cpl
+        push af
+        ld a,C_W_TINT
+        call cmd
+        ld a,&FF
+        call op
+        pop af
+        call op
+        jp en_words
+;; en_pt: the ring's point at the angle A
+en_pt:  push af
+        call sin_a
+        ld hl,(en_rr)
+        call smul16x8
+        push hl                         ; (it leans: nearer below)
+        call asr3
+        ld de,EN_X-60
+        add hl,de
+        ex (sp),hl
+        push hl
+        call asr2
+        ld (en_pz),hl
+        pop hl
+        pop hl
+        call op16
+        pop af
+        call cos_a
+        ld hl,(en_rr)
+        call smul16x8
+        call op16
+        ld hl,(en_pz)
+        ld de,EN_Z-80
+        add hl,de
+        jp op16
+en_boom: ld hl,(px)                     ; (heard as if it were here)
+        ld (ex_x),hl
+        ld hl,(py)
+        ld (ex_y),hl
+        jp snd_boom
+;; the way home: the planet comes nearer, the ship goes to it
+en_s3:  ld hl,(en_f)
+        ld de,-EN_2
+        add hl,de
+        ld (en_v),hl
+        add hl,hl                       ; x: 2400 - 4 a frame
+        add hl,hl
+        ex de,hl
+        ld hl,2400
+        or a
+        sbc hl,de
+        ld (es_x),hl
+        ld hl,0
+        ld (es_y),hl
+        ld (es_z),hl
+        ld hl,460
+        xor a
+        call en_spr
+        ld hl,(en_v)
+        add hl,hl
+        ld de,70
+        add hl,de
+        ld (es_x),hl
+        ld hl,(en_v)
+        srl h
+        rr l
+        srl h
+        rr l
+        ex de,hl
+        ld hl,40
+        or a
+        sbc hl,de
+        ld (es_y),hl
+        ld hl,-45
+        ld (es_z),hl
+        ld hl,14
+        ld a,1
+        call en_spr
+        jp en_words
+;; the cast: each walks on, and falls
+en_s4:  ld hl,(en_f)
+        ld de,-EN_3
+        add hl,de
+        ld de,90
+        call div16
+        ld a,l
+        add a,a
+        add a,a
+        add a,a                         ; 8 bytes each: slots walking, walking, dead; half its size; text(2), pad
+        ld hl,en_cast
+        call addhla
+        push hl
+        pop ix
+        ld a,(div_rem)
+        ld (en_u),a
+        cp 60
+        jr nz,en_c1
+        push ix                         ; shot
+        ld a,C_PS_EMIT
+        call cmd
+        ld hl,105
+        call op16
+        ld hl,0
+        call op16
+        ld hl,EN_Z-10
+        call op16
+        ld hl,en_bl
+        ld e,6
+        call opblk
+        call en_boom
+        pop ix
+en_c1:  ld hl,110
+        ld (es_x),hl
+        ld hl,0
+        ld (es_y),hl
+        ld l,(ix+3)
+        ld de,-46
+        add hl,de
+        ld (es_z),hl
+        ld a,(en_u)
+        ld c,(ix+2)
+        cp 60
+        jr nc,en_c2
+        ld c,(ix+0)
+        and 8
+        jr z,en_c2
+        ld c,(ix+1)
+en_c2:  ld l,(ix+3)
+        ld h,0
+        ld a,c
+        push ix
+        call en_spr
+        ld a,C_PS_DRAW
+        call cmd
+        pop ix
+        ld e,(ix+4)
+        ld d,(ix+5)
+        ld hl,st_ec
+        jp gtext
+en_cast: db 5,6,8,26
+        dw txt_c1, 0
+        db 3,4,14,34
+        dw txt_c2, 0
+        db 9,10,12,46
+        dw txt_c3, 0
+
+;; en_spr: slot A at (es_x, es_y, es_z), HL either way
+en_spr: push hl
+        push af
+        ld a,C_W_SPRITEX
+        call cmd
+        pop af
+        call op
+        call en_place
+        pop hl
+        call op16
+        call op16
+        ld hl,en_uv
+        ld e,6
+        jp opblk
+en_place:
+        ld hl,(es_x)
+        call op16
+        ld hl,(es_y)
+        call op16
+        ld hl,(es_z)
+        ld de,EN_Z
+        add hl,de
+        jp op16
+en_uv:  db 0, 0, 63, 63, KEY_T, 1
+en_all: dw 0, 0, 256, 212, 0
+en_cam: dw 0, 0, EN_Z, 0, 0, 0, 128, 2, 20000, 30000
+        db 0
+en_ps:  db 14, &9C, 110, 100, 0, 14
+en_bl:  db 16, &1C, 20, 40, 12, 2
+
+;; en_words: the texts that are up at this frame: from, to, style, text
+en_words:
+        ld hl,en_wt
+ew1:    ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ld a,d
+        inc a
+        ret z
+        push hl
+        ld hl,(en_f)
+        or a
+        sbc hl,de
+        pop hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        jr c,ew2
+        push hl
+        ld hl,(en_f)
+        or a
+        sbc hl,de
+        pop hl
+        jr nc,ew2
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        push de
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ex (sp),hl
+        call gtext
+        pop hl
+        jr ew1
+ew2:    ld de,4
+        add hl,de
+        jr ew1
+en_wt:  dw 8, EN_1, st_e1, txt_e1
+        dw 45, EN_1, st_e2, txt_e2
+        dw EN_1+45, EN_2, st_e3, txt_e3
+        dw EN_2+15, EN_3, st_e4, txt_e4
+        dw EN_2+60, EN_3, st_e5, txt_e5
+        dw EN_2+110, EN_3, st_e6, txt_ek
+        dw EN_2+140, EN_3, st_e7, txt_et
+        dw EN_4+5, 60000, st_e8, txt_e8
+        dw EN_4+60, 60000, st_e6, txt_e9
+        dw EN_4+90, 60000, st_e7, txt_ea
+        dw &FFFF
+st_e1:  dw 60, 14, &FF, &0000
+        db 0, 1
+txt_e1: db 17,"THE WARDEN FALLS."
+st_e2:  dw 12, 194, &FC, &0000
+        db 0, 1
+txt_e2: db 29,"THE REACTOR IS GOING UP. RUN!"
+st_e3:  dw 16, 194, &FF, &0000
+        db 0, 1
+txt_e3: db 28,"NOTHING IS LEFT OF THE MOON."
+st_e4:  dw 56, 12, &FC, &FFFF
+        db 0, 2
+txt_e4: db 9,"DARK BASE"
+st_e5:  dw 16, 34, &FF, &0000
+        db 0, 1
+txt_e5: db 28,"IS NO MORE. YOU GO HOME NOW."
+st_e6:  dw 72, 176, &FF, &0000
+        db 0, 1
+txt_ek: db 14," KILLS 000/000"
+st_e7:  dw 72, 190, &FF, &0000
+        db 0, 1
+txt_et: db 14," TIME 00:00   "
+st_e8:  dw 44, 24, &FC, &FFFF
+        db 0, 3
+txt_e8: db 7,"THE END"
+txt_e9: db 14," WELL FOUGHT. "
+txt_ea: db 14," SPACE: AGAIN "
+st_ec:  dw 60, 20, &FC, &FFFF
+        db 0, 1
+txt_c1: db 17,"THE GRUNT        "
+txt_c2: db 17,"THE HORNED BRUTE "
+txt_c3: db 17,"THE WARDEN       "
+en_f:   dw 0
+en_u:   db 0
+en_kd:  db 1
+en_qn:  db 0
+en_rr:  dw 0
+en_pz:  dw 0
+es_x:   dw 0
+es_y:   dw 0
+es_z:   dw 0
 
         include "darkbase_data.inc"
 
@@ -3697,8 +5550,44 @@ py:     dw 0
 pang:   dw 0
 eye_h:  db EYE
 bob:    db 0
+inv:                                    ; what he takes with him to the next level: 6 bytes
 health: db 100
-ammo:   db 50
+ammo:   db 50, 0, 0                     ; bullets, shells, cells
+gun:    db 0                            ; in his hand: 0 pistol, 1 shotgun, 2 machine gun, 3 blaster
+guns:   db 1                            ; the ones he has (bit 0 the pistol ...)
+inv_at: ds 6                            ; the same as the level began (after a death)
+inv_new: db 100, 50, 0, 0, 0, 1         ; a new game: health, bullets, shells, cells, the pistol, the guns
+tot_kills: dw 0                         ; the levels before this one
+tot_foes: dw 0
+tot_time: dw 0
+godmode: db 0                           ; the cheats
+infammo: db 0
+noclip: db 0
+lv_go:  db 0
+chbuf:  ds 7
+lv_world: dw 0
+win_t:  db 0                            ; frames since the Warden fell
+boss_ph: db 0
+boss_n: db 0
+p_fl:   db 0                            ; the floor he stands on (signed, as all heights here)
+pz:     db 0                            ; his feet
+p_mid:  db 0
+p_max:  db 0
+burn_t: db 0
+pick_t: db 0
+boom_t: db 0
+hud_fr: db 0
+ex_x:   dw 0
+ex_y:   dw 0
+ex_z:   db 0
+ex_o:   ds 5
+bs_x:   dw 0
+bs_y:   dw 0
+th_a:   db 0
+sh_hw:  dw 0
+sh_thing: db 0
+gun_dn: db 0                            ; how far down it still is
+gun_k:  db 0                            ; one of its keys is held
 has_key: db 0
 kills:  db 0
 n_enemy: db 0
@@ -3742,6 +5631,7 @@ pt_x:   dw 0
 pt_y:   dw 0
 pt_z:   dw 0
 bu_c:   db 0
+bu_f:   db 0
 dsn_i:  db 0
 lk_x0:  db 0
 lk_y0:  db 0
@@ -3768,22 +5658,17 @@ al_lk:  db 0
 aw_a:   db 0
 aw_v:   dw 0
 aq_n:   db 0
+aq_on:  ds NE                           ; the enemies asked about
+th_new: db 1
 q_pend: db 0
 fl_x:   db 255
 fl_y:   db 0
+pk_v:   db 0
 pk_u:   db 0
 sp_x:   dw 0
 sp_y:   dw 0
 sp_hs:  dw 0
-bw_x:   db 0
 bw_y:   db 0
-bw_s:   db 0
-bw_slot: db 0
-bw_vx:  dw 0
-bw_vy:  dw 0
-bw_vl:  dw 0
-bw_vr:  dw 0
-bw_va:  dw 0
 dv_n:   db 0
 dv_x0:  dw 0
 dv_y0:  dw 0
@@ -3792,19 +5677,12 @@ dv_ay2: dw 0
 dv_bx:  dw 0
 dv_by:  dw 0
 dv_z:   dw 0
+dv_t:   dw 0
 cm_x:   db 0
 cm_y:   db 0
 cm_v:   db 0
 cd_x:   db 255
 cd_y:   db 0
-pa_slot: db 0
-pa_op:  db 0
-pa_x:   db 0
-pa_y:   db 0
-pa_w:   db 0
-pa_h:   db 0
-pa_c:   ds 4
-pa_k:   db 0
 sn_ap:  dw 0
 sn_ad:  dw 0
 sn_av:  db 0
@@ -3814,7 +5692,6 @@ sn_cp:  db 0
 sn_cv:  db 0
 sn_cf:  db 1
 div_rem: dw 0
-sm_sign: db 0
 code_end:
 ;; the tables and buffers: after the code, not in the file
 doors   equ code_end
@@ -3823,6 +5700,7 @@ pickups equ enemies+NE*E_SIZE
 balls   equ pickups+NPK*PK_SIZE
 parts   equ balls+NFB*FB_SIZE
 map     equ parts+NPT*PT_SIZE
-tex     equ map+1024
-the_end equ tex+4096
+hmap    equ map+1024                    ; each cell's floor (ub_floor)
+lvinfo  equ hmap+1024                   ; the level's own page (tools/make_darkbase.py: main)
+the_end equ lvinfo+512
         assert the_end < &A50D               ; (HIMEM with the card: its ROM takes 362 bytes below &A67B)

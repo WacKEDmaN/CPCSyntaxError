@@ -45,10 +45,7 @@ static void syntaxSwitches(int syntax, std::vector<std::string>& args) {
     switch (syntax) {
         case RASM_SYNTAX_RASM: args.push_back("-amper"); break;
         case RASM_SYNTAX_MAXAM: args.push_back("-m"); args.push_back("-amper"); break;
-        case RASM_SYNTAX_AS80: args.push_back("-ass"); break;
-        case RASM_SYNTAX_UZ80: args.push_back("-uz"); break;
         case RASM_SYNTAX_DAMS: args.push_back("-dams"); break;
-        case RASM_SYNTAX_PASMO: args.push_back("-pasmo"); break;
         case RASM_SYNTAX_WINAPE: args.push_back("-m"); args.push_back("-amper"); break;
         default: break;
     }

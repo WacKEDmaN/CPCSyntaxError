@@ -1,13 +1,13 @@
 #define PROGRAM_NAME      "RASM"
-#define PROGRAM_VERSION   "3.3"
-#define PROGRAM_SUBVERSION   ".5"
-#define PROGRAM_VERSION_FLOAT   "3.35"
-#define PROGRAM_DATE      "29/11/2026"
+#define PROGRAM_VERSION   "3.4"
+#define PROGRAM_SUBVERSION   ".0"
+#define PROGRAM_VERSION_FLOAT   "3.4"
+#define PROGRAM_DATE      "25/12/2026"
 #define PROGRAM_COPYRIGHT "© 2017 BERGE Edouard / roudoudou"
 #ifndef SUPERFAST
-#define RELEASE_NAME      "Monolith"
+#define RELEASE_NAME      "Singularity"
 #else
-#define RELEASE_NAME      "Monolith Superfast"
+#define RELEASE_NAME      "Singularity Superfast"
 #endif
 
 #define RASM_VERSION PROGRAM_NAME" v"PROGRAM_VERSION""PROGRAM_SUBVERSION" (build "PROGRAM_DATE")"
@@ -42,7 +42,7 @@ struct s_parameter {
 	int edskoverwrite;
 	int xpr;
 	float rough;
-	int as80,dams,pasmo;
+	int dams;
 	int v2,remu,export_rasmSymbolFile;
 	int warn_unused;
 	char *symbol_name;
@@ -66,6 +66,7 @@ struct s_parameter {
 	int macro_multi_line;
 	char *web_host;
 	unsigned short int web_port;
+	int macro_maxlevel;
 };
 
 struct s_debug_error {

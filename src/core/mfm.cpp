@@ -14,6 +14,7 @@ uint16_t mfmCrc(const uint8_t* data, size_t n, uint16_t crc) {
 namespace {
 
 const uint16_t SYNC_A1 = 0x4489;    // A1 with the clock between bits 4 and 5 missing
+const uint16_t PLAIN_A1 = 0x44a9;   // A1 with all its clocks
 const uint16_t SYNC_C2 = 0x5224;    // C2 likewise (the index address mark)
 
 struct Ring {
@@ -50,8 +51,10 @@ void mfmDecodeTrack(const std::vector<uint8_t>& cells, int cylinder, int side, T
         // the end of one A1; more may follow, then the mark
         size_t p = i + 1;
         int syncs = 1;
-        while (syncs < 8 && r.word(p) == SYNC_A1) { p += 16; syncs++; }
-        if (syncs < 3) continue;                       // a real mark has three
+        // The first A1's missing clock is what the drive electronics lock to; the next two may be
+        // written as plain A1s (FatMag's disc is: real drives read it).
+        while (syncs < 8 && (r.word(p) == SYNC_A1 || r.word(p) == PLAIN_A1)) { p += 16; syncs++; }
+        if (syncs < 3) continue;
         marks.push_back({ p + 16, r.byte(p) });
         i = p + 15;
         shift = 0;
@@ -71,21 +74,22 @@ void mfmDecodeTrack(const std::vector<uint8_t>& cells, int cylinder, int side, T
         const size_t size = (size_t)128 << (s.n & 7);
         // its data field: the next mark, if it is a data mark and close (GAP 2 is 22 bytes)
         const Mark* data = nullptr;
-        if (idOk && m + 1 < marks.size() && (marks[m + 1].mark == 0xfb || marks[m + 1].mark == 0xf8) &&
+        if (m + 1 < marks.size() && (marks[m + 1].mark == 0xfb || marks[m + 1].mark == 0xf8) &&
             marks[m + 1].pos - p < 16 * 60)
             data = &marks[m + 1];
         Bytes bytes(size, 0xe5);
-        if (!idOk) {
-            s.st1 = 0x20;                                // CRC error in the ID field
-        } else if (!data) {
-            s.st1 = 0x01; s.st2 = 0x01;                  // no data address mark
+        if (!idOk) s.st1 = 0x20;                         // CRC error in the ID field
+        if (!data) {
+            if (idOk) { s.st1 = 0x01; s.st2 = 0x01; }    // no data address mark
         } else {
             s.dataPos = (int)(data->pos / 16 % (cells.size() / 16));
             for (size_t k = 0; k < size; k++) bytes[k] = (uint8_t)r.byte(data->pos + 16 * k);
             const uint16_t stored = (uint16_t)(r.byte(data->pos + 16 * size) << 8 | r.byte(data->pos + 16 * (size + 1)));
             const uint8_t dm = (uint8_t)data->mark;
             const uint16_t sum = mfmCrc(bytes.data(), size, mfmCrc(&dm, 1, mfmCrc(a1, 3)));
-            if (sum != stored) { s.st1 |= 0x20; s.st2 |= 0x20; }
+            // (DE without DD says "the ID": a bad data CRC after a bad ID is not noted. The data is
+            // kept all the same: READ TRACK reads it, FatMag's loader is there)
+            if (idOk && sum != stored) { s.st1 |= 0x20; s.st2 |= 0x20; }
             if (dm == 0xf8) s.st2 |= 0x40;
         }
         s.data = { bytes };

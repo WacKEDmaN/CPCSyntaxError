@@ -401,6 +401,13 @@ gflipq: ld a,C_GFX_FLIP
 gfx_on: ld hl,name_gfx
         xor a
         jp rsx
+;; gfx16_on: the same at 16 bits a dot (BD16, |GFX,16)
+gfx16_on:
+        ld hl,name_gfx
+        ld ix,gfx16_p
+        ld a,1
+        jp rsx
+gfx16_p: dw 16
 
 ;; pmode_on: the V9990 in P1 (the ROM's |PMODE): two 64x64 layers of 8x8 patterns, the font
 ;; as patterns 32-127, 125 hardware sprites, all hidden

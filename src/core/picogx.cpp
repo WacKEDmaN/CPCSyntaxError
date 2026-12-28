@@ -1,6 +1,6 @@
 // CPCSyntaxError: PicoGX: see picogx.h.
 #include "picogx.h"
-#include "cpr_loader.h"   // (isXpr, xprPages: XPR on firmware 1.2.2)
+#include "cpr_loader.h"   // (isXpr, xprPages: XPR on firmware 1.2.2, small blocks on 1.2.3)
 
 #include <algorithm>
 #include <cctype>
@@ -8,11 +8,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 namespace cpcse {
 
-void PicoGX::launch(const std::vector<Bytes>& cartridgePages, const std::string& saveFile) {
+void PicoGX::launch(const std::vector<Bytes>& cartridgePages, const std::string& saveFile, int banksPerBlock) {
     menuActive = false;
     window.clear();
     argCommand = -1;
@@ -20,6 +21,7 @@ void PicoGX::launch(const std::vector<Bytes>& cartridgePages, const std::string&
     pages = cartridgePages;
     if ((int)pages.size() > MAX_PAGES) pages.resize(MAX_PAGES);
     block = 0;
+    blockBanks = std::clamp(banksPerBlock, 1, BLOCK_PAGES);
     mode = NORMAL;
     sequence = 0;
     writePos = writeMark = 0;
@@ -39,7 +41,7 @@ void PicoGX::launch(const std::vector<Bytes>& cartridgePages, const std::string&
 std::vector<Bytes> PicoGX::blockPages(int which) const {
     std::vector<Bytes> out((size_t)BLOCK_PAGES);
     for (int i = 0; i < BLOCK_PAGES; i++) {
-        const size_t k = (size_t)(which * BLOCK_PAGES + i);
+        const size_t k = (size_t)(which * blockBanks + i);
         if (k < pages.size()) out[(size_t)i] = pages[k];
     }
     return out;
@@ -168,13 +170,13 @@ int PicoGX::onRead(int page, int offset, int value, CroSwitchState* cro, bool cr
         writeMark = mode == SAVE_WRITE ? writePos - (bank0 ? 1 : 0) : 0;
     }
 
-    // A large cartridge: bank 0's last four addresses choose the 512 KB block.
-    if (!croMounted && bank0 && (offset & 0x3ffc) == 0x3ffc && large()) {
-        static const int BLOCK_FOR_LOW_BITS[4] = { -1, 2, 1, 0 };
-        const int want = BLOCK_FOR_LOW_BITS[offset & 3];
-        if (want >= 0 && want * BLOCK_PAGES < (int)pages.size() && want != block) {
+    // A large cartridge: bank 0's last addresses choose the block: &3FFF the first, &3FFE the
+    // second, &3FFD the third of 512 KB, and on down for an XPR of more, smaller ones.
+    if (!croMounted && bank0 && large()) {
+        const int want = 0x3fff - (offset & 0x3fff);
+        if (want < blockCount() && want != block) {
             block = want;
-            lastEvent = "512 KB block " + std::to_string(block + 1) + " on the bus";
+            lastEvent = std::to_string(blockBanks * 16) + " KB block " + std::to_string(block + 1) + " on the bus";
             if (mapBlock) mapBlock(blockPages(block));
         }
     }
@@ -185,6 +187,32 @@ int PicoGX::onRead(int page, int offset, int value, CroSwitchState* cro, bool cr
 namespace {
 
 std::string lowerCase(std::string s) { for (char& c : s) c = (char)std::tolower((unsigned char)c); return s; }
+
+// A file name as the menu shows it: the firmware's SD card code gives names in code page 437
+// (its table is in the .uf2). The menu draws &82, the e acute, as a gap: its font has nothing there.
+std::string menuText(const std::string& utf8) {
+    static const uint16_t high[] = {   // &80 to &D5
+        0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7, 0x00ea, 0x00eb, 0x00e8, 0x00ef,
+        0x00ee, 0x00ec, 0x00c4, 0x00c5, 0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9,
+        0x00ff, 0x00d6, 0x00dc, 0x00a2, 0x00a3, 0x00a5, 0x20a7, 0x0192, 0x00e1, 0x00ed, 0x00f3, 0x00fa,
+        0x00f1, 0x00d1, 0x00aa, 0x00ba, 0x00bf, 0x2310, 0x00ac, 0x00bd, 0x00bc, 0x00a1, 0x00ab, 0x00bb,
+        0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557,
+        0x255d, 0x255c, 0x255b, 0x2510, 0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f,
+        0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567, 0x2568, 0x2564, 0x2565, 0x2559,
+        0x2558, 0x2552,
+    };
+    std::string out;
+    for (size_t i = 0; i < utf8.size();) {
+        const unsigned char c = (unsigned char)utf8[i++];
+        if (c < 0x80) { out += c >= 32 && c < 127 ? (char)c : '?'; continue; }
+        const int more = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+        uint32_t code = more ? c & (0x3f >> more) : 0;
+        for (int k = 0; k < more && i < utf8.size() && ((unsigned char)utf8[i] & 0xc0) == 0x80; k++) code = code << 6 | ((unsigned char)utf8[i++] & 0x3f);
+        const auto at = std::find(std::begin(high), std::end(high), code);
+        out += at == std::end(high) ? '?' : (char)(0x80 + (at - std::begin(high)));
+    }
+    return out;
+}
 
 bool cartridgeFile(const std::filesystem::path& p) {
     const std::string e = lowerCase(p.extension().u8string());
@@ -314,8 +342,7 @@ void PicoGX::fillWindow(bool pageChanged) {
     std::copy(pageText.begin(), pageText.end(), window.begin() + 0x3d9c);
     size_t at = 0x3da8;
     for (const Entry* e : rows) {
-        std::string name = e->folder ? "[" + e->name + "]" : e->name;
-        for (char& c : name) if ((unsigned char)c < 32 || (unsigned char)c > 126) c = '?';
+        std::string name = menuText(e->folder ? "[" + e->name + "]" : e->name);
         if (name.size() > 44) name.resize(44);
         if (at + name.size() + 2 >= 0x3fff) break;
         std::copy(name.begin(), name.end(), window.begin() + (long)at);
@@ -381,9 +408,20 @@ void PicoGX::menuCommand(int command, int argument) {
     }
 }
 
-std::vector<Bytes> picoGxPages(const Bytes& file) {
-    // XPR (firmware 1.2.2: "XPR cartridges up to 1.5 MB, NBBK 32 only"): its banks in order
-    if (isXpr(file)) return xprPages(file, (size_t)PicoGX::MAX_PAGES);
+std::vector<Bytes> picoGxPages(const Bytes& file, int* blockBanks) {
+    // XPR (firmware 1.2.2 up to 1.5 MB with NBBK 32, 1.2.3 with any): its banks in order
+    if (blockBanks) *blockBanks = PicoGX::BLOCK_PAGES;
+    if (isXpr(file)) {
+        // Firmware 1.2.3 keeps three blocks of the file's NBBK and stops there ("Chunk %ld beyond
+        // the %ld-page fold, stopping"). A program with banks left out only breaks: say so instead.
+        int perBlock = PicoGX::BLOCK_PAGES;
+        std::vector<Bytes> pages = xprPages(file, 256, &perBlock);
+        if (pages.size() > (size_t)(3 * perBlock))
+            throw std::runtime_error("the XPR holds " + std::to_string(pages.size()) + " banks (" + std::to_string(pages.size() * 16) + " KB); a PicoGX takes "
+                                     + std::to_string(3 * perBlock) + " (" + std::to_string(3 * perBlock * 16) + " KB) of it. Load it as a cartridge instead.");
+        if (blockBanks) *blockBanks = perBlock;
+        return pages;
+    }
     std::vector<Bytes> pages;
     const bool cpr = file.size() >= 12 && std::string(file.begin(), file.begin() + 4) == "RIFF"
                      && std::string(file.begin() + 8, file.begin() + 12) == "AMS!";

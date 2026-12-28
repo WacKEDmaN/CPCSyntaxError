@@ -1,15 +1,19 @@
 """Build ultraboost.dsk (the test programs, demos and games in disk/) and speedway.dsk (SPEEDWAY 500
-on its own disc: disk_speedway/SPEEDWAY.BAS, the track menu, and its machine code).
+on its own disc: disk_speedway/SPEEDWAY.BAS, the track menu, and its machine code) and darkbase.dsk (DARK BASE
+on its own disc too, disk_darkbase/).
 
   *.BAS  ASCII BASIC (AMSDOS loads an ASCII file as if it were typed); CR LF, &1A at the end
   *.ROM  binary with an AMSDOS header, load address &4000
   *.BIN  machine code, assembled here from asm/<name>.asm (RASM), load and run address &8000;
          each has a BASIC loader <NAME>.BAS that the menu runs
 
+disk_flight/ (COAST FLYER) is a folder for an M4's memory card, not a disc: its land is 14 MB. COAST.BIN is assembled
+into it with its AMSDOS header; tools/make_flightland.py and make_flightplanes.py make the rest
+
 music.dsk: the song player (disk_music/MUSIC.BAS) and its own tune (tools/opltune.py). Each folder in songs/ makes
 a disc of its own, music_<folder>.dsk, of the MOD, VGM and VGZ files in it (yours: never in the repository)
 
-Usage: python -I make_disk.py   (writes ultraboost.dsk, speedway.dsk and music.dsk beside this script)
+Usage: python -I make_disk.py   (writes ultraboost.dsk, speedway.dsk, darkbase.dsk and music.dsk beside this script)
 """
 import os
 import subprocess
@@ -23,18 +27,19 @@ ORDER = ["DISC", "SELFTEST", "SELFTST2", "SETUP", "INFO", "GFXTEST", "CANVAS", "
          "TEXT", "MANDEL", "CUBE", "CCUBE", "CUBEMC", "DUAL", "DUALMC", "SOLID", "SOLIDMC", "TEXCUBE", "VECTORS", "BOING", "BOINGMC", "QIX", "QIXMC", "DISCS", "DISCSMC",
          "TILES", "TILESMC", "SCROLL", "CONSOLE",
          "SPRITES", "BLOBS", "ASTRO", "ASTROMC", "SNAKE", "SNAKEMC", "DODGE", "DODGEMC",
-         "BRICKS", "BRICKSMC", "DARKBASE", "RAYTRACE"]
+         "BRICKS", "BRICKSMC", "RAYTRACE"]
 MC = {"ASTROMC": "astro.asm", "BLOBS": "blobs.asm", "CUBEMC": "cube.asm", "DUALMC": "dual.asm", "SOLIDMC": "solid.asm", "BOINGMC": "boing.asm", "TILESMC": "tiles.asm", "QIXMC": "qix.asm",
       "DISCSMC": "discs.asm", "DODGEMC": "dodge.asm", "SNAKEMC": "snake.asm",
-      "BRICKSMC": "bricks.asm",
-      "DARKBASE": "darkbase.asm", "DBART": "dbart.asm"}   # machine code: name -> source in asm/
+      "BRICKSMC": "bricks.asm"}   # machine code: name -> source in asm/
 MC_ORG = 0x8000
-MC_ORGS = {"DARKBASE": 0x4000, "DBART": 0x4000, "SWART": 0x4000, "SWINDY": 0x4000, "SWDAYT": 0x4000, "SWBATH": 0x4000}   # the ones that load lower (after MEMORY &3FFF)
+MC_ORGS = {"DARKBASE": 0x4000, **{"DBART%d" % n: 0x4000 for n in range(1, 6)}, "DBSND": 0x4000, "SWART": 0x4000, "SWINDY": 0x4000, "SWDAYT": 0x4000, "SWBATH": 0x4000, "SWSND": 0x4000}   # the ones that load lower (after MEMORY &3FFF)
 DATA = {}   # name.DAT -> its load address (binary data a BASIC program loads)
-# speedway.dsk: the menu, the logo's sender, the two tracks (asm/swindy.asm and swdayt.asm each
+# speedway.dsk: the menu, the logo's sender, the sounds' (tools/make_swsound.py), the tracks (asm/swindy.asm and swdayt.asm each
 # include speedway.asm, TRACK 0 or 1)
+DB_ORDER = ["DARKBASE"]   # darkbase.dsk: the loader, the art's and levels' senders (tools/make_darkbase.py), the sounds' (tools/make_dbsound.py), the game
+DB_MC = dict({"DBART%d" % n: "dbart%d.asm" % n for n in range(1, 6)}, DBSND="dbsnd.asm", DARKBASE="darkbase.asm")
 SW_ORDER = ["SPEEDWAY"]
-SW_MC = {"SWART": "swart.asm", "SWINDY": "swindy.asm", "SWDAYT": "swdayt.asm", "SWBATH": "swbath.asm"}
+SW_MC = {"SWART": "swart.asm", "SWSND": "swsnd.asm", "SWINDY": "swindy.asm", "SWDAYT": "swdayt.asm", "SWBATH": "swbath.asm"}
 
 
 def assemble(src, out):
@@ -57,7 +62,7 @@ def comment(line):
 
 
 def basic_file(path):
-    text = open(path, encoding="ascii").read().replace("\r\n", "\n").rstrip("\n")
+    text = open(path, encoding="ascii").read().replace("\r\n", "\n").rstrip("\n\x1a")
     for n, line in enumerate(text.split("\n"), 1):
         if len(line) > 255:
             raise SystemExit("%s line %d: over 255 characters" % (path, n))
@@ -146,6 +151,14 @@ def main():
     extra.append(("HELLO", "ROM", amsdos("HELLO", "ROM", 0x4000, 0x4000, rom)))
     build(ORDER, MC, "disk", "ultraboost.dsk", "ULTRABOOST", extra)
     build(SW_ORDER, SW_MC, "disk_speedway", "speedway.dsk", "SPEEDWAY")
+    build(DB_ORDER, DB_MC, "disk_darkbase", "darkbase.dsk", "DARKBASE")
+    flight = os.path.join(HERE, "disk_flight", "COAST.BIN")
+    text = basic_file(flight[:-3] + "BAS")        # (as the CPC must have it: CR LF, and its end)
+    open(flight[:-3] + "BAS", "wb").write(text)
+    assemble("flight.asm", flight)
+    code = open(flight, "rb").read()
+    open(flight, "wb").write(amsdos("COAST", "BIN", 0x4000, 0x4000, code))
+    print("%s: %d bytes" % (flight, len(code)))
     song_disk()
     root = os.path.join(HERE, "songs")
     for sub in sorted(os.listdir(root)) if os.path.isdir(root) else []:

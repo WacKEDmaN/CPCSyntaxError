@@ -28,14 +28,16 @@ public:
     Bytes ram;
     Bytes asicRam;
     std::vector<Bytes> cartridge;      // BANK_COUNT slots, empty == null
-    // AN XPR OF MORE THAN 32 BANKS (up to 256: 4 MB in 8 blocks of 512 KB). xprBanks is the whole
-    // image; `cartridge` holds the block selected (xprBlock). A CPU read of cartridge bank 0 at
-    // &3FF8-&3FFF selects block 7 - (A0-A2): &3FFF block 0 (the start), &3FFE block 1 ... &3FF8
-    // block 7. This is the PicoGX's &3FFC-&3FFF switch (its Programming.md) on 3 bits, as the
-    // XPR programs drive it (media/Joe Dassin ... .xpr, its routine at &0334). A /RESET gives
+    // AN XPR, OR A CPR OF MORE THAN 32 BANKS. xprBanks is the whole image (up to 256 banks, 4 MB),
+    // in blocks of xprBlockBanks (the XPR's NBBK: 32, or less); `cartridge` holds the block
+    // selected (xprBlock), again and again if it is smaller than the 32 pages of the slot. A CPU
+    // read of cartridge bank 0 at &3FFF - n selects block n, if the image has one: "reading bytes
+    // from #3FFF to #4000-numberOfSlots" (RASM 3.4.0's README and rasm_memory_and_breakpoints.md;
+    // the PicoGX's &3FFD-&3FFF, its Programming.md, is the same for three). A /RESET gives
     // block 0 again. Shared: a copy of the memory (the timeline) does not copy the image.
     std::shared_ptr<const std::vector<Bytes>> xprBanks;
-    int xprBlock = 0;
+    int xprBlock = 0, xprBlockBanks = 32;
+    int xprBlocks() const { return xprBanks ? ((int)xprBanks->size() + xprBlockBanks - 1) / xprBlockBanks : 0; }
     void selectXprBlock(int block);
     int populatedBanks = 0;            // how many of them are not empty: set where they are (the constructor, loadCartridge)
     Bytes lowerRom;                    // empty == null
@@ -97,7 +99,7 @@ public:
     void reset(bool clearRam);
     void reset() { reset(true); }
 
-    void loadCartridge(const std::vector<Bytes>& banks);
+    void loadCartridge(const std::vector<Bytes>& banks, int blockBanks = 32);   // (blockBanks: Cartridge's)
     void setLowerRom(const Bytes& bytes);
     void setUpperRom(int index, const Bytes& bytes);
     void setSnapshotLowerRom(const Bytes& bytes);

@@ -233,7 +233,8 @@ code carries over. Changes:
   - `FONT_SAVE` (&91) keeps a font in the card's **flash store** (the last 1 MB of flash; the
     emulator keeps it in `ultraboost_flash.bin`); it is loaded again at power-on.
 - **Text:** `GTEXT` (&92) on the V9990, `CTEXT` (&93) on the CPC canvas, sizes 1-8, a background
-  colour or none, CHR$(13) for a new line.
+  colour or none, CHR$(13) for a new line. Bits 4-6 of the size byte put the characters closer: &21 is size 1, 6 dots
+  apart (8 - 2), for a narrow font. COAST FLYER sends its own 5 x 7 font this way (`examples/ultraboost/tools/make_flightfont.py`).
 - **Sprites:** up to 64 shapes of up to 64x64 dots (`SPR_DEF`, `SPR_ROW` from a string, `SPR_MAP`
   for what each hex digit stands for), drawn on the V9990 or the canvas. Each dot has a mask
   byte too (card memory &480000): "." is see-through and a digit is always drawn, whatever its
@@ -372,57 +373,170 @@ last, and the program never waits for the sound queue.
 
 ## DARK BASE (a first-person shooter on the 3D world)
 
-`DARKBASE` (machine code, `examples/ultraboost/asm/darkbase.asm`) is a first-person shooter in 3D on the V9990: a
-base on a dead moon, overrun. Find the red key, get through the red door, reach the exit. Cyborg
-grunts throw balls of plasma, horned brutes charge and claw. One blaster, medkits and energy
-cells lying about, doors that slide up as you come to them. An original game: its own map,
-enemies, art and sounds. It replaced RACERMC (ULTRA RACER, the 3D world on a road; its sources
-are in `retired/racermc/`).
+`DARKBASE` (machine code, `examples/ultraboost/asm/darkbase.asm`) is a first-person shooter in 3D on the V9990: a base on a
+dead moon, overrun. It has its own disc now, **`examples/ultraboost/darkbase.dsk`** (`RUN"DARKBASE"`). An original game:
+its own maps, enemies, art and sounds. It replaced RACERMC (ULTRA RACER; its sources are in `retired/racermc/`).
 
 - Cursor keys or joystick: walk and turn. **Z, X:** step sideways. **SPACE or fire:** shoot.
-- **Q:** back to the title. **M:** the menu.
+- **1 to 4:** a gun you have. The joystick's second button takes the next one.
+- **S:** the sound, on the OPL4 or on the CPC's own chip. **Q:** back to the title. **M:** leave.
 
-The level is a 32 x 32 grid of 2.5 m cells, walls 3.1 m high: a start room, a hall with pillars,
-a store, a control room with the key, a lower hall, and the exit room behind the red door; 17
-enemies, 6 doors. Shooting wakes every enemy within 8 cells; an enemy that sees you from under 12
-wakes too. The CPC's own screen shows the map, your place on it, and the frames a second.
+**The levels** are E1 THE OUTPOST, E2 THE REACTOR, E3 THE HIVE and E4 THE SURFACE. The first three have a red key, a red door
+and an exit. They have stairs, ledges, pits, crates, pillars, a floor that burns, and barrels that explode (one can set off
+the next). On the surface the Warden waits: 250 health, a fan of plasma balls, a claw, and he calls for help two times.
+Kill him to see the end. When you die, the level starts again with what you had when you came in.
 
-It is built only from the card's general commands:
+**The guns:** you start with the pistol. The others lie in the levels.
 
-- **The walls.** At the start the Z80 sends the grid's corners (`W_VERTS`: two heights at each
-  of the 33 x 33 corners) and a face for every side of a floor cell that has a wall next to it
-  (`W_FACES`: textured, lit by the way it faces, hazed into the dark with distance), and each
-  door as a two-sided face with its own four corners; a door opening is its two bottom corners
-  sent again (`W_VERTS`, 4 vertices). The five wall textures (stone, metal panels, computers, a
-  door, the red door) are painted on the Z80 from short lists of boxes and noise
-  (`tools/make_darkbase.py` makes the lists) and sent with `TEX_DEF` and `MEM_WRITE`.
-- **The art.** `DBART.BIN` (loaded first by `DARKBASE.BAS`, `CALL &4000`) sends the enemies'
-  pictures (a grunt and a brute: two steps, the attack, the corpse), the pickups (texture slots
-  5-15) and the gun's two frames (sprite shapes 0 and 1): 16 colours an image, packed, unpacked
-  on the way to the card. All drawn by `tools/make_darkbase.py` (`tools/gen/darkbase_art.png`
-  shows them).
-- **Each frame:** `W_CAMERA` at the player's eye (bobbing as he walks), `ZBUF_CLEAR`, `W_SKY`
-  (the ceiling and floor graded darker with distance: no faces for them), `W_DRAW` of all the
-  walls, a `W_SPRITE` for every enemy, corpse and pickup (see-through, hazed), `W_PARTS` for
-  plasma, blood and sparks, the gun (`SPR_PUT`), the status line (`GTEXT`), `GFX_FLIP`.
-- **The Z80's part:** moving and sliding along walls (a square of the player's size against the
-  grid), the doors, the enemies (one a frame looks for the player along a line of cells; awake
-  ones walk at him, go round what stops them, and attack), the shot (along the aim the nearest
-  enemy within its half-width, if nearer than the wall a 4-unit march finds), the plasma balls,
-  the particles, the AY's sounds, the map.
+| Key | Gun | Damage | Ammo |
+|---|---|---|---|
+| 1 | pistol | 11 to 20 | bullets |
+| 2 | shotgun | 64 to 85 near, less far away | shells |
+| 3 | machine gun | 9 to 17, about 9 shots a second | bullets |
+| 4 | blaster | 38 to 61 | cells |
 
-Since "The 3D world, more": the floor and ceiling are textured planes (`W_PLANE`: metal plates,
-panels with strip lights), every texture has mipmaps (`TEX_MIP`), the haze is worked out along
-each span (`W_OPTIONS`), the pickups come from one sprite sheet (`W_SPRITEX`: two texture slots freed
-for the floor and ceiling), a hit tints the picture red (`W_TINT`), and the gun and the status line
-go into the hidden page only (`DRAW_MODE`), so the gun can bob as you walk. The enemies are
-the card's actors on a copy of the map: the card moves them (sliding along walls), animates their
-steps and draws them; the Z80 decides (asleep, chasing, attacking, hurt, dead) and sends a way to
-walk only when it changes, the way from the map's flow to the player's cell (`MAP_FLOW` when he
-changes cell or a door opens or shuts, `MAP_DIRS` for all of them in one command). Their places
-come back by `ACT_GET`, asked after the frame's drawing and read when the next starts. A door's
-cell is open on the card's map once it is high enough to pass. About 27-32 frames a second in the emulator at the card's pace. The data (`asm/darkbase_data.inc`,
-`asm/dbart_stream.bin`) come from `python -I tools/make_darkbase.py`.
+**The cheats** (type them while you play):
+
+| Cheat | Does |
+|---|---|
+| `IDKFA` | every gun, all the ammo, the key |
+| `IDDQD` | nothing hurts you |
+| `IDINF` | the ammo never runs out |
+| `IDCLIP` | you walk through walls |
+| `IDCLEV1` to `IDCLEV4` | go to that level |
+| `IDEND` | see the end |
+
+### How it is made
+
+- **The data.** `examples/ultraboost/tools/make_darkbase.py` has the levels as short lists of rooms, stairs, doors and things. It makes
+  the faces, the textures and the art, and it checks each level: every thing can be reached on foot, and the key comes
+  before the red door. `DBART1.BIN` to `DBART5.BIN` send all of it, packed, and the card unpacks it (`INFLATE`).
+  `examples/ultraboost/tools/gen/darkbase_maps.png` and `darkbase_art.png` show the result.
+- **A level's start.** The card's store gives the textures (`TEX_DEF`, `TEX_MIP`) and the world, 1000 to 1500 faces with
+  their own light (`W_VERTS`, `W_FACES`, `W_GRID`). The Z80 keeps the map: a code and a floor's height for each of the 32 x 32
+  cells of 2.5 m.
+- **Each frame.** `W_CAMERA`, `ZBUF_CLEAR`, the stars and the planet on the surface (`W_SKYTEX`), the faces in view
+  (`W_DRAWV`), the enemies (`ACT_DRAW`), the things (`LIST_RUN`), plasma and blood (`W_PARTS`), explosions (`PS_DRAW`), the red
+  tint (`W_TINT`), the gun (`SPR_PUT`), the status bar, `GFX_FLIP`.
+- **The Z80's part.** It moves the player along walls and up and down stairs, and it runs the doors, the shots, the balls,
+  the sounds and the map on the CPC's screen. It also decides what each enemy does. The card moves the enemies on its copy
+  of the map (`MAP_FLOW`, `MAP_DIRS`, `ACT_GET`).
+- **The sound** (`examples/ultraboost/asm/darkbase_sound.inc`) plays on the card's OPL4: FM, and samples that
+  `examples/ultraboost/tools/make_dbsound.py` calculates (nothing recorded). `DBSND.BIN` sends them once. Each sound has a side and a loudness
+  from its place. With no OPL4 the game uses the CPC's chip by itself.
+- **The rate** is 20 to 39 frames a second in the emulator at the card's pace; the hive (E3) is the slowest.
+  Two changes gave about half as much again: the things that stand still are a list on the card, sent again only when one
+  is taken, and the Z80 does not ask the card about an enemy that sleeps or is dead.
+
+Tried in the emulator only: each level, each cheat, the Warden, the end, and random play for three minutes, two times on each level.
+Not yet tried on the real card.
+
+### The 3D engine for other games
+
+These three files know no game. A race, a shooter or a flight simulator can use them:
+
+| File | What it gives |
+|---|---|
+| `examples/ultraboost/tools/ubworld.py` | On the PC. `World`: `quad` (any face), `terrain` (ground from a grid of heights), `sectors` (rooms with floors, ceilings, stairs, ledges), `stream` (the commands that build it). `Store`: puts textures, worlds and maps in packed files |
+| `examples/ultraboost/asm/ubstore.asm` | A program that sends one packed file; the card unpacks it to &140000 and up |
+| `examples/ultraboost/asm/ubworld.inc` | For the game, after `ub.inc`: `ub_world` (a world), `ub_tex` (a texture), `ub_shape` (a sprite), `ub_get` and `ub_copy` (data), `ub_floor` (a floor's height in a map of cells), and the numbers of the 3D commands |
+
+A test with none of DARK BASE's code flew over a `terrain` of 1174 faces, with pitch and roll, at about 30 frames a second in
+the emulator (`W_DRAW` of the whole world).
+
+What to know:
+
+- `W_DRAWV` needs a map (`MAP_DEF`, then `W_GRID`) and is for rooms. For open ground use `W_DRAW`.
+- `W_GRID` works in the memory of list 0. Keep your own lists in 1 to 15.
+- The card gives no answers while it runs a command: wait for STATUS b0 (`idle`), then read all of them.
+- With two pages, `GFX_CLS` clears both of them, also the one on the screen: the picture flickers. Clear the hidden page
+  with `GFX_FILL` and `DRAW_MODE` 3.
+
+## COAST FLYER (a flight simulator on a streamed world)
+
+`COAST` (machine code, `examples/ultraboost/asm/flight.asm`) is a flight simulator in 3D on the V9990. Its world is real
+land: the coast of New South Wales from Port Macquarie to Sydney, and inland to Richmond RAAF, about 245 x 335 km. The land is
+14 MB, so it cannot be on a disc. An **M4 Board** reads it from its memory card while you fly.
+
+**To start it**
+
+1. Copy the folder `examples/ultraboost/disk_flight` to the M4's memory card. It holds `COAST.BAS`, `COAST.BIN`, `CHART.SCR` and `LAND.WLD`.
+2. Go to that folder on the CPC (`|CD,"disk_flight"`).
+3. `RUN"COAST"`.
+
+In CPCSyntaxError, set the M4 Board's folder, or start it with `--m4 examples/ultraboost/disk_flight --ultraboost`.
+
+**The menu**: three aircraft (a light tourer, a four-propeller transport, a jet trainer), 16 airfields to go from and to, and
+three starts: on the runway, 5 km from the runway you land on, or in the air.
+
+| Key | Does |
+|---|---|
+| arrows or joystick | the stick: down (back) lifts the nose |
+| `Q` `A` | more and less power |
+| `F` `G` `B` | flaps, gear, brakes |
+| `V` | the view: behind the aircraft, round it, from the seat |
+| `O` | the autopilot: it flies to the place and gives the aircraft back to you 8 km from it |
+| `T` | time x 1, x 2, x 4, x 8 |
+| `N` | the next place to go to |
+| `P` `S` `ESC` | pause, sound (OPL4, the CPC's own chip, off), the menu |
+
+**The instruments.** From outside, the world has all of the HDMI picture, and six dials are on the CPC's own screen beside a
+chart of the coast. A box on the chart flashes where you are. From the seat, the HDMI picture is half world and half panel. The
+words give the place you go to, the way there, how far it is, and `3° IS`: the height for a 3 degree slope to its runway.
+
+**To land**: be at the `3° IS` height, flaps down, gear down. Lift the nose a little just before the ground, take off the power, then hold `B`.
+
+**The other aircraft**: six of them fly near you, light ones, transports and jets, in other colours than yours. Each one waits
+beside its runway until that is free, lines up, takes off, flies round the circuit or to another airfield, comes in on a 3 degree
+slope, lands and taxies back. They wait while you use the runway or come in to it, and go around if you stand on it. When you are
+within 9 km you read what they do (`MAGPIE 7: ON FINAL`), and `TRAFFIC AT 2 O'CLOCK, HIGH` tells you where to look for a near
+one. The chart on the CPC's screen shows each as a dot, and with an OPL4 you hear the nearest. Do not hit one. Far ones are drawn
+larger than they are, so that you can see them. All of it is on the CPC (`flight_traffic.inc`): one thinks each picture, all move.
+
+### How it is made
+
+- **The data** is open: heights from the Mapzen / Tilezen terrain tiles (SRTM and others), kinds of land from
+  **ESA WorldCover 2021** (CC BY 4.0), and runways, taxiways, roads and buildings from **(c) OpenStreetMap contributors** (ODbL).
+  `examples/ultraboost/tools/geo_fetch.txt` says where each part is from. It is not for navigation.
+- **The ground** has no flat triangles and no squares: its colours blend. The picture has 32768 colours (BD16). For each ring
+  round the eye the card makes a colour map of 64 x 64 dots from the kinds of land, mixed with a smooth curve, with the light on the
+  slopes, grain, and roofs and streets in towns. It draws the map blended between its dots. Fine detail near the eye bends the edges,
+  so a shore is ragged. Each ring's edge blends into the next ring, and far land goes into the haze. There are six levels: the finest
+  has a height each 128 m, and the card makes two finer levels for near the eye.
+- **The scenery** is 3229 buildings with their real places and heights, the airfields with their own runway numbers, the
+  Harbour Bridge, the Opera House, Sydney Tower and other marks: 518 blocks. Eight facades give the buildings different colours.
+- **The stream.** `examples/ultraboost/asm/ubland.inc` asks the card which tile or block it needs (`WT_NEED`, `WS_NEED`), reads it from
+  the M4 (2K at most a picture) and sends it, packed. The card unpacks it. The file knows no game: another program can use it.
+- **Each picture.** While the card draws, the Z80 works out the next movement and reads the land. The rate is about 20
+  pictures a second.
+- **Its speed on the card** (the game's own frames replayed there, 2026-12-25, the drawing alone): open country 60 ms a picture,
+  Sydney 115 ms, of which the buildings are 55. The same frames in 256 colours with flat ground: 31 and 86 ms. With the
+  CPC's own work the game makes about 12 pictures a second in open country and 8 over Sydney; the emulator charges the same.
+- **The aircraft, its liveries and its names** are original.
+
+Tried in the emulator only: take-off and landing, the three aircraft, the views, the autopilot, crashes. Not yet tried on the real card.
+
+### A world too large for the card (`WT_*`, `WS_*`)
+
+The eye is in 1/256 units with 32 bits, so a world can be thousands of km across. `W_MODEL` and the other 3D commands work near any place after `W_ORIGIN`.
+
+| Command | Operands | Does |
+|---|---|---|
+| `WT_DEF` &88 | levels detail(1 each) cell(2) n(1) w h(2 each) | A ground in tiles of 32 x 32 cells. `levels` in the tiles (7 at most), `detail` more made by the card (8 at most with those), a cell of `cell` units, heights x 2^-n, w x h tiles of the finest level |
+| `WT_TILE` &89 | level(1; b7: all 0, no data) tx ty(2 each) address(3) | A tile that is in card memory: 32 x 32 heights (2 each), then 128 x 128 kinds of land (4 bits each), 10240 bytes |
+| `WT_EYE` &8A | x y z(4 each, x 256), then as `W_CAMERA` from its yaw on | The camera |
+| `WT_DRAW` &8B | flags(1) | The ground. b0: blended, from colour maps (in BD16; at 8 bits a dot it is flat shaded). b1: its colour worked out once for two dots (about 5 ms a picture less) |
+| `WT_NEED` &8C | - | -> level(1, 255 none) tx ty(2 each): the tile to bring next |
+| `WT_HEIGHT` &8D | x y(4 each, x 256) | -> the ground's height(4, x 16) and kind(1) |
+| `WT_PALETTE` &97 | address(3) | 16 kinds x 8 lights x 4 grains, a colour each (512 bytes); then for the blended ground 16 kinds x red green blue grain (64 bytes; grain b7: built on) |
+| `WS_DEF` &8E | address(3) n(2) | The table of scenery blocks, 16 bytes each: x y(4 each) z radius range/4(2 each) form(2: b0-3 a unit is 1/2^n, b4 behind the other blocks) |
+| `WS_NEED` &8F | - | -> the block to bring next (2, 65535 none) |
+| `WS_PUT` &94 | block(2) address(3) | A block that is in card memory: vertices, faces(2 each), then them as `W_VERTS` and `W_FACES` |
+| `WS_DRAW` &95 | - | The blocks in range |
+| `WS_HIT` &96 | dx dy dz(2 each, x 16) | -> 1: a face is between the eye and there |
+| `W_ORIGIN` &E0 | x y z(4 each, x 256) n(1) | Until the next `WT_EYE`, places in the 3D commands are from there, in 1/2^n units |
+
+The tiles use card memory &140000 and up, 160K a level, and the ground's colours use 4K at &258000, the blended ground's maps 64K at &2E0000. &260000-&27FFFF is free for the program (COAST FLYER keeps its table of blocks there). `examples/ultraboost/tools/make_flightland.py` (`write`) has the file's format.
 
 ## The 3D world (coprocessor commands &D5-&DA)
 
@@ -525,10 +639,10 @@ draws a scene with all of it.
 | Command | Operands | Does |
 |---|---|---|
 | `W_PLANE` &E3 | z(2) slot flags scale(2: units x 16 a texel) uo vo(2 each) x0 y0 x1 y1(2 each; x1 <= x0: no bounds) colour | A level floor or ceiling at height z, textured (or colour: slot 255), lit (b0), hazed (b1), through the Z-buffer. Each screen row meets the plane along a line, so a row is one span: cheaper than faces. Bounds cut it to a rectangle (rooms with floors of their own) |
-| `W_SKYLAYER` &E4 | n slot flags turn hor vscale drift(2 each) par key | Sky layer n (0-7): the slot's texture wrapped round the eye (`turn` texels a full turn), the row at the horizon `hor`, `vscale` texels from the horizon to 45 degrees up; drifting (`drift` texels a second x 16), sliding `par` texels for each 256 units the camera moves to its right (parallax). Flags b0 on, b1 key texels see-through, b2 the top and bottom rows carried on past the texture |
+| `W_SKYLAYER` &E4 | n slot flags turn hor vscale drift(2 each) par key | Sky layer n (0-7): the slot's texture wrapped round the eye (`turn` texels a full turn), the row at the horizon `hor`, `vscale` texels from the horizon to 45 degrees up; drifting (`drift` texels a second x 16), sliding `par` texels for each 256 units the camera moves to its right (parallax). Flags b0 on, b1 key texels see-through, b2 the top and bottom rows carried on past the texture, b3 blended between texels (BD16) |
 | `W_SKYTEX` &E5 | - | The layers that are on, 0 first (mountains behind hills behind clouds), over the viewport, no Z: before the world |
 | `W_SPRITEX` &E2 | slot x y z hw hh(2 each) u0 v0 u1 v1 key flags | A billboard from part of a texture (a sprite sheet: many frames in one slot), any width and height; u1 < u0 mirrors it |
-| `W_OPTIONS` &E6 | flags | b0: the haze worked out along each span (a table picked every 16 dots by the depth) instead of once a face: long walls and floors darken smoothly |
+| `W_OPTIONS` &E6 | flags | b0: the haze worked out along each span (a table picked every 16 dots by the depth) instead of once a face: long walls and floors darken smoothly. b1: in BD16, the colours in commands and textures are BD8 numbers, and the 3D world draws in BD16 (`gfx16_on` in `ub.inc` sets the mode) |
 | `W_TINT` &E7 | colour amount | The viewport of the page being drawn towards the colour by amount/255 (a hit's red flash, fades) |
 | `W_DECAL` &ED | x y z(2 each) nx ny nz(1 each, signed) hs(2) slot key | A square of the slot's texture stuck on a wall (normal n), a unit off it, key see-through: bullet holes, scorch marks. 32 kept (the oldest replaced) as the world's faces 4064-4095 on vertices 8064-8191 (`W_DRAWV` draws them; or `W_DRAW 4064,32`) |
 | `DRAW_MODE` &AD | flags | b0: 2D drawing (text, boxes, sprites) into the page being drawn only, when double buffered (else into both, so a moving HUD smears); b1: 2D drawing not clipped to the 3D viewport (a status bar beside the 3D view) |
@@ -599,7 +713,14 @@ happens at the start of a picture, as the CPC screen's does. BD8 and the palette
 bits (RGB332 shows BD8 exactly) and cost what they did. On the card: the scan-out interrupt
 0.42 us a line (1.2 % of core 0); a whole picture drawn about 24 us a line. Colours in BD16 are
 16-bit numbers (`|GCLS,&7FFF` white, `&7C00` green, `&03E0` red, `&001F` blue); the coprocessor's
-dots and lines draw in it, the 3D world stays BD8.
+dots and lines draw in it. The 3D world draws in it after `W_OPTIONS` b1 (COAST FLYER does this): textures and
+colours stay BD8 numbers, light and haze are smooth, with a light dither.
+
+**`|GFX` in 256 or 32768 colours.** Setting 8 (`|CFG,8,1`, or "Colours" in SETUP; `|CFGSAVE` keeps it) makes plain `|GFX` start in BD16.
+The resolution is the same, 256 x 212. Programs need no change: their colour numbers stay 0-255, and the card turns them into BD16
+(and back, when a program reads a dot). The 3D games get smooth light and haze. It is slower, because a dot is two bytes and one of
+the two pages is in slow memory. The image has 1024 lines then, not 2048. A program that writes V9990 memory itself, not through the card's
+commands, needs the setting off. The setting is off from the factory. `|GFX,16` is still the mode with 16-bit colour numbers.
 
 ## The raytracer (RAYTRACE: drawn as it is traced, timed)
 
@@ -663,6 +784,7 @@ built by `examples/ultraboost/make_disk.py` beside the test disc:
 |------|------|
 | `SPEEDWAY.BAS` | the menu (`examples/ultraboost/disk_speedway/`): sends the logo, then 1, 2 or 3 picks the track; the game's M comes back to it |
 | `SWART.BIN` | the title's logo (`examples/ultraboost/asm/swart.asm` sends `swart_stream.bin`, made by `examples/ultraboost/tools/make_swlogo.py`) |
+| `SWSND.BIN` | the sampled sounds (`examples/ultraboost/asm/swsnd.asm` sends `swsnd_data.bin`, made by `examples/ultraboost/tools/make_swsound.py`) |
 | `SWINDY.BIN` | Indianapolis, IndyCars (`swindy.asm`: `TRACK equ 0`, then `include "speedway.asm"`) |
 | `SWDAYT.BIN` | Daytona, NASCAR stock cars (`swdayt.asm`: TRACK 1) |
 | `SWBATH.BIN` | Bathurst, V8 Supercars (`swbath.asm`: TRACK 2) |
@@ -749,6 +871,33 @@ from `speedway.dsk`); a pit stop asked for with P (the lane, the box, out); a 10
 with the tanks nearly empty (a test build: `FUEL_TEST`) where every car stopped once; 31 laps of
 a 50-lap race at Daytona (the fuel and tyres going down, the last ten laps listed); Bathurst's
 climb up Mountain Straight (the slope's sign checked against a build with it turned over).
+
+### Its sound on the OPL4 (2026-12-24)
+
+Before, the game had one engine and one noise, on the CPC's sound chip. Now it plays on the card's OPL4 (HDMI sound;
+`examples/ultraboost/asm/speedway_sound.inc`). **S** changes to the CPC's own chip and back, for a CPC heard through its own
+speaker. With no OPL4 the game uses the CPC's chip by itself.
+
+- **All eight engines are FM** (18 channels: two for each car, left and right, and two for the low part of the engine of
+  the car on screen). Each engine has its pitch from its own speed and gear (90 to 332 Hz; an IndyCar's twice that). A V8's
+  first operator is at half its pitch: that gives the uneven beat.
+- **Distance**: 4.5 dB less each time a car is twice as far away, silent at 250 m (Bathurst: about 390 m). The side comes
+  from how far across the road the car is.
+- **Passing**: the Doppler shift, from the speed between the two cars. It is about twice as deep as it really is, because
+  the true shift between two cars that race is hard to hear. A stopped car hears the full effect.
+- **The crashes are samples**: the hit (four layers), glass, a knock when two cars touch, the scrape along the wall and the
+  tyres of a car that spins. Each comes from the place of the car that makes it. The tyres are also heard when the car
+  slides or brakes hard. There are the wind, the grass, a pop when the throttle closes at speed, and the crowd by the line
+  (louder at the finish). On the grid the engines rev, and the start's lights beep.
+- **The samples** are calculated by `examples/ultraboost/tools/make_swsound.py` (nothing recorded, 25K). `SWSND.BIN` sends them to the
+  OPL4's memory. `SPEEDWAY.BAS` loads it only when they are not there yet.
+- **What it costs**: 3 to 5% of the frames (measured alone on the line: Indianapolis 595 frames against 617 before, Bathurst
+  506 against 532). A car over 20 steps (15 dB) down is worked out every second frame, a car out of hearing not at all.
+- **Memory**: Bathurst's build had 1.2K left. The cars, the smoke and the lap times now lie over the code that sets up
+  the track, which runs once.
+
+Tried in the emulator only: the wave files of a pass, a crash, each surface and a whole race on each track. Not yet
+heard on the real card.
 
 ### Faster, and a gearbox (2026-12-08)
 
@@ -892,6 +1041,9 @@ bench's simpler cases (a cube, size 1 text). `tm_cost` now has their measured co
 path 170 us more, a billboard on a path 190 us more, size-3 text 1.45 x, the sky's samples 0.60
 us, the world 6 % more), and charges within 2 % of the card for each of SPEEDWAY's commands (the
 cars 12 %) and 26.5 ms a frame against the card's 27.5.
+`replay <address> <length> 16` runs it in 32768 colours, and 17 with the profiler round the frames. `vdump 256` then sends the
+picture it drew, and `hardware/tools/vdump.py` makes a PNG of it. Card memory stays through a flash, so a recording is
+sent once for many builds.
 
 So on the card SPEEDWAY's drawing takes about 27 ms a frame, and the game (the Z80) about 42: the
 real card is fast enough for it, with room to spare. Not yet measured: the CPC's bus on the first
@@ -1698,6 +1850,10 @@ make them. `CPCSE_ULTRABOOST_FAST=1` gives the old instant card. The 3D world's 
 fractal rows have costs of their own in `copro.c` (`tm_cost`, `TM_FRACTAL_ROW_US`), fitted from
 `wbench` and `fbench`.
 
+**The 3D code in flash is one block** (`UB_NEAR` in copro.c, `ld/default_text_excludes.incl`). The flash cache is two ways of
+8K, so functions 8K apart share its lines. In one build `w_poly`, `w_lut`, `w_draw_fc` and `texs_fast` did, and `W_DRAW` was 9 to
+75 % slower with no change in its code (measured 2026-12-25). Run `wbench` after a change to the firmware.
+
 **Benching and profiling on the card** (the USB console, `hardware/tools/ubcon.ps1`):
 `bench` (every command, the timing model's source: save it as `emulator-tests/ref/bench_rp2350.txt`
 and run `fit_timing.py`), `wbench` (the 3D world, four views), `fbench` (the five fractals at 64 and
@@ -1839,7 +1995,7 @@ B1, 256x212, 8 bits a dot as G3 R3 B2: &E0 green, &1C red, &03 blue, &FF white.
 | `\|GCLS,c` | Clear to colour c |
 | `\|SCREEN,n[,o]` | What the card's HDMI output shows: n = 0 the V9990's picture, 1 the CPC's own screen (shown from power-on and after a reset); o = 0 720x576 at 50 Hz, 1 640x480 at 60 Hz, 2 800x600 at 60 Hz, 3 1280x720 at 50 Hz, 4 the same with a short blanking (a slower signal), 5 1280x720 at 60 Hz, 6 720x576 at 60 Hz, 7 is 4 at 60 Hz; none: as it is |
 | `\|ASPECT,s[,1]` | The HDMI picture's shape: s = 0 4:3 at the full height, 1 16:9 at the full width, 2 every dot the same size; with `,1` the shape and the output are kept in the card's flash for every start |
-| `\|CFG,n,v` / `\|CFGGET,n,@v%` / `\|CFGSAVE` | The card's settings: n = 0 the HDMI output (0-7), 1 the shape, 2 what HDMI shows after power-on and a reset (0 the V9990, 1 the CPC, 2 the CPC but the V9990 while a program has it on), 3 the start-up logo, 6 sound on HDMI (the CPC's chip plus an emulated PlayCity), 7 the start-up jingle. `\|CFGSAVE` keeps them in flash; `\|CFGGET,4` says 1 when they all are (`CMD_CONFIG` &2C, `CMD_CONFIG_GET` &2D) |
+| `\|CFG,n,v` / `\|CFGGET,n,@v%` / `\|CFGSAVE` | The card's settings: n = 0 the HDMI output (0-7), 1 the shape, 2 what HDMI shows after power-on and a reset (0 the V9990, 1 the CPC, 2 the CPC but the V9990 while a program has it on), 3 the start-up logo, 6 sound on HDMI (the CPC's chip plus an emulated PlayCity), 7 the start-up jingle, 8 the colours of `\|GFX` (0: 256, 1: 32768). `\|CFGSAVE` keeps them in flash; `\|CFGGET,4` says 1 when they all are (`CMD_CONFIG` &2C, `CMD_CONFIG_GET` &2D) |
 | `\|WAITKEY[,@k%]` | Wait for a key (was `CALL &BB18`) |
 | `\|VSYNC[,n]` | Wait for the CPC screen's flyback, n times (was `CALL &BD19`) |
 | `\|INKS` / `\|RESET` | The CPC's usual colours (was `CALL &BC02`) / start the CPC again (was `CALL 0`) |
@@ -2061,7 +2217,8 @@ Demos and games come in pairs, BASIC and machine code (MC):
 | VECTORS | - | The maths engine: a wavy surface of 49 points turned (`\|MEULER`), seen by a camera (`\|MLOOK`, `\|MPERSP`, `\|MMUL`) and projected in one `\|MPROJ` a frame |
 | BOING | BOINGMC | A red and white ball bouncing in a room, on the V9990 or the CPC screen, its bounce on the AY (see "The bouncing ball") |
 | - | SPEEDWAY | on its own disc now (`examples/ultraboost/speedway.dsk`): SPEEDWAY at Indianapolis, Daytona or Bathurst in 3D, with pit stops (see "SPEEDWAY 500") |
-| - | DARKBASE | DARK BASE: a first-person shooter in 3D (walls, billboard enemies, doors, a key; the map on the CPC; see "DARK BASE"); sends its art (DBART.BIN), then loads at &4000 |
+| - | DARKBASE | on its own disc now (`examples/ultraboost/darkbase.dsk`): DARK BASE, a first-person shooter in 3D with four levels, four guns, a boss and an end (see "DARK BASE") |
+| - | COAST | in its own folder for an M4 Board (`examples/ultraboost/disk_flight`): COAST FLYER, a flight simulator over the real coast from Port Macquarie to Sydney (see "COAST FLYER") |
 | RAYTRACE | - | The card's raytracer: the business card raytracer's scene traced on the V9990 as a job, drawn as it goes and timed by the card (1, 4 or 8 rays a dot; see "The raytracer") |
 | TILES | TILESMC | P1: two tile layers scrolled by the chip, hardware sprites, the frame interrupt (BASIC 8 balls moved by the card, MC 64 moved by the Z80) |
 | SCROLL | - | A 256 x 256 picture rolled by `\|GSCROLL`, one call a frame (machine code would add nothing) |
@@ -2127,12 +2284,12 @@ The BASIC demos that show their own FPS agree (CUBE 41, SOLID 16, CCUBE 24, TEXC
 | QIX lines, CPC screen (BASIC) | 16.7 fps | DODGE (MC game) | 59.8 fps |
 | HARDWARE SCROLL (BASIC) | 53.9 fps | DUAL: both screens (MC) | 23.8 fps |
 | SNAKE (BASIC game) | paced: 6 steps/s | QIX lines, CPC screen (MC) | 47.4 fps |
-| SOLID 3D, both screens (BASIC) | 16.4 fps | DARK BASE, V9990 (MC) | 27-32 fps |
+| SOLID 3D, both screens (BASIC) | 16.4 fps | DARK BASE, V9990 (MC) | 20-39 fps |
 | SPRITES, V9990 (BASIC) | 59.8 fps | SPEEDWAY, V9990 (MC) | 24-28 fps |
 | SPRITES, CPC screen (BASIC) | 50.0 fps | SNAKE (MC game) | paced: 6 steps/s |
 | TEXTURED CUBE (BASIC) | 38.8 fps | SOLID 3D, both screens (MC) | 22.8 fps |
 | TILES + hw sprites (BASIC) | 17 fps | TILES + hw sprites (MC) | 57 fps |
-| 3D MATHS surface (BASIC, \|GLIST) | 6.6 fps |  |  |
+| 3D MATHS surface (BASIC, \|GLIST) | 6.6 fps | COAST FLYER, V9990 (MC) | 15-27 fps |
 
 SNAKE moves at its own pace (a step every few frames), so it gets steps a second, not frames.
 

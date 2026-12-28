@@ -276,7 +276,7 @@ static __attribute__((noinline)) bool scope_turn(void) {   // (in flash: inlined
             if (fd_bpp == 8) fd_run8(yy, sc_x, sc_x + sc_w - 1, run);
             else for (int x = 0; x < sc_w; x++) {   // G3 R3 B2 -> G5 R5 B5
                 const unsigned v = run[x], g = v >> 5, r = v >> 2 & 7, b = v & 3;
-                wput(sc_x + x, yy, (g << 2 | g >> 1) << 10 | (r << 2 | r >> 1) << 5 | (b << 3 | b << 1 | b >> 1));
+                wput_raw(sc_x + x, yy, (g << 2 | g >> 1) << 10 | (r << 2 | r >> 1) << 5 | (b << 3 | b << 1 | b >> 1));
             }
         }
     }

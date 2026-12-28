@@ -6,3 +6,5 @@
 *.cpr binary
 *.dll binary
 *.exe binary
+# as the CPC must have them (BASIC text: CR LF)
+examples/ultraboost/disk_flight/* binary

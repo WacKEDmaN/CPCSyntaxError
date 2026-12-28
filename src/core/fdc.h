@@ -30,6 +30,9 @@
 //     SRT a step every (16 - SRT) x 2 ms, HLT x 4 ms to load the head, HUT x 32 ms of idle to
 //     unload it; a SEEK steps a track at a time, the drive busy in the MSR meanwhile, and its
 //     interrupt comes when the head arrives;
+//     The chip's own answers (CB, drive busy, the ID registers, READ TRACK's counter, MT, the
+//     field lengths) are those of Kevin Thacker's "NEC765 Floppy Disc Controller Exerciser"
+//     (2002, run on a CPC+): its expected values were read from the real chip;
 //   - READY: the drive's, once the motor has turned the disc past the index twice (as MAME's
 //     floppy.cpp has it) -- before that, and with the motor off, a command is NR. The chip
 //     polls READY between commands and a change is an interrupt (ST0 &C0 + the unit).
@@ -73,7 +76,8 @@ public:
     // The sectors a read or write moves, found again by their place on a track that is kept
     // alive -- a write's last byte comes in many instructions later, by which time the disc
     // may have been ejected or swapped, or edited (the DSK editor shares it).
-    struct TransferRef { std::shared_ptr<Track> track; size_t sector = 0, copy = 0, length = 0; long long start = 0; };
+    // (c, h, r: the ID registers while it moves, for an overrun's result)
+    struct TransferRef { std::shared_ptr<Track> track; size_t sector = 0, copy = 0, length = 0; long long start = 0; int c = 0, h = 0, r = 0; };
     std::vector<TransferRef> transferRefs;
     bool formatting = false;
     std::shared_ptr<Track> formatTrack;
@@ -83,7 +87,12 @@ public:
     long long resultAt = -1;             // the result phase starts then (an execution without bytes)
     int scanCondition = 0;               // scans: 0x11 equal, 0x19 low or equal, 0x1d high or equal
     std::array<std::shared_ptr<Disk>, 4> drives{};
-    std::array<int, 4> tracks{ 0, 0, 0, 0 };
+    std::array<int, 4> tracks{ 0, 0, 0, 0 };             // where each drive's head is
+    // PCN: where the chip believes each head is. It counts its own steps; the drive's stop is
+    // not seen by it (a SEEK to 45 answers 45 with the head at the stop).
+    std::array<int, 2> pcn{ 0, 0 };
+    // The ID registers, kept from command to command: a READ ID that finds none gives them back.
+    int regC = 0, regH = 0, regR = 0, regN = 0;
     int sectorIndex = 0, activeDriveIndex = 0;
     // The interrupt each drive has waiting for SENSE INTERRUPT STATUS: one ST0 a drive, the
     // latest event's -- a seek ending replaces a READY change not yet sensed (-1: none).
@@ -97,11 +106,14 @@ public:
     long long motorOffAt = -1;           // when the motor bit last went off (-1: not since reset)
     int stepRateMs = 12, headLoadMs = 4, headUnloadMs = 32;   // SPECIFY's, at 4 MHz
     long long headLoadedUntil = -1;      // the head stays loaded until then
-    struct Seek { bool busy = false; long long doneAt = 0; int target = 0, st0 = 0; };
+    // busy: the head moves. flag: the MSR's drive busy bit, set until SENSE INTERRUPT STATUS
+    // has given the end of the seek.
+    struct Seek { bool busy = false, flag = false, recal = false; long long startAt = 0, doneAt = 0; int steps = 0, moved = 0, direction = 0, st0 = 0; };
     std::array<Seek, 2> seeks{};
     std::array<bool, 2> wasReady{ false, false };
     std::array<long long, 2> insertedAt{ -(1LL << 40), -(1LL << 40) };   // a disc turns from when it went in
     long long lastPoll = 0;
+    long long commandBusyUntil = -1;     // CB stays a moment after a SEEK's last byte (fdc.cpp)
     // Disc turbo (the host): the controller had a command or a seek running this recently.
     // A program reads a file sector after sector with short gaps; holdUs covers the gaps.
     long long lastBusyAt = -(1LL << 40);
@@ -145,10 +157,15 @@ private:
     void resultLater(const Outcome& o, long long at);
     void sectorCommand(int opcode);
     void readTrack();
-    void startTransfer(const std::vector<std::pair<std::shared_ptr<Track>, size_t>>& sectors, bool toFdc, long long from);
+    // One sector field the command moves, and the bytes it moves of it.
+    struct Field { std::shared_ptr<Track> track; size_t sector = 0; long long start = 0; int c = 0, h = 0, r = 0; };
+    void startTransfer(const std::vector<Field>& fields, bool toFdc);
+    void stepSeek(int drive);
+    std::shared_ptr<Track> sideOf(int driveIndex, int head) const;
     void finishScan();
     long long byteDue(int index) const;  // when transfer byte `index` is (or is wanted) at the head
     long long nextPass(int bytesFromIndex, long long from) const;   // the next time that place passes
+    long long nextId(const Place& place, long long from) const;     // when the next whole ID field has passed
     long long nextIndex(long long from) const { return nextPass(0, from); }
     long long headReadyAt();             // the head loaded: now, or after HLT
     void overrun();

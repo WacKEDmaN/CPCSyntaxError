@@ -14,11 +14,13 @@
 ;; MODEL_UV). Then each frame: the camera (W_CAMERA), the sky and ground graded by height
 ;; (W_SKY), the whole world through the Z-buffer (W_DRAW: clipped, lit by the sun, hazed with
 ;; distance), the cars and buildings (W_MODEL), the dashboard (GTEXT), and the V9990's pages
-;; flipped. The Z80 runs the race: the cars' physics, the rivals, the laps, the AY's engine, and
+;; flipped. The Z80 runs the race: the cars' physics, the rivals, the laps, the sound
+;; (speedway_sound.inc), and
 ;; on the CPC's own screen a map of the track with every car on it and the order.
 ;;
 ;; Keys: cursor keys or joystick (up: throttle, down: brake), C: the camera (behind / cockpit),
-;; Q: give up, M: the menu. Load at &4000 after MEMORY &3FFF (SPEEDWAY.BAS, the menu).
+;; Q: give up, M: the menu, S: the sound (the OPL4 / the CPC's own chip). Load at &4000 after
+;; MEMORY &3FFF (SPEEDWAY.BAS, the menu).
 
         org &4000
         jp start
@@ -129,7 +131,6 @@ GRA_LINE_ABSOLUTE   equ &BBF6
 GRA_PLOT_ABSOLUTE   equ &BBEA
 GRA_SET_PEN         equ &BBDE
 SCR_ACCESS          equ &BC59
-MC_SOUND_REGISTER   equ &BD34
 K_C     equ 62
 K_A     equ 69
 K_3     equ 57
@@ -280,6 +281,9 @@ race:   call flushkeys
 rc_cnt: call ticks
         ld (t_last),hl
         ld (t_count),hl
+        ld hl,142                       ; a light: a beep (440 Hz)
+        ld a,5
+        call beep
 rc_cw:  call frame_time
         call gear_keys
         call place_all
@@ -321,6 +325,8 @@ rc_cw:  call frame_time
         ld (in_steer),a
         ld a,15                         ; "GO" shown for a while
         ld (go_t),a
+        ld hl,71                        ; and a longer beep, an octave up
+        call beep
 rc_loop:
         call frame_time
         call player_input
@@ -437,11 +443,11 @@ rk2:    ld (clk_acc),a
 
 ;; ---------------------------------------------------------------- the grid
 ;; grid: the cars in rows of three behind the line, the player in the third row
-grid:   ld hl,puffs                     ; no smoke left over
-        ld b,NPUFF*8
-gr0:    ld (hl),0
-        inc hl
-        djnz gr0
+grid:   ld hl,cars                      ; the cars, and no smoke left over
+        ld de,cars+1
+        ld bc,NCAR*CAR_SIZE+NPUFF*8-1
+        ld (hl),0
+        ldir
         ld ix,cars
         ld iy,grid_tab
         ld b,NCAR
@@ -884,8 +890,11 @@ mp_v:   ld (ix+C_V),l
         call grip_now
         add hl,de
         bit 7,h
-        jr z,mp_dr
-        ld hl,0                         ; held: no slide
+        jr nz,mp_hd
+        ld a,1                          ; (heard: the tyres)
+        ld (slide),a
+        jr mp_dr
+mp_hd:  ld hl,0                         ; held: no slide
 mp_dr:  call asr2
         if TRACK==2
         call turn_neg                   ; a right-hand turn: pushed to the left
@@ -1721,7 +1730,7 @@ spin_start:
         ld (ix+C_SPIN),a
         ld a,3                          ; a puff of dark smoke at once
         call puff_add
-        jp bump_noise
+        jp crash_noise
 ;; spin_step: a spin's time on by dt / 2, its turn (spin^2 / 128: fast at first, ending square on),
 ;; tyre smoke every few ticks; and the spark's wait
 spin_step:
@@ -4044,134 +4053,8 @@ sf1:    ld a,(hl)
         djnz sf1
         ret
 
-;; ---------------------------------------------------------------- sound (the AY)
-env_setup:
-        ld a,7                          ; the mixer: tones A and B, noise on C
-        ld c,%00011100
-        call ay_reg
-        ld a,6
-        ld c,20
-        call ay_reg
-        ret
-;; ay_reg: AY register A = C, straight through the PPI (not the firmware's MC_SOUND_REGISTER:
-;; about 20 us, not over 100); DE, HL kept
-ay_reg: di
-        push de
-        ld e,c
-        ld b,&F4
-        out (c),a                       ; the register's number on port A
-        ld bc,&F6C0
-        out (c),c                       ; select it
-        ld c,0
-        out (c),c
-        ld b,&F4
-        out (c),e                       ; the value
-        ld bc,&F680
-        out (c),c                       ; write it
-        ld c,0
-        out (c),c
-        pop de
-        ei
-        ret
-;; engine_sound: the engine of the car on screen (snd_car, 6 gears) on A and B, a knock or a
-;; scrape on C
-engine_sound:
-        ld hl,(snd_car)
-        ld de,C_V
-        add hl,de
-        ld a,(hl)
-        inc hl
-        ld h,(hl)
-        ld l,a
-        ;; the engine's speed: its gear's (C_GEAR), 60 + v x 160 / the gear's top, at most 220
-        push hl
-        ld hl,(snd_car)
-        ld de,C_GEAR
-        add hl,de
-        ld a,(hl)
-        call gear_topa                  ; HL = its top
-        srl h
-        rr l
-        srl h
-        rr l
-        ex de,hl                        ; DE = top / 4
-        pop hl
-        push de
-        ld a,40
-        call mul16x8u                   ; v x 40
-        pop de
-        ld a,d
-        or e
-        jr z,es0
-        call div16                      ; v x 160 / top
-es0:    ld a,h
-        or a
-        jr nz,es_hi
-        ld a,l
-        cp 161
-        jr c,es1
-es_hi:  ld a,160
-es1:    add a,60
-        ld e,a                          ; 60-220: higher, faster
-        ld hl,700
-        ld d,0
-        or a
-        sbc hl,de
-        sbc hl,de                       ; the tone period: 700 down to 260
-        ld (eng_p),hl
-        ld a,0
-        ld c,l
-        call ay_reg
-        ld a,1
-        ld hl,(eng_p)
-        ld c,h
-        call ay_reg
-        ld hl,(eng_p)                   ; B: a little off A's, for the beat
-        ld de,9
-        add hl,de
-        ld a,2
-        ld c,l
-        push hl
-        call ay_reg
-        pop hl
-        ld a,3
-        ld c,h
-        call ay_reg
-        ld a,8
-        ld c,12
-        call ay_reg
-        ld a,9
-        ld c,9
-        call ay_reg
-        ld a,(noise_t)                  ; a knock dying away
-        or a
-        jr z,es_q
-        dec a
-        ld (noise_t),a
-es_q:   srl a
-        ld c,a
-        ld a,10
-        jp MC_SOUND_REGISTER
-bump_noise:
-scrape: push ix                         ; only the car on screen's (snd_car)
-        pop hl
-        ld de,(snd_car)
-        or a
-        sbc hl,de
-        ret nz
-        ld a,30
-        ld (noise_t),a
-        ret
-sound_off:
-        ld a,8
-        ld c,0
-        call ay_reg
-        ld a,9
-        ld c,0
-        call ay_reg
-        ld a,10
-        ld c,0
-        jp MC_SOUND_REGISTER
+;; ---------------------------------------------------------------- sound
+        include "speedway_sound.inc"
 
 ;; ---------------------------------------------------------------- setting up the card
 ;; send_models: the models (speedway_<track>_m.inc: length, then the bytes of a command)
@@ -5576,7 +5459,7 @@ txt_ctitle:
         endif
         db "(the longer the race, the faster the rivals)",13,10
         db "Up: throttle  down: brake  C: camera",13,10
-        db "A: autopilot  Q: give up  M: the menu",13,10
+        db "A: autopilot  Q: give up  M: the menu  S: the sound (OPL4 or AY)",13,10
         db "G: the gearbox automatic or manual (shown by the gear: 3A, 3M)  Z / X: down / up a gear",13,10
         db "P: pit next time by (fuel lasts 32 laps, tyres about 26: worn ones slide)",13,10
         db "   or drive into the pit lane on the inside, at the start of the main straight",13,10
@@ -5731,8 +5614,6 @@ p_top:  dw V_TOP
 race_th: db 0
 hist_n: db 0
 hist_dirty: db 0
-hist_l: ds 10
-hist_t: ds 20
 best_shown: dw 0
 end_t:  dw 0
 d3_v:   db 0
@@ -5780,10 +5661,8 @@ pf_y:   dw 0
 pf_z:   dw 0
 pf_age: db 0
 pf_kind: db 0
-puffs:  ds NPUFF*8
 drift:  dw 0
 vt:     dw 0
-eng_p:  dw 0
 sm_sign: db 0
 m_hi:   dw 0
 div_rem: dw 0
@@ -5834,7 +5713,6 @@ end_of_code:
 row_addr: ds 400
 ft_font: ds 96*8                        ; the font's characters 32-127 (font_copy)
 ln_buf: ds 40                           ; a line of the CPC's text
-cars:   ds NCAR*CAR_SIZE
         if TRACK==2
         include "speedway_bathurst_m.inc"
         endif
@@ -5849,5 +5727,10 @@ tex     equ models_stream               ; the textures as they are made (after s
 scr_sh  equ tex                         ; (in a race: what fchar last drew in text rows 3-14,
                                         ; columns 0-44; cleared by cpc_race)
 end_of_program equ tex+64*64
+cars    equ build_track                 ; the cars and the smoke: over the setting up's code (done before
+puffs   equ cars+NCAR*CAR_SIZE          ; the first grid, which clears them)
+hist_l  equ puffs+NPUFF*8               ; (the last ten laps: written before they are read)
+hist_t  equ hist_l+10
+        assert hist_t+20 <= tx_send_wide
         assert end_of_program < &A50D       ; (HIMEM with the card: its ROM's workspace is above)
         assert models_end < &A50D

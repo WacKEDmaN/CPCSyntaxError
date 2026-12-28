@@ -71,6 +71,18 @@ cc rasm.c -O2 -lm -march=native -o rasm
 #ifdef _WIN64
 #define OS_WIN 1
 #endif
+/* long is only 32 bits with Windows (even with Windows 64) => unsigned 32 bits values need a 64 bits type.
+   strtoll does not exist before Visual Studio 2013, _strtoi64 does */
+#ifdef _WIN32
+#define RASM_LONG __int64
+#define RASM_ULONG unsigned __int64
+#define RASM_STRTOL _strtoi64
+#else
+#define RASM_LONG long
+#define RASM_ULONG unsigned long
+#define RASM_STRTOL strtol
+#endif
+
 #ifndef OS_WIN
 #define KNORMAL  "\x1B[0m"
 #define KERROR   "\x1B[31m"
@@ -384,7 +396,8 @@ E_COMPUTE_OPERATION_GETSIZE    =69,
 E_COMPUTE_OPERATION_IS_REGISTER=70,
 E_COMPUTE_OPERATION_FILEBYTE   =71,
 E_COMPUTE_OPERATION_COUNTNOPS  =72,
-E_COMPUTE_OPERATION_END        =73
+E_COMPUTE_OPERATION_NEG        =73, // unary minus, works like a function without parenthesis
+E_COMPUTE_OPERATION_END        =74
 };
 
 struct s_compute_element {
@@ -458,6 +471,7 @@ enum e_expression {
 	E_EXPRESSION_RUN,    /* delayed RUN value */
 	E_EXPRESSION_ZXRUN,  /* delayed RUN value for ZX snapshot */
 	E_EXPRESSION_ZXSTACK,/* delayed STACK value for ZX snapshot */
+	E_EXPRESSION_ZXPAGE, /* delayed PAGING value for ZX 128K snapshot */
 	E_EXPRESSION_BRS     /* delayed shifting for BIT, RES, SET */
 };
 
@@ -467,11 +481,13 @@ struct s_expression {
 	int o;                    /* offset de depart 0, 1 ou 3 selon l'opcode */
 	int ptr;                  /* offset courant pour calculs relatifs */
 	int wptr;                 /* where to write the result  */
+	int physadr;              /* physical address, for $$ */
 	enum e_expression zetype; /* type of delayed write */
 	int lz;                   /* lz zone */
 	int ibank;                /* ibank of expression */
 	int iorgzone;             /* org of expression */
 	char *module;
+	int nop;                  /* nop counter when the expression was pushed, for COUNTNOPS with $ */
 	/*  RELOCATE SUPPORT FOR STATEMENTS REFERENCING $ (current code address) */
 	int wcodeadr;              /* codeadr of the instruction's literal field - captured before the pre-existing
 	                               "$" rewind resets codeadr back to the opcode start, so the real
@@ -612,6 +628,8 @@ struct s_hexbin {
 	unsigned char *data;
 	int datalen,rawlen;
 	char *filename;
+	char *rawname; // name as written in the source, tags are translated during the delayed load
+	int ifile;     // source file of the directive, first place to look for rawname
 	int crunch;
 	int version,minmatch;
 };
@@ -819,6 +837,7 @@ struct s_save {
 	int ibank;
 	int ioffset;
 	int isize;
+	char *offsetexpr,*sizeexpr; // translated when SAVE is executed, evaluated at the end
 	int iw,irun;
 	int iprotect,ihidden;
 	char *filename;
@@ -870,6 +889,8 @@ struct s_switchcase {
 	int refval;
 	int execute;
 	int casematch;
+	char *filename;
+	int line;
 };
 
 struct s_repeat_index {
@@ -916,6 +937,7 @@ struct s_macro {
 	int nbparam;
 	int multiArg;
 	int maxArg;
+	int empty; /* there is nothing to expand */
 };
 
 struct s_macro_position {
@@ -987,9 +1009,9 @@ struct s_snapshot_symbol {
 
 
 struct s_zxsnapshot {
-	
 	unsigned int run;
 	unsigned int stack;
+	unsigned int paging;
 };
 
 struct s_snapshot {
@@ -1124,6 +1146,7 @@ E_RASMSTRUCTFIELD_BYTE,
 E_RASMSTRUCTFIELD_WORD,
 E_RASMSTRUCTFIELD_LONG,
 E_RASMSTRUCTFIELD_REAL,
+E_RASMSTRUCTFIELD_REALMIKE, /* DEFF */
 E_RASMSTRUCTFIELD_END
 };
 struct s_rasmstructfield {
@@ -1183,6 +1206,11 @@ char *strpoker[]={
 struct s_poker {
 	enum e_poker method;
 	int istart,iend;
+	char *startexpr,*endexpr; /* own translation of the expressions, as words are used many times in loops and macros */
+	char *module;             /* labels must be searched in the module of the directive */
+	int codeadr;              /* logical address, for $ and relocated code */
+	int lz,iorgzone;          /* both are needed as crunched sections are moving memory */
+	int done;                 /* 1: computed, 2: computed before crunching the section */
 	int outputadr;
 	int ibank;
 	int istring;
@@ -1237,6 +1265,9 @@ struct s_assenv {
 	int nbbank,maxbank;
 	int *memsize;
 	int nbmemsize,maxmemsize;
+	int *memalloc; // real allocated size for each bank, as memsize does not grow with crunched sections
+	int nbmemalloc,maxmemalloc;
+	int zxsnap;
 	int forcetape,forcezx,forcecpr,forceROM,forceROMconcat,bankmode,snacpr;
 	int amsdos,forcesnapshot,packedbank,extendedCPR,xpr,cprinfo,cprinfo_export;
 	int lastbank,activebank; // current used bank where data/code has to be written | used with outputadr (see ORG tracking)
@@ -1261,6 +1292,7 @@ struct s_assenv {
 	char **rawfile; // case export
 	int *rawlen;    // case export
 	int nberr,flux;
+#define MACRO_MAXLEVEL 16 // default nested level of macros, may be raised with -mr option
 #define INSTRUCTION_MAXLENGTH 15	  // this does NOT include zero terminator but arrays start from zero index!
 	int fastmatch[256][INSTRUCTION_MAXLENGTH];
 #define FUNCTION_MAXLENGTH 14 // no terminator included too
@@ -1276,12 +1308,14 @@ struct s_assenv {
 	struct s_orgzone *orgzone;         // each ORG is monitored to avoid conflicts
 	int io,mo;
 	int deadend,insideORG,orgDone;
+	int delayedexpr; // current address must not be frozen in delayed expressions when crunched sections may move the code
 	struct s_memory_localisation *memory_localisation;
 	int imemory_localisation,mmemory_localisation;
 	/* Struct */
 	struct s_rasmstruct *rasmstruct;
 	int irasmstruct,mrasmstruct;
 	int getstruct;
+	void (*backup_output)(struct s_assenv *ae,const unsigned char v);
 	int backup_outputadr,backup_codeadr; // struct is declared like a NOCODE section so we must restore physical AND logical addresses after declaration ends
 	char *backup_filename;
 	int backup_line;
@@ -1290,7 +1324,7 @@ struct s_assenv {
 	/* expressions */
 	struct s_expression *expression;
 	int ie,me;
-	int maxam,as80,dams,pasmo,maxam_as80;  // compatibility flags
+	int maxam,dams;  // compatibility flags
 	float rough;
 	struct s_compute_core_data *computectx,ctx1,ctx2;
 	char *fastVarBuffer;
@@ -1350,6 +1384,7 @@ struct s_assenv {
 	int imacro,mmacro;
 	int macrovoid;
 	int macro_multi_line;
+	int macro_maxlevel; // nested level limit
 	/* labels locaux */
 	int repeatcounter,whilecounter,macrocounter;
 	struct s_macro_position *macropos;
@@ -1575,18 +1610,18 @@ struct s_math_keyword math_keyword[]={
 #define CRC_PO 0x0000504F
 #define CRC_PE 0x00005045
 #define CRC_M 0x0000004D
-#define CRC_HL_LOW 0x4C5F031F
-#define CRC_HL_HIGH 0x48160B00
-#define CRC_DE_LOW 0x4C5F0A13
-#define CRC_DE_HIGH 0x4816020C
-#define CRC_BC_LOW 0x4C5F0C15
-#define CRC_BC_HIGH 0x4816040A
-#define CRC_IX_LOW 0x4C5F171E
-#define CRC_IX_HIGH 0x48161F01
-#define CRC_IY_LOW 0x4C5F161E
-#define CRC_IY_HIGH 0x48161E01
-#define CRC_AF_LOW 0x4C5F0916
-#define CRC_AF_HIGH 0x48160109
+#define CRC_HL_LOW 0x4C2E031F
+#define CRC_HL_HIGH 0x48670B00
+#define CRC_DE_LOW 0x4C2E0A13
+#define CRC_DE_HIGH 0x4867020C
+#define CRC_BC_LOW 0x4C2E0C15
+#define CRC_BC_HIGH 0x4867040A
+#define CRC_IX_LOW 0x4C2E171E
+#define CRC_IX_HIGH 0x48671F01
+#define CRC_IY_LOW 0x4C2E161E
+#define CRC_IY_HIGH 0x48671E01
+#define CRC_AF_LOW 0x4C2E0916
+#define CRC_AF_HIGH 0x48670109
 #define CRC_F 0x00000046
 #define CRC_I 0x00000049
 #define CRC_R 0x00000052
@@ -1714,7 +1749,7 @@ struct s_math_keyword math_keyword[]={
 
 
 /* struct declaration use special instructions for defines */
-int ICRC_DEFB,ICRC_DEFW,ICRC_DEFI,ICRC_DEFR,ICRC_DEFF,ICRC_DF,ICRC_DEFS,ICRC_DB,ICRC_DW,ICRC_DR,ICRC_DS,ICRC_DF24;
+int ICRC_DEFB,ICRC_DEFW,ICRC_DEFI,ICRC_DEFR,ICRC_DEFF,ICRC_DF,ICRC_DEFS,ICRC_DB,ICRC_DW,ICRC_DR,ICRC_DS,ICRC_DF24,ICRC_DEFM,ICRC_DM;
 /* need to pre-declare var */
 extern struct s_asm_keyword instruction[];
 
@@ -2003,7 +2038,7 @@ char *TxtReplace(char *in_str, const char *in_substr, const char *out_substr, co
 				m1=out_str+sl;
 				m2=m1+dif;
 				sl+=dif;
-				while (m1!=str_look+l1-dif)
+				while (m1>=str_look+l1)
 				{
 					*m2=*m1;
 					m1--;m2--;
@@ -2073,13 +2108,14 @@ int _internal_LevenshteinDistance(const char *s,  const char *t)
    return r;
 }
 
+static unsigned int FastRandSeed=0x12345678;
+
 unsigned int FastRand()
 {
         #undef FUNC
         #define FUNC "FastRand"
-	static unsigned int zeseed=0x12345678;
-        zeseed=214013*zeseed+2531011;
-        return (zeseed>>16)&0x7FFF;
+        FastRandSeed=214013*FastRandSeed+2531011;
+        return (FastRandSeed>>16)&0x7FFF;
 }
 
 
@@ -2501,7 +2537,7 @@ int GetCRC(const char *label) {
         int i;
 
         // first bytes with fast exit
-        if (label[1]) {
+        if (label[0] && label[1]) {
                 if (label[2]) {
                         if (label[3]) {
 #if IS_BIG_ENDIAN
@@ -2557,7 +2593,7 @@ static inline int GetCRCandLength(const char *label, int *ilength) {
         int i;
 
         // first bytes with fast exit
-        if (label[1]) {
+        if (label[0] && label[1]) {
                 if (label[2]) {
                         if (label[3]) {
 #if IS_BIG_ENDIAN
@@ -2950,9 +2986,9 @@ unsigned char *__internal_MakeRosoftREAL(struct s_assenv *ae, double v, int iexp
 	int mesbits[32];
 	int ibit=0,exp=0;
 	// v2
-	unsigned long mantissa;
-	unsigned long deci;
-	unsigned long mask;
+	RASM_ULONG mantissa;
+	RASM_ULONG deci;
+	RASM_ULONG mask;
 	int isneg;
 
 	if (v<0.0) {isneg=1;v=-v;} else isneg=0;
@@ -3085,9 +3121,9 @@ unsigned char *__internal_MakeAmsdosREAL(struct s_assenv *ae, double v, int iexp
 	int j,ib,ibb;
 	int ibit=0,exp=0;
 	// v2
-	unsigned long mantissa;
-	unsigned long deci;
-	unsigned long mask;
+	RASM_ULONG mantissa;
+	RASM_ULONG deci;
+	RASM_ULONG mask;
 	int isneg;
 
 	memset(rc,0,sizeof(rc));
@@ -3363,6 +3399,13 @@ void FreeAssenv(struct s_assenv *ae)
 	for (i=0;i<256;i++) {
 		if (ae->iwnameromsna[i]) MemFree(ae->iwnameromsna[i]);
 	}
+	if (ae->memalloc) MemFree(ae->memalloc);
+	for (i=0;i<ae->nbpoker;i++) {
+		MemFree(ae->poker[i].startexpr);
+		MemFree(ae->poker[i].endexpr);
+		if (ae->poker[i].module) MemFree(ae->poker[i].module);
+	}
+	if (ae->maxpoker) MemFree(ae->poker);
 	for (i=0;i<ae->nbbank;i++) {
 		if (ae->mem[i]) MemFree(ae->mem[i]);
 	}
@@ -3388,6 +3431,8 @@ void FreeAssenv(struct s_assenv *ae)
 	if (ae->nbsave) {
 		for (i=0;i<ae->nbsave;i++) {
 			if (ae->save[i].filename) MemFree(ae->save[i].filename);
+			MemFree(ae->save[i].offsetexpr);
+			MemFree(ae->save[i].sizeexpr);
 		}
 		MemFree(ae->save);
 	}
@@ -3395,6 +3440,7 @@ void FreeAssenv(struct s_assenv *ae)
 		for (i=0;i<ae->ih;i++) {
 			//MemFree(ae->hexbin[i].data);
 			MemFree(ae->hexbin[i].filename);
+			if (ae->hexbin[i].rawname) MemFree(ae->hexbin[i].rawname);
 		}
 		MemFree(ae->hexbin);
 	}
@@ -3580,53 +3626,69 @@ void ___internal_output_disabled(struct s_assenv *ae,const unsigned char v)
 	#define FUNC "fake ___output"
 }
 
-void ___internal_output_extend(struct s_assenv *ae,const unsigned char v)
-{
-	/* limit exceededn, second chance if crunched section */
-	int requested_block;
-	int iscrunched=0;
-	int i;
+/*
+	___extend_bank
 
-	// limit exceed, are we using crunched sections?
+	the only place where the memory of a bank is growing, with LIMIT ...,EXTENDED or with crunched sections
+
+	needed: size of the bank in order to store the data
+	return: zero if this is not allowed (error is done, output is disabled)
+*/
+int ___extend_bank(struct s_assenv *ae, const int needed)
+{
+	#undef FUNC
+	#define FUNC "___extend_bank"
+
+	int i,iscrunched=0;
+	int bank=ae->activebank;
+	int size;
+
 	for (i=ae->ilz-1;i>=0;i--) {
-		if (ae->lzsection[i].ibank==ae->activebank) {
+		if (ae->lzsection[i].ibank==bank) {
 			iscrunched=1;
 			break;
 		}
 	}
 
-	if (!iscrunched && !ae->extended) {
-		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"output exceed limit %04X\n",ae->maxptr);
+	if (!iscrunched && (!ae->extended || needed>ae->extended_limit)) {
+		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"output exceed limit %04X\n",ae->extended?ae->extended_limit:ae->maxptr);
 		ae->stop=1;
 		___output=___internal_output_disabled;
-		return;
+		return 0;
 	}
 
-	if (iscrunched)
-	if (ae->maxptr&0xFFFF) {
-		rasm_printf(ae,KWARNING"Warning: Specific limits are not applied  when using crunched sections, cause memory blocks are moved unpredictably\n");
+	if (iscrunched && (ae->maxptr&0xFFFF)) {
+		rasm_printf(ae,KWARNING"Warning: Specific limits are not applied when using crunched sections, cause memory blocks are moved unpredictably\n");
 		if (ae->erronwarn) MaxError(ae);
 	}
 
+	/* never shrink, as we may come back to a bank already extended */
+	size=((needed+0xFFFF)>>16)*65536;
+	if (size>ae->memalloc[bank]) {
 #if TRACE_LZ
-	printf("**output exceed limit** extending memory space\n");
+		printf("**output exceed limit** extending memory space\n");
 #endif
-	requested_block=ae->outputadr>>16;
-	ae->mem[ae->activebank]=MemRealloc(ae->mem[ae->activebank],(requested_block+1)*65536);
-	ae->maxptr=(requested_block+1)*65536;
-	if (ae->maxptr<ae->extended_limit) ae->maxptr=ae->extended_limit;
+		ae->mem[bank]=MemRealloc(ae->mem[bank],size);
+		memset(ae->mem[bank]+ae->memalloc[bank],0,size-ae->memalloc[bank]);
+		ae->memalloc[bank]=size;
+		if (!iscrunched) rasm_printf(ae,KWARNING"[%s:%d] Warning: physical output overflow 64k\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
+	}
+
+	/* maxptr must NEVER be greater than allocated memory */
+	ae->maxptr=ae->memalloc[bank];
+	if (!iscrunched && ae->maxptr>ae->extended_limit) ae->maxptr=ae->extended_limit;
+	/* crunched sections use more than 64K only until they are crunched, then memsize must not change */
+	if (ae->extended) ae->memsize[bank]=ae->maxptr;
+	return 1;
+}
+
+void ___internal_output_extend(struct s_assenv *ae,const unsigned char v)
+{
+	/* limit exceeded, second chance if crunched section or extended limit */
+	if (!___extend_bank(ae,ae->outputadr+1)) return;
 	// eventually write byte ^_^
 	ae->mem[ae->activebank][ae->outputadr++]=v;
 	ae->codeadr++;
-
-	if (!iscrunched) rasm_printf(ae,KWARNING"[%s:%d] Warning: physical output overflow 64k\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
-		if (0) if (!ae->codeadrwrapwarned) {
-			ae->codeadrwrapwarned=1;
-			if (!ae->nowarning) {
-				rasm_printf(ae,KWARNING"[%s:%d] Warning: codeadr wrapped to #0000 (physical output kept growing past 64K)\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
-				if (ae->erronwarn) MaxError(ae);
-			}
-		}
 }
 void ___internal_output(struct s_assenv *ae,const unsigned char v)
 {
@@ -3688,7 +3750,6 @@ void ___output_set_limit(struct s_assenv *ae,const int zelimit,const int extende
 		limit=zelimit;
 		ae->extended=extended?1:0;
 		if (extended) {
-			limit=65536;
 			ae->extended_limit=zelimit;
 			// current org must have the flag!
 			ae->orgzone[ae->io-1].extended=1;
@@ -3701,6 +3762,8 @@ void ___output_set_limit(struct s_assenv *ae,const int zelimit,const int extende
 		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"limit too high for current output!");
 		ae->stop=1;
 	}
+	/* bank will grow on demand */
+	if (limit>ae->memalloc[ae->activebank]) limit=ae->memalloc[ae->activebank];
 	ae->maxptr=limit;
 }
 
@@ -4496,6 +4559,93 @@ struct s_label *SearchLabel(struct s_assenv *ae, const char *label, const int cr
 	return NULL;
 }
 
+/* build the full name of a symbol inside a module, the caller must free the result */
+char *MakeModuleName(struct s_assenv *ae, const char *module, const char *name)
+{
+	#undef FUNC
+	#define FUNC "MakeModuleName"
+
+	char *fullname;
+
+	fullname=MemMalloc(strlen(module)+strlen(ae->module_separator)+strlen(name)+1);
+	strcpy(fullname,module);
+	strcat(fullname,ae->module_separator);
+	strcat(fullname,name);
+	return fullname;
+}
+/* same rule as expressions: look for the symbol of the module first, then for the global one */
+struct s_label *SearchLabelInModule(struct s_assenv *ae, const char *module, const char *name)
+{
+	#undef FUNC
+	#define FUNC "SearchLabelInModule"
+
+	struct s_label *curlabel=NULL;
+	char *fullname;
+
+	if (module) {
+		fullname=MakeModuleName(ae,module,name);
+		curlabel=SearchLabel(ae,fullname,GetCRC(fullname));
+		MemFree(fullname);
+	}
+	if (!curlabel) curlabel=SearchLabel(ae,name,GetCRC(name));
+	return curlabel;
+}
+struct s_alias *SearchAliasInModule(struct s_assenv *ae, const char *module, const char *name)
+{
+	#undef FUNC
+	#define FUNC "SearchAliasInModule"
+
+	struct s_alias *curalias=NULL;
+	char *fullname;
+
+	if (module) {
+		fullname=MakeModuleName(ae,module,name);
+		curalias=SearchAlias(ae,GetCRC(fullname),fullname);
+		MemFree(fullname);
+	}
+	if (!curalias) curalias=SearchAlias(ae,GetCRC(name),name);
+	return curalias;
+}
+/* a label or an alias of the module is always preferred to a global one */
+void SearchSymbolInModule(struct s_assenv *ae, const char *module, const char *name, struct s_label **curlabel, struct s_alias **curalias)
+{
+	#undef FUNC
+	#define FUNC "SearchSymbolInModule"
+
+	char *fullname;
+
+	*curlabel=NULL;
+	*curalias=NULL;
+	if (module) {
+		fullname=MakeModuleName(ae,module,name);
+		SearchSymbolInModule(ae,NULL,fullname,curlabel,curalias);
+		MemFree(fullname);
+		if (*curlabel || *curalias) return;
+	}
+	if ((*curlabel=SearchLabel(ae,name,GetCRC(name)))==NULL) *curalias=SearchAlias(ae,GetCRC(name),name);
+}
+/* struct instances, return -1 if not found */
+int SearchStructAliasInModule(struct s_assenv *ae, const char *module, const char *name)
+{
+	#undef FUNC
+	#define FUNC "SearchStructAliasInModule"
+
+	char *fullname;
+	int i,crc;
+
+	if (module) {
+		fullname=MakeModuleName(ae,module,name);
+		i=SearchStructAliasInModule(ae,NULL,fullname);
+		MemFree(fullname);
+		if (i>=0) return i;
+	}
+	crc=GetCRC(name);
+	for (i=0;i<ae->irasmstructalias;i++) {
+		if (ae->rasmstructalias[i].crc==crc && strcmp(ae->rasmstructalias[i].name,name)==0) return i;
+	}
+	return -1;
+}
+
 char *MakeLocalLabel(struct s_assenv *ae,const char *varbuffer, int *retdek)
 {
 	#undef FUNC
@@ -4578,6 +4728,35 @@ char *MakeLocalLabel(struct s_assenv *ae,const char *varbuffer, int *retdek)
 	}
 //printf("locallabel=[%s] (end)\n",locallabel);
 	return locallabel;
+}
+
+/* full name of a symbol: proximity and local labels depend on the current context. The caller must free the result */
+char *MakeSymbolName(struct s_assenv *ae, const char *name)
+{
+	#undef FUNC
+	#define FUNC "MakeSymbolName"
+
+	if (name[0]=='@' || (name[0]=='.' && !ae->dams)) return MakeLocalLabel(ae,name,NULL);
+	return TxtStrDup(name);
+}
+
+/* IFUSED needs to know the symbols used by the expressions which are not computed yet */
+void AddUsedSymbol(struct s_assenv *ae, const char *name)
+{
+	#undef FUNC
+	#define FUNC "AddUsedSymbol"
+
+	char *symbolname,*fullname;
+
+	symbolname=MakeSymbolName(ae,name);
+	InsertUsedToTree(ae,symbolname,GetCRC(symbolname));
+	/* the symbol may belong to the module */
+	if (ae->module && symbolname[0]!='@') {
+		fullname=MakeModuleName(ae,ae->module,symbolname);
+		InsertUsedToTree(ae,fullname,GetCRC(fullname));
+		MemFree(fullname);
+	}
+	MemFree(symbolname);
 }
 
 char *TradExpression(const char *zexp)
@@ -4704,6 +4883,22 @@ char *TranslateTag(struct s_assenv *ae, char *varbuffer, int *touched, const int
 }
 
 
+/* PUSH/POP with many registers, cost for each one of them (IY was already replaced by IX) */
+int __CountPushPop(const char *zearg, const int costIX, const int cost)
+{
+	#undef FUNC
+	#define FUNC "__CountPushPop"
+
+	int total=0;
+
+	while (zearg) {
+		if (strncmp(zearg,"IX",2)==0) total+=costIX; else total+=cost;
+		zearg=strchr(zearg,',');
+		if (zearg) zearg++;
+	}
+	return total;
+}
+
 int __GETNOP(struct s_assenv *ae,char *oplist, const int didx)
 {
 	#undef FUNC
@@ -4767,6 +4962,7 @@ int __GETNOP(struct s_assenv *ae,char *oplist, const int didx)
 			case CRC_RRCA:
 			case CRC_RRA:
 			case CRC_NOP:
+			case CRC_HALT: // meaningless but at least one nop
 			case CRC_CCF:
 			case CRC_DAA:
 			case CRC_SCF:
@@ -4814,7 +5010,7 @@ int __GETNOP(struct s_assenv *ae,char *oplist, const int didx)
 
 			case CRC_PUSH:
 				if (zearg) {
-					if (strcmp(zearg,"IX")==0) tick+=5; else tick+=4;
+					tick+=__CountPushPop(zearg,5,4);
 				} else {
 					MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"unsupported opcode [%s] for GETNOP, see documentation about this directive\n",opcode[idx]);
 				}
@@ -4822,7 +5018,7 @@ int __GETNOP(struct s_assenv *ae,char *oplist, const int didx)
 
 			case CRC_POP:
 				if (zearg) {
-					if (strcmp(zearg,"IX")==0) tick+=4; else tick+=3;
+					tick+=__CountPushPop(zearg,4,3);
 				} else {
 					MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"unsupported opcode [%s] for GETNOP, see documentation about this directive\n",opcode[idx]);
 				}
@@ -4935,12 +5131,8 @@ int __GETNOP(struct s_assenv *ae,char *oplist, const int didx)
 				tick+=4;
 				break;
 			case CRC_CALL:
-				// CALL is supposed to skip! (or not...) @@TODO les conditioooooooons
-				tick+=5;
-				if (zearg) {
-					if (strstr(zearg,"Z")) tick-=2;
-					if (strstr(zearg,"C")) tick-=2;
-				}
+				// conditionnal CALL is supposed to skip!
+				if (zearg && strchr(zearg,',')) tick+=3; else tick+=5;
 				break;
 			case CRC_JR:
 				// JR is supposed to loop!
@@ -5202,6 +5394,7 @@ int __GETTICK(struct s_assenv *ae, char *oplist, const int didx)
 			case CRC_RRCA:
 			case CRC_RRA:
 			case CRC_NOP:
+			case CRC_HALT: // meaningless but at least one nop
 			case CRC_CCF:
 			case CRC_DAA:
 			case CRC_SCF:
@@ -5250,7 +5443,7 @@ int __GETTICK(struct s_assenv *ae, char *oplist, const int didx)
 
 			case CRC_PUSH:
 				if (zearg) {
-					if (strcmp(zearg,"IX")==0) tick+=15; else tick+=11;
+					tick+=__CountPushPop(zearg,15,11);
 				} else {
 					MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"unsupported opcode [%s] for GETTICK, see documentation about this directive\n",opcode[idx]);
 				}
@@ -5258,7 +5451,7 @@ int __GETTICK(struct s_assenv *ae, char *oplist, const int didx)
 
 			case CRC_POP:
 				if (zearg) {
-					if (strcmp(zearg,"IX")==0) tick+=14; else tick+=10;
+					tick+=__CountPushPop(zearg,14,10);
 				} else {
 					MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"unsupported opcode [%s] for GETTICK, see documentation about this directive\n",opcode[idx]);
 				}
@@ -5372,8 +5565,8 @@ int __GETTICK(struct s_assenv *ae, char *oplist, const int didx)
 				tick+=13;
 				break;
 			case CRC_CALL:
-				// CALL is supposed to skip!
-				tick+=10;
+				// conditionnal CALL is supposed to skip!
+				if (zearg && strchr(zearg,',')) tick+=10; else tick+=17;
 				break;
 			case CRC_JR:
 				// JR is supposed to loop!
@@ -5539,8 +5732,8 @@ int __GETTICK(struct s_assenv *ae, char *oplist, const int didx)
 									case CRC_D:
 									case CRC_E:
 									case CRC_H:
-									case CRC_L:tick+=19;break;
-									default:tick+=23;
+									case CRC_L:
+									default:tick+=19;
 								}
 							} else if (listarg[0][0]=='(' && listarg[0][strlen(listarg[0])-1]==')') {
 								/* memory */
@@ -5683,6 +5876,10 @@ int __COUNTNOPS(struct s_assenv *ae,char *label1, char *label2, int didx)
 	char *newLabel1=NULL,*newLabel2=NULL;
 	int alloc1=0,alloc2=0;
 	int duree;
+	/* most of the time expressions are computed at the very end, so use the context of the expression */
+	int delayed=(didx>0 && didx<ae->ie);
+	char *module=delayed?ae->expression[didx].module:ae->module;
+	int curnop=delayed?ae->expression[didx].nop:ae->nop;
 
 	// is there proximity label?
 	if (label1[0]=='.') {
@@ -5693,6 +5890,8 @@ int __COUNTNOPS(struct s_assenv *ae,char *label1, char *label2, int didx)
 				newLabel1=MemMalloc(strlen(label1)+1+ae->lastgloballabellen);
 				sprintf(newLabel1,"%s%s",ae->lastgloballabel,label1);
 				alloc1=1;
+			} else {
+				newLabel1=label1; // orphan proximity label
 			}
 		}
 	} else {
@@ -5706,6 +5905,8 @@ int __COUNTNOPS(struct s_assenv *ae,char *label1, char *label2, int didx)
 				newLabel2=MemMalloc(strlen(label2)+1+ae->lastgloballabellen);
 				sprintf(newLabel2,"%s%s",ae->lastgloballabel,label2);
 				alloc2=1;
+			} else {
+				newLabel2=label2; // orphan proximity label
 			}
 		}
 	} else {
@@ -5713,16 +5914,16 @@ int __COUNTNOPS(struct s_assenv *ae,char *label1, char *label2, int didx)
 	}
 
 	// first look for module label!                                        
-	if (ae->module) {
-		char *labelmodule1,*labelmodule2;
+	if (module) {
+		char *labelmodule1,*labelmodule2=NULL;
 
-		labelmodule1=MemMalloc(ae->modulen+2+strlen(newLabel1));
-		strcpy(labelmodule1,ae->module);
+		labelmodule1=MemMalloc(strlen(module)+2+strlen(newLabel1));
+		strcpy(labelmodule1,module);
 		strcat(labelmodule1,ae->module_separator);
 		strcat(labelmodule1,newLabel1);
 		if (strcmp(label2,"$")) {
-			labelmodule2=MemMalloc(ae->modulen+2+strlen(newLabel2));
-			strcpy(labelmodule2,ae->module);
+			labelmodule2=MemMalloc(strlen(module)+2+strlen(newLabel2));
+			strcpy(labelmodule2,module);
 			strcat(labelmodule2,ae->module_separator);
 			strcat(labelmodule2,newLabel2);
 			secondlabel=SearchLabel(ae,labelmodule2,GetCRC(labelmodule2));
@@ -5730,7 +5931,7 @@ int __COUNTNOPS(struct s_assenv *ae,char *label1, char *label2, int didx)
 
 		firstlabel=SearchLabel(ae,labelmodule1,GetCRC(labelmodule1));
 		MemFree(labelmodule1);
-		MemFree(labelmodule2);
+		if (labelmodule2) MemFree(labelmodule2);
 	}
 	if (!firstlabel) {
 		// seconde chance au tirage (typical case is label with module specified)
@@ -5747,7 +5948,7 @@ int __COUNTNOPS(struct s_assenv *ae,char *label1, char *label2, int didx)
 		return 0;
 	}
 	if (!strcmp(label2,"$")) {
-		duree=ae->nop-firstlabel->nop;
+		duree=curnop-firstlabel->nop;
 	} else {
 		if (!secondlabel) {
 			MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"COUNTNOPS second label not known [%s]\n",label2);
@@ -5892,7 +6093,7 @@ int __GETSIZE(struct s_assenv *ae, char *oplist, const int didx)
 
 			case CRC_PUSH:
 				if (zearg) {
-					if (strcmp(zearg,"IX")==0) osize+=2; else osize+=1;
+					osize+=__CountPushPop(zearg,2,1);
 				} else {
 					MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"unsupported opcode [%s] for GETSIZE, see documentation about this directive\n",opcode[idx]);
 				}
@@ -5900,7 +6101,7 @@ int __GETSIZE(struct s_assenv *ae, char *oplist, const int didx)
 
 			case CRC_POP:
 				if (zearg) {
-					if (strcmp(zearg,"IX")==0) osize+=2; else osize+=1;
+					osize+=__CountPushPop(zearg,2,1);
 				} else {
 					MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"unsupported opcode [%s] for GETSIZE, see documentation about this directive\n",opcode[idx]);
 				}
@@ -6335,6 +6536,7 @@ char *getOperatorStr(const int operator) {
 		case E_COMPUTE_OPERATION_MOD:strcpy(opStr,"mod");break;
 		case E_COMPUTE_OPERATION_XOR:strcpy(opStr,"xor");break;
 		case E_COMPUTE_OPERATION_NOT:strcpy(opStr,"!");break;
+		case E_COMPUTE_OPERATION_NEG:strcpy(opStr,"-");break;
 		case E_COMPUTE_OPERATION_SHL:strcpy(opStr,"<<");break;
 		case E_COMPUTE_OPERATION_SHR:strcpy(opStr,">>");break;
 		case E_COMPUTE_OPERATION_BAND:strcpy(opStr,"&&");break;
@@ -6399,6 +6601,24 @@ char *getOperatorStr(const int operator) {
 	return opStr;
 }
 
+/*
+	the symbol % is a modulo when there is an operand before (value, label, closing parenthesis...)
+	otherwise this is the prefix of a binary value
+*/
+int IsModuloSymbol(struct s_assenv *ae, const char *expr, const int idx)
+{
+	#undef FUNC
+	#define FUNC "IsModuloSymbol"
+
+	if (!idx) return 0;
+	switch (expr[idx-1]) {
+		case ')':
+		case '"':
+		case '\'':return 1;
+		default:return ae->AutomateExpressionValidChar[((int)expr[idx-1])&0xFF];
+	}
+}
+
 double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,const int ptr, const int didx)
 {
 	#undef FUNC
@@ -6417,7 +6637,7 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 	struct s_compute_element stackelement;
 	int o2,okclose,itoken;
 	
-	int idx=0,crc,icheck,is_binary,ivar=0;
+	int idx=0,crc,icheck,ivar=0;
 	char asciivalue[11];
 	unsigned char c;
 	int accu_err=0;
@@ -6465,15 +6685,8 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 	if (!zeexpression[0]) {
 		return 0;
 	}
-	/* double hack if the first value is negative */
-	if (zeexpression[0]=='-') {
-		if (ae->AutomateExpressionValidCharFirst[(int)zeexpression[1]&0xFF]) {
-			allow_minus_as_sign=1;
-		} else {
-			memset(&stackelement,0,sizeof(stackelement));
-			ObjectArrayAddDynamicValueConcat((void **)&ae->computectx->tokenstack,&nbtokenstack,&ae->computectx->maxtokenstack,&stackelement,sizeof(stackelement));
-		}
-	}
+	/* the first minus is always a sign */
+	if (zeexpression[0]=='-') allow_minus_as_sign=1;
 
 	/* is there ascii char? */
 	while ((c=zeexpression[idx])!=0) {
@@ -6512,7 +6725,7 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 			}
 		}
 		
-		idx++;
+		if (zeexpression[idx]) idx++; // unclosed quote
 	}
 #if TRACE_COMPUTE_EXPRESSION
 	printf("apres conversion des chars [%s]\n",zeexpression);
@@ -6536,7 +6749,18 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 					//StateMachineResizeBuffer(&ae->computectx->varbuffer,ivar,&ae->computectx->maxivar);
 					idx++;
 				}
-				if (zeexpression[idx]) idx++; else MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"ComputeExpression [%s] quote bug!\n",TradExpression(zeexpression));
+				if (!zeexpression[idx] || !ivar) {
+					if (!zeexpression[idx]) {
+						MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"quote is not closed in expression [%s]\n",TradExpression(zeexpression));
+					} else {
+						MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"empty string in expression [%s]\n",TradExpression(zeexpression));
+					}
+					if (!original) {
+						MemFree(zeexpression);
+					}
+					return 0;
+				}
+				idx++;
 				ae->computectx->varbuffer[ivar]=0;
 				is_string=1; // donc on ira jamais utiliser startvar derriere
 				break;
@@ -6636,6 +6860,7 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 				if (allow_minus_as_sign) {
 					/* previous char was an opening parenthesis or an operator */
 					ivar=0;
+					startvar=idx; // an alias may be replaced here
 					ae->computectx->varbuffer[ivar++]='-';
 					//StateMachineResizeBuffer(&ae->computectx->varbuffer,ivar,&ae->computectx->maxivar);
 					c=zeexpression[++idx];
@@ -6648,33 +6873,13 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 							//StateMachineResizeBuffer(&ae->computectx->varbuffer,ivar,&ae->computectx->maxivar);
 							c=zeexpression[++idx];
 						}
-					} else {
-#if 0
-						// hack " (-( " model
-						if (c=='(') {
-							zeexpression=TxtReplace(zeexpression,"(-(","(0-(",0);
-							original=0; // not an original string anymore
-							// restart engine in a proper state...
-							nboperatorstack=parenth=ivar=idx=maccu=accu_err=0;
-							startvar=is_string=allow_minus_as_sign=0;
-							nbtokenstack=nbcomputestack=0;
-							continue;
-						}
-#endif
-						//  handling properly this particular case without realloc or restarting engine
-						if (c=='(' && idx>1 && zeexpression[idx-2]=='(') {
-							// add a literal value ZERO in the stack before minus sign
-							stackelement.operator=E_COMPUTE_OPERATION_PUSH_DATASTC;
-							stackelement.value=0;
-							stackelement.string=NULL;
-							ObjectArrayAddDynamicValueConcat((void **)&ae->computectx->tokenstack,&nbtokenstack,&ae->computectx->maxtokenstack,&stackelement,sizeof(stackelement));
-							allow_minus_as_sign=0;
-							ivar=0;
-							// cheat parser to let him continue like it is supposed to be
-							c='-';
-							idx--; // because there is a ++ afterward
-							break;
-						}
+					} else if (c=='(' || c=='-' || c=='!') {
+						/* the minus is applied to a parenthesis, another minus or a NOT => real unary operator */
+						memset(&stackelement,0,sizeof(stackelement));
+						stackelement.operator=E_COMPUTE_OPERATION_NEG;
+						ObjectArrayAddDynamicValueConcat((void **)&ae->computectx->tokenstack,&nbtokenstack,&ae->computectx->maxtokenstack,&stackelement,sizeof(stackelement));
+						ivar=0;
+						continue;
 					}
 					ae->computectx->varbuffer[ivar]=0;
 					if (ivar<2) {
@@ -6692,44 +6897,7 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 			/* operator OR binary value */
 			case '%':
 				/* % symbol may be a modulo or a binary literal value */
-				is_binary=0;
-				for (icheck=1;zeexpression[idx+icheck];icheck++) {
-					switch (zeexpression[idx+icheck]) {
-						case '1':
-						case '0':/* still binary */
-							is_binary=1;
-							break;
-						case '+':
-						case '-':
-						case '/':
-						case '*':
-						case '|':
-						case 'm':
-						case '%':
-						case '^':
-						case '&':
-						case '(':
-						case ')':
-						case '=':
-						case '<':
-						case '>':
-						case '!':
-						case '[':
-						case ']':
-							if (is_binary) is_binary=2; else is_binary=-1;
-							break;
-						default:
-							is_binary=-1;
-					}
-					if (is_binary==2) {
-						break;
-					}
-					if (is_binary==-1) {
-						is_binary=0;
-						break;
-					}
-				}
-				if (!is_binary) {
+				if (IsModuloSymbol(ae,zeexpression,idx)) {
 					allow_minus_as_sign=1;
 					c='m';
 					break;
@@ -6831,17 +6999,17 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 							MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid hex number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 							break;
 						}
-						curval=strtol(ae->computectx->varbuffer+minusptr+2,NULL,16);
+						curval=RASM_STRTOL(ae->computectx->varbuffer+minusptr+2,NULL,16);
 						break;
 					} else
 					/* 0b binary value hack */
-					if (ae->computectx->varbuffer[minusptr+1]=='B' && (ae->computectx->varbuffer[minusptr+2]>='0' && ae->computectx->varbuffer[minusptr+2]<='1')) {
+					if (ae->computectx->varbuffer[minusptr+1]=='B' && ae->computectx->varbuffer[ivar-1]!='H' && (ae->computectx->varbuffer[minusptr+2]>='0' && ae->computectx->varbuffer[minusptr+2]<='1')) {
 						for (icheck=minusptr+3;ae->computectx->varbuffer[icheck];icheck++) {
 							if (ae->computectx->varbuffer[icheck]>='0' && ae->computectx->varbuffer[icheck]<='1') continue;
 							MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid binary number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 							break;
 						}
-						curval=strtol(ae->computectx->varbuffer+minusptr+2,NULL,2);
+						curval=RASM_STRTOL(ae->computectx->varbuffer+minusptr+2,NULL,2);
 						break;
 					}
 					/* 0o octal value hack */
@@ -6851,7 +7019,7 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 							MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid octal number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 							break;
 						}
-						curval=strtol(ae->computectx->varbuffer+minusptr+2,NULL,8);
+						curval=RASM_STRTOL(ae->computectx->varbuffer+minusptr+2,NULL,8);
 						break;
 					}
 				case '1':
@@ -6873,14 +7041,14 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 									if (ae->AutomateHexa[(int)ae->computectx->varbuffer[icheck]&0xFF]) continue;
 									MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid hex number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 								}
-								curval=strtol(ae->computectx->varbuffer+minusptr,NULL,16);
+								curval=RASM_STRTOL(ae->computectx->varbuffer+minusptr,NULL,16);
 								break;
 							case 'B':
 								for (icheck=minusptr;ae->computectx->varbuffer[icheck+1];icheck++) {
 									if (ae->computectx->varbuffer[icheck]=='0' || ae->computectx->varbuffer[icheck]=='1') continue;
 									MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid binary number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 								}
-								curval=strtol(ae->computectx->varbuffer+minusptr,NULL,2);
+								curval=RASM_STRTOL(ae->computectx->varbuffer+minusptr,NULL,2);
 								break;
 							default:
 								MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
@@ -6901,7 +7069,7 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 						MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid binary number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 						break;
 					}
-					curval=strtol(ae->computectx->varbuffer+minusptr+1,NULL,2);
+					curval=RASM_STRTOL(ae->computectx->varbuffer+minusptr+1,NULL,2);
 					break;
 				case '#':
 					/* check number */
@@ -6913,7 +7081,7 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 						MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid hex number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 						break;
 					}
-					curval=strtol(ae->computectx->varbuffer+minusptr+1,NULL,16);
+					curval=RASM_STRTOL(ae->computectx->varbuffer+minusptr+1,NULL,16);
 					break;
 				default:
 					if (!curlyflag) {
@@ -6924,7 +7092,7 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 								MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid hex number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 								break;
 							}
-							curval=strtol(ae->computectx->varbuffer+minusptr+1,NULL,16);
+							curval=RASM_STRTOL(ae->computectx->varbuffer+minusptr+1,NULL,16);
 							break;
 						}
 						/* @ octal value hack */
@@ -6934,20 +7102,8 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 								MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - %s is not a valid octal number\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 								break;
 							}
-							curval=strtol(ae->computectx->varbuffer+minusptr+1,NULL,8);
+							curval=RASM_STRTOL(ae->computectx->varbuffer+minusptr+1,NULL,8);
 							break;
-						}
-						/* Intel hexa value hack */
-						if (ae->AutomateHexa[(int)ae->computectx->varbuffer[minusptr+0]&0xFF]) {
-							if (ae->computectx->varbuffer[ivar-1]=='H') {
-								for (icheck=minusptr;ae->computectx->varbuffer[icheck+1];icheck++) {
-									if (!ae->AutomateHexa[(int)ae->computectx->varbuffer[icheck]&0xFF]) break;
-								}
-								if (!ae->computectx->varbuffer[icheck+1]) {
-									curval=strtol(ae->computectx->varbuffer+minusptr,NULL,16);
-									break;
-								}
-							}
 						}
 					} else { // curlyflag
 						char *minivarbuffer;
@@ -6979,7 +7135,7 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 					depends on what the caller passed as ptr. E.g. ORG $+100 treats $ as outputadr, while JR $ treats it as codeadr. 
 					(for compatibility with original rasm notation) */
 	                if (ae->computectx->varbuffer[minusptr + 0]=='$' && ae->computectx->varbuffer[minusptr + 1]=='$' && ivar == 2+minusptr) {
-						curval=ae->outputadr;
+						if (didx>0 && didx<ae->ie) curval=ae->expression[didx].physadr; else curval=ae->outputadr;
 					} else if (ae->computectx->varbuffer[minusptr+0]=='$' && ivar==1+minusptr) { //ae->computectx->varbuffer[minusptr+1]==0) {
 						curval=ptr;
 					} else {
@@ -6997,8 +7153,13 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 								do {
 									if (math_keyword[imkey].crc==crc && strcmp(math_keyword[imkey].mnemo+1,ae->computectx->varbuffer+minusptr+1)==0) {
 										/* push function as operator! */
-										stackelement.operator=math_keyword[imkey].operation;
 										stackelement.string=NULL;
+										if (minusptr) {
+											/* the minus is applied to the result of the function */
+											stackelement.operator=E_COMPUTE_OPERATION_NEG;
+											ObjectArrayAddDynamicValueConcat((void **)&ae->computectx->tokenstack,&nbtokenstack,&ae->computectx->maxtokenstack,&stackelement,sizeof(stackelement));
+										}
+										stackelement.operator=math_keyword[imkey].operation;
 										/************************************************
 										      C R E A T E    E X T R A     T O K E N
 										************************************************/
@@ -7039,6 +7200,12 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 							if (ae->computectx->varbuffer[minusptr]!='{') {
 								bank=0;
 								page=0;
+							} else if (strcmp(ae->computectx->varbuffer+minusptr,"{BANK}")==0 || strcmp(ae->computectx->varbuffer+minusptr,"{PAGE}")==0
+								|| strcmp(ae->computectx->varbuffer+minusptr,"{PAGESET}")==0 || strcmp(ae->computectx->varbuffer+minusptr,"{SIZEOF}")==0) {
+								MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] - tag %s must be followed by a name\n",TradExpression(zeexpression),ae->computectx->varbuffer+minusptr);
+								bank=0;
+								page=3; // no label to look for
+								curval=0;
 							} else if (strncmp(ae->computectx->varbuffer+minusptr,"{BANK}",6)==0) {
 								bank=6;
 								page=0;
@@ -7065,12 +7232,8 @@ double ComputeExpressionCore(struct s_assenv *ae,char *original_zeexpression,con
 								crc=GetCRC(ae->computectx->varbuffer+minusptr+bank);
 								curval=-1;
 								/* search in structures aliases */
-								for (i=0;i<ae->irasmstructalias;i++) {
-									if (ae->rasmstructalias[i].crc==crc && strcmp(ae->rasmstructalias[i].name,ae->computectx->varbuffer+minusptr+bank)==0) {
-										curval=ae->rasmstructalias[i].size;
-										break;
-									}
-								}
+								i=SearchStructAliasInModule(ae,didx>0 && didx<ae->ie?ae->expression[didx].module:ae->module,ae->computectx->varbuffer+minusptr+bank);
+								if (i>=0) curval=ae->rasmstructalias[i].size;
 								/* search in structures prototypes and subfields */
 								if (curval==-1) for (i=0;i<ae->irasmstruct;i++) {
 									if (ae->rasmstruct[i].crc==crc && strcmp(ae->rasmstruct[i].name,ae->computectx->varbuffer+minusptr+bank)==0) {
@@ -7170,6 +7333,17 @@ if (didx>0 && didx<ae->ie) {
 
 
 
+/* an alias of the module is used rather than a global label declared later with the same name */
+if (curlabel && !bank) {
+	const char *curmodule=didx>0 && didx<ae->ie?ae->expression[didx].module:ae->module;
+	if (curmodule && strcmp(curlabel->name,ae->computectx->varbuffer+minusptr)==0) {
+		struct s_label *modulelabel;
+		struct s_alias *modulealias;
+		SearchSymbolInModule(ae,curmodule,ae->computectx->varbuffer+minusptr,&modulelabel,&modulealias);
+		if (modulealias) curlabel=NULL;
+	}
+}
+
 								if (curlabel) {
 									curlabel->used=1;
 									if (ae->stage<2) {
@@ -7205,13 +7379,17 @@ printf("page=%d | ptr=%X ibank=%d\n",page,curlabel->ptr,curlabel->ibank);
 													case 0:
 														if (ae->forcesnapshot && curlabel->ibank>260) {
 															int isr;
-															for (isr=0;isr<256;isr++) {
+															for (isr=0;isr<257;isr++) {
 																if (ae->rombank[isr]==curlabel->ibank) {
 																	curval=isr;
 																	break;
 																}
 															}
-															if (isr==256) {
+															if (isr>=256) {
+																curval=0;
+																if (isr==256)
+																MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] cannot use BANK - label [%s] is in LOWER ROM!\n",TradExpression(zeexpression),ae->computectx->varbuffer);
+																else
 																MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] cannot use BANK - label [%s] is in a temporary space!\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 															}
 														} else {
@@ -7225,7 +7403,7 @@ printf("page=%d | ptr=%X ibank=%d\n",page,curlabel->ptr,curlabel->ibank);
 											int process_label=1;
 
 											// si on est dans une section crunchée, on doit faire un contrôle étendu du scope du label
-											if (ae->lzsection[curlabel->lz].lzversion) {
+											if (didx>0 && ae->lzsection[curlabel->lz].lzversion) { // immediate evaluation (didx is zero) is done before crunching, everything is known
 												/* label MUST be intermediate OR in the crunched block */
 												//if (curlabel->iorgzone==ae->expression[didx].iorgzone) {
 												if (curlabel->lz<=ae->expression[didx].lz || ae->orgzone[curlabel->iorgzone].inplace==0) {
@@ -7266,13 +7444,16 @@ printf("page=%d | ptr=%X ibank=%d\n",page,curlabel->ptr,curlabel->ibank);
 															case 0:
 																if (ae->forcesnapshot && curlabel->ibank>260) {
 																	int isr;
-																	for (isr=0;isr<256;isr++) {
+																	for (isr=0;isr<=256;isr++) {
 																		if (ae->rombank[isr]==curlabel->ibank) {
 																			curval=isr;
 																			break;
 																		}
 																	}
-																	if (isr==256) {
+																	if (isr>=256) {
+																		curval=0;
+																		if (isr==256)
+																	MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] cannot use BANK - label [%s] is in LOWER ROM!\n",TradExpression(zeexpression),ae->computectx->varbuffer); else
 																		MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] cannot use BANK - label [%s] is in a temporary space!\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 																	}
 																} else {
@@ -7321,13 +7502,16 @@ printf("stage 2 | page=%d | ptr=%X ibank=%d\n",page,curlabel->ptr,curlabel->iban
 													// patch to get real ROM number + error message
 													if (ae->forcesnapshot && curlabel->ibank>260) {
 														int isr;
-														for (isr=0;isr<256;isr++) {
+														for (isr=0;isr<257;isr++) {
 															if (ae->rombank[isr]==curlabel->ibank) {
 																curval=isr;
 																break;
 															}
 														}
-														if (isr==256) {
+														if (isr>=256) {
+															curval=0;
+															if (isr==256)
+																MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] cannot use BANK - label [%s] is in LOWER ROM!\n",TradExpression(zeexpression),ae->computectx->varbuffer); else
 															MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"expression [%s] cannot use BANK - label [%s] is in a temporary space!\n",TradExpression(zeexpression),ae->computectx->varbuffer);
 														}
 													} else {
@@ -7400,13 +7584,9 @@ printf("stage 2 | page=%d | ptr=%X ibank=%d\n",page,curlabel->ptr,curlabel->iban
 										strncpy(zeexpression+startvar+minusptr,curalias->translation,newlen); /* copy without zero terminator */
 										if (minusptr && !ae->AutomateExpressionValidCharFirst[(int)zeexpression[startvar + minusptr]&0xFF]) {
 											/* the preserved unary "-" no longer merges into a signed literal now that the alias
-											   text follows it (e.g. "-SOME_ALIAS" expanding to "-(3+4)*2") - push the same
-											   empty token used for a leading "-(" at function entry (the "double hack",
-											   ~line 6246), since that one-time check ran before this alias substitution
-											   and never saw the resulting text */
-											memset(&stackelement,0,sizeof(stackelement));
-											ObjectArrayAddDynamicValueConcat((void **)&ae->computectx->tokenstack,&nbtokenstack,&ae->computectx->maxtokenstack,&stackelement,sizeof(stackelement));
-											allow_minus_as_sign=0;
+											   text follows it (e.g. "-SOME_ALIAS" expanding to "-(3+4)*2") - parse it again
+											   as a sign in order to get an unary operator */
+											allow_minus_as_sign=1;
 										}
 										idx=startvar;
 										ivar=0;
@@ -7431,23 +7611,27 @@ printf("stage 2 | page=%d | ptr=%X ibank=%d\n",page,curlabel->ptr,curlabel->iban
 			printf("EVOL 119 -> looking for struct %s IDX=%d\n",structlabel,validx);
 #endif
 											/* unoptimized search in structures aliases */
-											crc=GetCRC(structlabel);
-											for (i=0;i<ae->irasmstructalias;i++) {
-												if (ae->rasmstructalias[i].crc==crc && strcmp(ae->rasmstructalias[i].name,structlabel)==0) {
+											i=SearchStructAliasInModule(ae,didx>0 && didx<ae->ie?ae->expression[didx].module:ae->module,structlabel);
+											if (i>=0) {
 #if TRACE_STRUCT
 							printf("EVOL 119 -> found! ptr=%d size=%d\n",ae->rasmstructalias[i].ptr,ae->rasmstructalias[i].size);
 #endif
-													curval=ae->rasmstructalias[i].size*validx+ae->rasmstructalias[i].ptr;
-													if (validx>=ae->rasmstructalias[i].nbelem) {
-														if (!ae->nowarning) {
-															rasm_printf(ae,KWARNING"[%s:%d] Warning: index out of array size!\n",GetExpFile(ae,didx),GetExpLine(ae,didx));
-															if (ae->erronwarn) MaxError(ae);
-														}
-													}
-													break;
+												/* the label may have been relocated by a crunched section */
+												curlabel=SearchLabel(ae,ae->rasmstructalias[i].name,ae->rasmstructalias[i].crc);
+												curval=ae->rasmstructalias[i].size*validx+(curlabel?curlabel->ptr:ae->rasmstructalias[i].ptr);
+												/* same scope rule as labels */
+												if (curlabel && ae->stage<2 && didx>0 && curlabel->lz>=0 && ae->lzsection[curlabel->lz].lzversion
+													&& curlabel->lz>ae->expression[didx].lz && ae->orgzone[curlabel->iorgzone].inplace) {
+													MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"Label [%s] evaluation error!\n%s",ae->computectx->varbuffer,
+															!ae->flux?" => the struct is located after the crunched section of the expression where it's used\n":"");
 												}
-											}
-											if (i==ae->irasmstructalias) {
+												if (validx>=ae->rasmstructalias[i].nbelem) {
+													if (!ae->nowarning) {
+														rasm_printf(ae,KWARNING"[%s:%d] Warning: index out of array size!\n",GetExpFile(ae,didx),GetExpLine(ae,didx));
+														if (ae->erronwarn) MaxError(ae);
+													}
+												}
+											} else {
 												/* not found */
 												validx=-1;
 											}
@@ -7694,7 +7878,6 @@ printf("op-- string=%p\n",ae->computectx->operatorstack[o2].string);
 			case E_COMPUTE_OPERATION_OR:
 			case E_COMPUTE_OPERATION_MOD:
 			case E_COMPUTE_OPERATION_XOR:
-			case E_COMPUTE_OPERATION_NOT:
 			case E_COMPUTE_OPERATION_SHL:
 			case E_COMPUTE_OPERATION_SHR:
 			case E_COMPUTE_OPERATION_BAND:
@@ -7720,6 +7903,10 @@ printf("ADD OPERATOR %s string=%p\n",getOperatorStr(ae->computectx->tokenstack[i
 				}
 				ObjectArrayAddDynamicValueConcat((void **)&ae->computectx->operatorstack,&nboperatorstack,&ae->computectx->maxoperatorstack,&ae->computectx->tokenstack[itoken],sizeof(stackelement));
 				break;
+			// prefix operators must not pop anything, their operand is not known yet
+			case E_COMPUTE_OPERATION_NOT:
+			case E_COMPUTE_OPERATION_NEG:
+			// functions
 			case E_COMPUTE_OPERATION_SIN:
 			case E_COMPUTE_OPERATION_COS:
 			case E_COMPUTE_OPERATION_INT:
@@ -7792,15 +7979,15 @@ printf("=== STACK EXECUTION ===\n");
 	/********************************************
 	        E X E C U T E        S T A C K
 	********************************************/
-	if (ae->maxam_as80) {
-		int workinterval;
-		if (ae->as80) workinterval=0xFFFFFFFF; else workinterval=0xFFFF;
+	if (ae->maxam) {
+		int workinterval=0xFFFF;
 		if (maccu<=nbcomputestack) {
 			maccu=16+nbcomputestack;
 			accu=MemRealloc(accu,sizeof(double)*maccu);
 		}
 		for (i=0;i<nbcomputestack;i++) {
-			switch (computestack[i].operator) {
+			/* an operator or a function always needs something on the stack */
+			if (paccu>0 || computestack[i].operator==E_COMPUTE_OPERATION_PUSH_DATASTC) switch (computestack[i].operator) {
 				/************************************************
 				  c a s e s   s h o u l d    b e    s o r t e d
 				************************************************/
@@ -7830,7 +8017,7 @@ printf("=== STACK EXECUTION ===\n");
 							MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"division by zero in expression [%s]\n",TradExpression(zeexpression));
 							accu[paccu-2]=0;
 						} else {
-							accu[paccu-2]=(((int)accu[paccu-2])&workinterval)/divisor;
+							if (divisor==-1) accu[paccu-2]=-(double)(((int)accu[paccu-2])&workinterval); else accu[paccu-2]=(((int)accu[paccu-2])&workinterval)/divisor; // INT_MIN/-1 overflows
 						}
 					}
 					paccu--;
@@ -7845,11 +8032,12 @@ printf("=== STACK EXECUTION ===\n");
 							MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"division by zero (mod) in expression [%s]\n",TradExpression(zeexpression));
 							accu[paccu-2]=0;
 						} else {
-							accu[paccu-2]=(((int)accu[paccu-2])&workinterval)%divisor;
+							if (divisor==-1) accu[paccu-2]=0; else accu[paccu-2]=(((int)accu[paccu-2])&workinterval)%divisor; // INT_MIN%-1 overflows
 						}
 					}
 					paccu--;
 					break;
+				case E_COMPUTE_OPERATION_NOT:/* half operator, half function */ if (paccu>0) accu[paccu-1]=!(((int)accu[paccu-1])&workinterval);break;
 				case E_COMPUTE_OPERATION_SHL:if (paccu>1) accu[paccu-2]=((int)accu[paccu-2])<<((int)accu[paccu-1]);
 								if (((int)accu[paccu-1])>31 || ((int)accu[paccu-1])<-31) {
 									if (!ae->nowarning) {
@@ -7878,6 +8066,7 @@ printf("=== STACK EXECUTION ===\n");
 				case E_COMPUTE_OPERATION_GREATER:if (paccu>1) accu[paccu-2]=((int)accu[paccu-2]&workinterval)>((int)accu[paccu-1]&workinterval);paccu--;break;
 				case E_COMPUTE_OPERATION_GREATEREQ:if (paccu>1) accu[paccu-2]=((int)accu[paccu-2]&workinterval)>=((int)accu[paccu-1]&workinterval);paccu--;break;
 				/* functions */
+				case E_COMPUTE_OPERATION_NEG:if (paccu>0) accu[paccu-1]=(-(int)accu[paccu-1])&workinterval;break;
 				case E_COMPUTE_OPERATION_SIN:if (paccu>0) accu[paccu-1]=(int)sin(accu[paccu-1]*3.1415926545/180.0);break;
 				case E_COMPUTE_OPERATION_COS:if (paccu>0) accu[paccu-1]=(int)cos(accu[paccu-1]*3.1415926545/180.0);break;
 				case E_COMPUTE_OPERATION_ASIN:if (paccu>0) accu[paccu-1]=(int)asin(accu[paccu-1])*180.0/3.1415926545;break;
@@ -8176,7 +8365,7 @@ printf("=== STACK EXECUTION ===\n");
 								  break;
 				default:MakeError(ae,GetExpIdx(ae,didx),GetCurrentFile(ae),GetExpLine(ae,didx),"invalid computing state! (%d)\n",computestack[i].operator);paccu=0;
 			}
-			if (!paccu) {
+			if (paccu<=0) {
 				if (zeexpression[0]=='&') {
 					MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"Missing operand for calculation [%s] Did you use & for an hexadecimal value?\n",TradExpression(zeexpression));
 				} else {
@@ -8275,7 +8464,8 @@ printf("=== STACK EXECUTION ===\n");
 		}
 		printf("\n");
 	#endif
-			switch (computestack[i].operator) {
+			/* an operator or a function always needs something on the stack */
+			if (paccu>0 || computestack[i].operator==E_COMPUTE_OPERATION_PUSH_DATASTC) switch (computestack[i].operator) {
 				case E_COMPUTE_OPERATION_PUSH_DATASTC:
 					if (computestack[i].string) {
 						/* string hack => send string index in the computestack array */
@@ -8308,7 +8498,7 @@ printf("=== STACK EXECUTION ===\n");
 							MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"division by zero in expression [%s]\n",TradExpression(zeexpression));
 							accu[paccu-2]=0;
 						} else {
-							accu[paccu-2]=(int)(((int)accu[paccu-2])/divisor);
+							if (divisor==-1) accu[paccu-2]=-(double)((int)accu[paccu-2]); else accu[paccu-2]=(int)(((int)accu[paccu-2])/divisor); // INT_MIN/-1 overflows
 						}
 					}
 					paccu--;
@@ -8324,7 +8514,7 @@ printf("=== STACK EXECUTION ===\n");
 							MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"division by zero (mod) in expression [%s]\n",TradExpression(zeexpression));
 							accu[paccu-2]=0;
 						} else {
-							accu[paccu-2]=((int)floor(accu[paccu-2]+0.5))%divisor;
+							if (divisor==-1) accu[paccu-2]=0; else accu[paccu-2]=((int)floor(accu[paccu-2]+0.5))%divisor; // INT_MIN%-1 overflows
 						}
 					}
 					paccu--;
@@ -8353,10 +8543,11 @@ printf("=== STACK EXECUTION ===\n");
 				case E_COMPUTE_OPERATION_LOWER:if (paccu>1) accu[paccu-2]=accu[paccu-2]<accu[paccu-1];paccu--;break;
 				case E_COMPUTE_OPERATION_LOWEREQ:if (paccu>1) accu[paccu-2]=accu[paccu-2]<=accu[paccu-1];paccu--;break;
 				case E_COMPUTE_OPERATION_EQUAL:if (paccu>1) accu[paccu-2]=fabs(accu[paccu-2]-accu[paccu-1])<0.000001;paccu--;break;
-				case E_COMPUTE_OPERATION_NOTEQUAL:if (paccu>1) accu[paccu-2]=accu[paccu-2]!=accu[paccu-1];paccu--;break;
+				case E_COMPUTE_OPERATION_NOTEQUAL:if (paccu>1) accu[paccu-2]=fabs(accu[paccu-2]-accu[paccu-1])>=0.000001;paccu--;break; // must be the opposite of EQUAL
 				case E_COMPUTE_OPERATION_GREATER:if (paccu>1) accu[paccu-2]=accu[paccu-2]>accu[paccu-1];paccu--;break;
 				case E_COMPUTE_OPERATION_GREATEREQ:if (paccu>1) accu[paccu-2]=accu[paccu-2]>=accu[paccu-1];paccu--;break;
 				/* functions */
+				case E_COMPUTE_OPERATION_NEG:if (paccu>0) accu[paccu-1]=-accu[paccu-1];break;
 				case E_COMPUTE_OPERATION_SIN:if (paccu>0) accu[paccu-1]=sin(accu[paccu-1]*3.1415926545/180.0);break;
 				case E_COMPUTE_OPERATION_COS:if (paccu>0) accu[paccu-1]=cos(accu[paccu-1]*3.1415926545/180.0);break;
 				case E_COMPUTE_OPERATION_ASIN:if (paccu>0) accu[paccu-1]=asin(accu[paccu-1])*180.0/3.1415926545;break;
@@ -8657,7 +8848,7 @@ printf("=== STACK EXECUTION ===\n");
 								  break;
 				default:MakeError(ae,GetExpIdx(ae,didx),GetCurrentFile(ae),GetExpLine(ae,didx),"invalid computing state! (%d)\n",computestack[i].operator);paccu=0;
 			}
-			if (!paccu) {
+			if (paccu<=0) {
 				if (zeexpression[0]=='&') {
 					MakeError(ae,GetExpIdx(ae,didx),GetExpFile(ae,didx),GetExpLine(ae,didx),"Missing operand for calculation [%s] Did you use & for an hexadecimal value?\n",TradExpression(zeexpression));
 				} else {
@@ -8716,8 +8907,102 @@ void ExpressionSetDicoVar(struct s_assenv *ae,const char *name, const double v, 
 		MemFree(curdic.name);
 		return;
 	}
+	if (SearchAlias(ae,curdic.crc,curdic.name)) {
+		MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"cannot create variable [%s] as there is already an alias with the same name\n",name);
+		MemFree(curdic.name);
+		return;
+	}
 #endif
 	InsertDicoToTree(ae,&curdic);
+}
+
+int InsertLabelToTree(struct s_assenv *ae, const struct s_label *label);
+
+/*
+	EquAnchorDollar
+
+	as soon as there is a crunched section, following addresses may still move until the very end, so $ cannot be
+	frozen in an alias. It must not stay as is either, or it would be computed where the alias is used!
+	=> replace $ with a hidden label, this one will be relocated like any other label
+*/
+char *EquAnchorDollar(struct s_assenv *ae, char *zexp)
+{
+	#undef FUNC
+	#define FUNC "EquAnchorDollar"
+
+	struct s_label curlabel={0};
+	char hidden[32]={0};
+	int i,lhid=0;
+	char quote=0;
+
+	for (i=0;zexp[i];i++) {
+		if (quote) {
+			if (zexp[i]==quote) quote=0;
+			continue;
+		}
+		if (zexp[i]=='\'' || zexp[i]=='"') {
+			quote=zexp[i];
+			continue;
+		}
+		if (zexp[i]!='$') continue;
+		/* $$ is the same as $ when the code is not relocated */
+		if (zexp[i+1]=='$' && ae->codeadr==ae->outputadr && !ae->AutomateExpressionValidChar[((int)zexp[i+2])&0xFF] && !(i && ae->AutomateExpressionValidChar[((int)zexp[i-1])&0xFF])) {
+			MemMove(zexp+i,zexp+i+1,strlen(zexp+i+1)+1);
+		}
+		/* neither $$, $FF, nor {BANK}$ */
+		if (ae->AutomateExpressionValidChar[((int)zexp[i+1])&0xFF] || (i && ae->AutomateExpressionValidChar[((int)zexp[i-1])&0xFF])) {
+			while (ae->AutomateExpressionValidChar[((int)zexp[i+1])&0xFF]) i++;
+			continue;
+		}
+		if (!lhid) {
+			sprintf(hidden,"EQD%dOX",ae->il);
+			lhid=strlen(hidden);
+			curlabel.name=TxtStrDup(hidden);
+			curlabel.crc=GetCRC(curlabel.name);
+			curlabel.ptr=ae->codeadr;
+			curlabel.ibank=ae->activebank;
+			curlabel.iorgzone=ae->io-1;
+			curlabel.lz=ae->lz;
+			curlabel.relocatable=ae->relocblockactive?1:0;
+			curlabel.fileidx=ae->wl[ae->idx].ifile;
+			curlabel.fileline=ae->wl[ae->idx].l;
+			curlabel.backidx=ae->il;
+			curlabel.nop=ae->nop;
+			if (InsertLabelToTree(ae,&curlabel)) {
+				ObjectArrayAddDynamicValueConcat((void **)&ae->label,&ae->il,&ae->ml,&curlabel,sizeof(curlabel));
+			} else {
+				MemFree(curlabel.name); // cannot happen, il is unique
+			}
+		}
+		zexp=MemRealloc(zexp,strlen(zexp)+lhid);
+		MemMove(zexp+i+lhid,zexp+i+1,strlen(zexp+i+1)+1);
+		memcpy(zexp+i,hidden,lhid);
+		i+=lhid-1;
+	}
+	return zexp;
+}
+
+/* look for the first alias mark, affectation or comparison of an expression, quoted chars do not count
+   return the index of the terminator when there is none */
+int GetExpressionDecision(struct s_assenv *ae, const char *expr)
+{
+	#undef FUNC
+	#define FUNC "GetExpressionDecision"
+
+	int idx=0;
+	char quote=0;
+
+	while (expr[idx]) {
+		if (quote) {
+			if (expr[idx]==quote) quote=0; else if (expr[idx]=='\\' && expr[idx+1]) idx++;
+		} else if (expr[idx]=='\'' || expr[idx]=='"') {
+			quote=expr[idx];
+		} else if (ae->AutomateExpressionDecision[((int)expr[idx])&0xFF]) {
+			break;
+		}
+		idx++;
+	}
+	return idx;
 }
 
 double ComputeExpression(struct s_assenv *ae,char *expr, const int ptr, const int didx, const int expected_eval)
@@ -8730,9 +9015,11 @@ double ComputeExpression(struct s_assenv *ae,char *expr, const int ptr, const in
 	double v;
 	struct s_alias curalias;
 	struct s_expr_dico *curdic;
+	char **tokens;
+	int i,nbToken,selfalias=0;
 
 
-	while (!ae->AutomateExpressionDecision[((int)expr[idx])&0xFF]) idx++;
+	idx=GetExpressionDecision(ae,expr);
 
 	switch (ae->AutomateExpressionDecision[((int)expr[idx])&0xFF]) {
 		/*****************************************
@@ -8773,6 +9060,11 @@ printf("MakeAlias (2) EXPR=[%s EQU %s]\n",expr,ptr_exp2);
                         if (curalias.alias[0]!='@' && ae->module && ae->modulen) {
                                 char *newaliasname;
 
+				if (SearchLabel(ae,curalias.alias,GetCRC(curalias.alias))) {
+					MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"cannot create alias [%s] in module [%s] as there is already a global label with the same name\n",curalias.alias,ae->module);
+				} else if (SearchAlias(ae,GetCRC(curalias.alias),curalias.alias)) {
+					MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"cannot create alias [%s] in module [%s] as there is already a global alias with the same name\n",curalias.alias,ae->module);
+				}
                                 newaliasname=MemMalloc(strlen(curalias.alias)+ae->modulen+2);
                                 strcpy(newaliasname,ae->module);
                                 strcat(newaliasname,ae->module_separator);
@@ -8802,6 +9094,7 @@ printf("MakeAlias (2) EXPR=[%s EQU %s]\n",expr,ptr_exp2);
 #endif
 				curalias.translation=MemMalloc(strlen(ptr_exp2)+1+2);
 				sprintf(curalias.translation,"(%s)",ptr_exp2);
+				if (ae->ilz) curalias.translation=EquAnchorDollar(ae,curalias.translation);
 #if TRACE_COMPUTE_EXPRESSION
 printf("MakeAlias (3) EXPR=[%s EQU %s]\n",expr,ptr_exp2);
 printf("alias translation [%s] -> ",curalias.translation);fflush(stdout);
@@ -8813,43 +9106,30 @@ printf("%s\n",curalias.translation);
 				curalias.len=strlen(curalias.translation);
 				curalias.autorise_export=ae->autorise_export;
 				curalias.iw=ae->idx;
-				if (InsertAliasToTree(ae,&curalias)) {
-					char **tokens;
-					int i,nbToken;
+				/* is there the alias himself in the alias? Must be checked before the insertion */
+				tokens=getToken(curalias.translation,&nbToken);
+				for (i=0;i<nbToken;i++) {
+					if (strcmp(tokens[i],curalias.alias)==0) selfalias=1;
+					MemFree(tokens[i]);
+				}
+				if (nbToken) MemFree(tokens);
 
-					//printf("alias=%s\n",curalias.alias);
-					// is there the alias himself in the alias...
-					tokens=getToken(curalias.translation,&nbToken);
-					for (i=0;i<nbToken;i++) {
-						//printf("token=[%s]\n",tokens[i]);
-						if (strcmp(tokens[i],curalias.alias)==0) {
-							MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"Alias are not variables, use = instead of EQU\n");
-							MemFree(curalias.translation);
-							MemFree(curalias.alias);
-							curalias.alias=NULL;
+				if (selfalias) {
+					MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"Alias are not variables, use = instead of EQU\n");
+					MemFree(curalias.translation);
+					MemFree(curalias.alias);
+				} else if (InsertAliasToTree(ae,&curalias)) {
+					ObjectArrayAddDynamicValueConcat((void**)&ae->alias,&ae->ialias,&ae->malias,&curalias,sizeof(curalias));
+					for (i=0;i<ae->ialias-1;i++) {
+						/* is there previous aliases in the new alias? */
+						if (strstr(ae->alias[ae->ialias-1].translation,ae->alias[i].alias)) {
+							/* there is a match, apply alias translation */
+							ExpressionFastTranslate(ae,&ae->alias[ae->ialias-1].translation,2);
+							/* need to compute again len */
+							ae->alias[ae->ialias-1].len=strlen(ae->alias[ae->ialias-1].translation);
+							break;
 						}
 					}
-					if (nbToken) {
-						for (i=0;i<nbToken;i++) {
-							MemFree(tokens[i]);
-						}
-						MemFree(tokens);
-					}
-					
-					if (curalias.alias) {
-						ObjectArrayAddDynamicValueConcat((void**)&ae->alias,&ae->ialias,&ae->malias,&curalias,sizeof(curalias));
-						for (i=0;i<ae->ialias-1;i++) {
-							/* is there previous aliases in the new alias? */
-							if (strstr(ae->alias[ae->ialias-1].translation,ae->alias[i].alias)) {
-								/* there is a match, apply alias translation */
-								ExpressionFastTranslate(ae,&ae->alias[ae->ialias-1].translation,2);
-								/* need to compute again len */
-								ae->alias[ae->ialias-1].len=strlen(ae->alias[ae->ialias-1].translation);
-								break;
-							}
-						}
-					}
-
 				} else {
 					MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"Duplicate alias [%s]\n",expr);
 					MemFree(curalias.translation);
@@ -8930,12 +9210,23 @@ printf("***********\n");
 								case '+':curdic->v+=v;ptr_exp[-1]='+';break;
 								case '-':curdic->v-=v;ptr_exp[-1]='-';break;
 								case '*':curdic->v*=v;ptr_exp[-1]='*';break;
-								case '/':curdic->v/=v;ptr_exp[-1]='/';break;
+								case '/':if (v==0) {
+										MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"division by zero (div) in expression  [%s]\n",expr);
+									 } else {
+										 curdic->v/=v;ptr_exp[-1]='/';
+									}
+									 break;
 								/* bit operations */
 								case '|':curdic->v=((int)curdic->v)|((int)v);ptr_exp[-1]='|';break;
 								case '&':curdic->v=((int)curdic->v)&((int)v);ptr_exp[-1]='&';break;
 								case '^':curdic->v=((int)curdic->v)^((int)v);ptr_exp[-1]='^';break;
-								case '%':curdic->v=((int)curdic->v)%((int)v);ptr_exp[-1]='%';break;
+								case '%':if (((int)v)==0) {
+										MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"division by zero (mod) in expression  [%s]\n",expr);
+									 } else {
+										 if (((int)v)==-1) curdic->v=0; else curdic->v=((int)curdic->v)%((int)v); // INT_MIN%-1 overflows
+										 ptr_exp[-1]='%';
+									 }
+									 break;
 								case ']':curdic->v=((int)curdic->v)>>((int)v);ptr_exp[-1]=']';
 									 if (v>31 || v<-31) {
 										if (!ae->nowarning) {
@@ -9026,7 +9317,12 @@ void ExpressionFastTranslate(struct s_assenv *ae, char **ptr_expr, const int ful
 	char *expr,*locallabel;
 	int curly=0,curlyflag=0;
 	char *Automate;
-	int recurse=-1,recursecount=0;
+	/* nested alias replacements: length of the expression after each one of them */
+	static int *recurse=NULL;
+	static int maxrecurse=0;
+	int irecurse=0,tail;
+	int globaltail=-1,modulelabel; /* >=0 when parsing the text of a global alias */
+	int incountnops=0;
 
 	//StateMachineResizeBuffer(&varbuffer,128,&maxivar);
 	varbuffer=ae->fastVarBuffer;
@@ -9038,7 +9334,7 @@ void ExpressionFastTranslate(struct s_assenv *ae, char **ptr_expr, const int ful
 printf("fast [%s]\n",expr);
 #endif
 
-	while (!ae->AutomateExpressionDecision[((int)expr[idx])&0xFF]) idx++;
+	idx=GetExpressionDecision(ae,expr);
 
 	switch (ae->maxam) {
 		default:
@@ -9075,7 +9371,7 @@ printf("fast [%s]\n",expr);
 						idx+=3;
 					} else {
 						idx++;
-						while (expr[idx] && expr[idx]!=c) if (expr[idx]=='\\') idx+=2; else idx++;
+						while (expr[idx] && expr[idx]!=c) if (expr[idx]=='\\' && expr[idx+1]) idx+=2; else idx++;
 					}
 				} else if (expr[idx+1] && expr[idx+2]==c) {
 					if (idx>=12 && strncmp("IS_REGISTER(",&expr[idx-12],12)==0) {
@@ -9085,12 +9381,34 @@ printf("fast [%s]\n",expr);
 						memcpy(expr+idx,tmpuchar,3);
 					}
 					idx+=2;
+				} else if (incountnops && fullreplace && !ae->dams && (expr[idx+1]=='.' || expr[idx+1]=='@') && strchr(expr+idx+1,c)) {
+					/* COUNTNOPS is using label names, proximity and local ones must be translated in the current context */
+					char *labname;
+					int lablen;
+					idx++;
+					lablen=strchr(expr+idx,c)-(expr+idx);
+					labname=TxtStrDup(expr+idx);
+					labname[lablen]=0;
+					for (newlen=0;labname[newlen];newlen++) labname[newlen]=toupper(labname[newlen]);
+					locallabel=MakeLocalLabel(ae,labname,NULL);
+					MemFree(labname);
+					newlen=strlen(locallabel);
+					lenw=strlen(expr);
+					if (newlen>lablen) expr=*ptr_expr=MemRealloc(expr,lenw+newlen-lablen+1);
+					MemMove(expr+idx+newlen,expr+idx+lablen,lenw-idx-lablen+1);
+					memcpy(expr+idx,locallabel,newlen);
+					MemFree(locallabel);
+					idx+=newlen;
 				} else {
 					idx++;
-					while (expr[idx] && expr[idx]!=c) if (expr[idx]=='\\') idx+=2; else idx++;
+					while (expr[idx] && expr[idx]!=c) if (expr[idx]=='\\' && expr[idx+1]) idx+=2; else idx++;
 				}
-				idx++;
+				if (expr[idx]) idx++; // unclosed quote
 				ivar=0;
+				break;
+			case ')':
+				incountnops=0;
+				idx++;
 				break;
 			/* operator / parenthesis */
 			case '!':
@@ -9098,7 +9416,6 @@ printf("fast [%s]\n",expr);
 			case '>':
 			case '<':
 			case '(':
-			case ')':
 			case ']':
 			case '[':
 			case '*':
@@ -9114,6 +9431,12 @@ printf("fast [%s]\n",expr);
 			case ',':
 				idx++;
 				break;
+			case '%':
+				if (IsModuloSymbol(ae,expr,idx)) {
+					idx++;
+					break;
+				}
+				/* binary value */
 			default:
 				startvar=idx;
 				if (ae->AutomateExpressionValidCharFirst[((int)c)&0xFF]) {
@@ -9153,6 +9476,8 @@ printf("fast [%s]\n",expr);
 					return;
 				}
 		}
+
+		if (ivar==9 && expr[idx]=='(' && strcmp(varbuffer,"COUNTNOPS")==0) incountnops=1;
 
 		// fast does not try to translate anything beginning with a number
 		if (ivar && (varbuffer[0]<'0' || varbuffer[0]>'9')) {
@@ -9196,7 +9521,7 @@ printf("ExpressionFastTranslate (full) => varbuffer=[%s] lz=%d\n",varbuffer,ae->
 				// $$ is always the current physical output position (outputadr), usable anywhere
 				// (unlike $ which means codeadr everywhere except for ORG address expression)
 				if (varbuffer[0]=='$' && varbuffer[1]=='$' && !varbuffer[2]) {
-					if (ae->lz==-1) {
+					if (!ae->delayedexpr || !ae->ilz) {
 						#ifdef OS_WIN
 						snprintf(curval,sizeof(curval)-1,"%d",ae->outputadr);
 						newlen=strlen(curval);
@@ -9220,7 +9545,7 @@ printf("ExpressionFastTranslate (full) => varbuffer=[%s] lz=%d\n",varbuffer,ae->
 					found_replace=1;
 				// le dollar seul est l'adresse courante qu'il faut remplacer
 				} else if (varbuffer[0]=='$' && !varbuffer[1]) {
-					if (ae->lz==-1) {
+					if (!ae->delayedexpr || !ae->ilz) {
 						if (ae->insideORG) {
 							#ifdef OS_WIN
 							snprintf(curval,sizeof(curval)-1,"%d",ae->outputadr);
@@ -9287,6 +9612,9 @@ printf("ExpressionFastTranslate (full) -> replace var (%s=%0.1lf)\n",varbuffer,v
 			/* non trouve on cherche dans les alias avec la priorités aux modules */
 			if (!found_replace) {
 
+				tail=strlen(expr)-startvar-ivar;
+				if (tail<=globaltail) globaltail=-1; /* end of the global alias */
+				modulelabel=0;
 				if (ae->module) {
 					char *dblvarbuffer;
 // handle module!!!
@@ -9299,26 +9627,28 @@ printf("ExpressionFastTranslate SearchAlias inside module => varbuffer=[%s]\n",v
 					strcat(dblvarbuffer,ae->module_separator);
 					strcat(dblvarbuffer,varbuffer);
 					curalias=SearchAlias(ae,GetCRC(dblvarbuffer),dblvarbuffer);
+					/* a label of the module hides the global alias, except in the text of a global alias */
+					if (!curalias && globaltail<0 && SearchLabel(ae,dblvarbuffer,GetCRC(dblvarbuffer))) modulelabel=1;
 					MemFree(dblvarbuffer);
 				} else {
 					curalias=NULL;
 				}
 
-				if (curalias || (curalias=SearchAlias(ae,crc,varbuffer))) {
+				if (curalias || (!modulelabel && (curalias=SearchAlias(ae,crc,varbuffer)))) {
 					curalias->used=1;
+					if (ae->module && globaltail<0 && strcmp(curalias->alias,varbuffer)==0) globaltail=tail;
 					newlen=curalias->len;
 					lenw=strlen(expr);
-					/* infinite replacement check */
-					if (recurse<=startvar) {
-						/* recurse maximum count is a mix of alias len and alias number */
-						if (recursecount>ae->ialias) {
-							if (strchr(expr,'~')!=NULL) *strchr(expr,'~')=0;
-							MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"alias definition of %s has infinite recursivity\n",expr);
-							expr[0]=0; /* avoid some errors due to shitty definition */
-							return;
-						} else {
-							recursecount++;
-						}
+					/* infinite replacement check: replaced text is parsed again, so we are still inside a previous
+					   alias as long as there is more text on the right than after this one. There cannot be more
+					   nested aliases than existing ones */
+					while (irecurse && recurse[irecurse-1]>=tail) irecurse--;
+					IntArrayAddDynamicValueConcat(&recurse,&irecurse,&maxrecurse,tail);
+					if (irecurse>ae->ialias+1) {
+						if (strchr(expr,'~')!=NULL) *strchr(expr,'~')=0;
+						MakeError(ae,ae->idx,GetCurrentFile(ae),GetExpLine(ae,0),"alias definition of %s has infinite recursivity\n",expr);
+						expr[0]=0; /* avoid some errors due to shitty definition */
+						return;
 					}
 					if (newlen>ivar) {
 						/* realloc bigger */
@@ -9330,13 +9660,17 @@ printf("ExpressionFastTranslate SearchAlias inside module => varbuffer=[%s]\n",v
 					strncpy(expr+startvar,curalias->translation,newlen); /* copy without zero terminator */
 					found_replace=1;
 					/* need to parse again alias because of delayed declarations */
-					recurse=startvar;
 					idx=startvar;
 					ivar=0;
 				} else {
 				}
 			}
 			if (!found_replace) {
+				/* unknown symbol -> add to used symbol pool, {SIZEOF} does not use the address of the symbol */
+				if (strncmp(varbuffer,"{BANK}",6)==0 || strncmp(varbuffer,"{PAGE}",6)==0) tagoffset=6; else
+				if (strncmp(varbuffer,"{PAGESET}",9)==0) tagoffset=9; else tagoffset=0;
+				if (ae->AutomateValidLabelFirst[varbuffer[tagoffset]&0xFF]) AddUsedSymbol(ae,varbuffer+tagoffset);
+
 				/* non trouve c'est peut-etre un label ou un alias local - mais pas de l'octal */
 				if (fullreplace) {
 				if (varbuffer[0]=='@' && (varbuffer[1]<'0' || varbuffer[1]>'9')) {
@@ -9434,7 +9768,7 @@ printf("exprout=[%s]\n",expr);
 						if (zepoint) {
 							/* far proximity access */
 							int suffixlen,dotpos;
-							dotpos=(zepoint-varbuffer);
+							dotpos=(zepoint-varbuffer-tagoffset);
 							suffixlen=lenbuf-dotpos;
 		//printf("prox [%s] => ",expr);
 							MemMove(expr+startvar+dotpos+dek,expr+startvar+dotpos,rlen+suffixlen);
@@ -9523,11 +9857,6 @@ printf("exprout=[%s]\n",expr);
 					}
 				}
 			}
-			
-			/* unknown symbol -> add to used symbol pool */
-			if (!found_replace && ae->AutomateValidLabelFirst[varbuffer[0]&0xFF]) {
-				InsertUsedToTree(ae,varbuffer,crc);
-			}
 		}
 		ivar=0;
 	}
@@ -9541,11 +9870,16 @@ void PushExpression(struct s_assenv *ae,const int iw,const enum e_expression zet
 	struct s_expression curexp={0};
 	unsigned char bakXY=0;
 
+	/* not an indexed register, the instruction already raised an error and there is no IX/IY to patch */
+	if ((zetype==E_EXPRESSION_IV8 || zetype==E_EXPRESSION_IV81) && (ae->wl[iw].w[0]!='(' || !ae->wl[iw].w[1] || !ae->wl[iw].w[2])) return;
+
 	if (!ae->nocode) {
 		curexp.iw=iw;
 		curexp.wptr=ae->outputadr;
+		curexp.physadr=ae->outputadr;
 		curexp.wcodeadr = ae->codeadr; // true runtime address of the value, before any "$" hack adjustment below
 		curexp.relocblock = ae->relocblockactive?1:0;
+		curexp.nop=ae->nop;
 		curexp.relocdollar = strchr(ae->wl[iw].w,'$')?1:0; // capture before ExpressionFastTranslate replaces "$" with a literal number below
 		curexp.zetype=zetype;
 		curexp.ibank=ae->activebank;
@@ -9591,6 +9925,7 @@ void PushExpression(struct s_assenv *ae,const int iw,const enum e_expression zet
 						break;
 			default:break;
 		}
+		ae->delayedexpr=1;
 		if (ae->ir || ae->iw || ae->imacro) {
 			curexp.reference=TxtStrDup(ae->wl[iw].w);
 			ExpressionFastTranslate(ae,&curexp.reference,1);
@@ -9602,6 +9937,7 @@ void PushExpression(struct s_assenv *ae,const int iw,const enum e_expression zet
 			ExpressionFastTranslate(ae,&ae->wl[iw].w,1);
 		}
 		skipTransPush:;
+		ae->delayedexpr=0;
 		/* calcul adresse de reference et post-incrementation pour sauter les data */
 
 		// switch in pure order of enum
@@ -9625,54 +9961,17 @@ void PushExpression(struct s_assenv *ae,const int iw,const enum e_expression zet
 			case E_EXPRESSION_IM:  curexp.ptr=ae->codeadr;ae->outputadr++;ae->codeadr+=2;ae->external_mapping_size=0;break;
 			case E_EXPRESSION_RUN:
 			case E_EXPRESSION_ZXRUN:
-			case E_EXPRESSION_ZXSTACK:ae->external_mapping_size=0;break;
+			case E_EXPRESSION_ZXSTACK:
+			case E_EXPRESSION_ZXPAGE: curexp.ptr=ae->codeadr;ae->external_mapping_size=0;break;
 			case E_EXPRESSION_BRS:curexp.ptr=ae->codeadr;ae->external_mapping_size=0;break; // minimum syndical
 			default:break;
 		}
 
-		if (ae->outputadr<=ae->maxptr) {  // = compare because done AFTER simili value assignment
-			ObjectArrayAddDynamicValueConcat((void **)&ae->expression,&ae->ie,&ae->me,&curexp,sizeof(curexp));
-		} else {
-			int requested_block;
-			int i,iscrunched=0;
-
-			for (i=ae->ilz-1;i>=0;i--) {
-				if (ae->lzsection[i].ibank==ae->activebank) {
-					iscrunched=1;
-					break;
-				}
-			}
-			if (!iscrunched && !ae->extended) {
-				MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"output exceed limit %04X\n",ae->maxptr);
-				___output=___internal_output_disabled;
-				ae->stop=1;
-				return;
-			}
-#if 0
-			if (!iscrunched) {
-				/* to avoid double error message */
-				if (!ae->stop) MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"(PushExpr) output exceed limit %04X\n",ae->maxptr); else MaxError(ae);
-				ae->stop=1;
-				return;
-			}
-#endif
-			if (iscrunched)
-			if (ae->maxptr&0xFFFF) {
-				rasm_printf(ae,KWARNING"Warning: Specific limits are not applied when using crunched sections, cause memory blocks are moved unpredictably\n");
-				if (ae->erronwarn) MaxError(ae);
-			}
-
-#if TRACE_LZ
-	printf("**output exceed limit** (PushExpr) extending memory space\n");
-#endif
-	if (!iscrunched) rasm_printf(ae,KWARNING"[%s:%d] Warning: physical output overflow 64k\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
-
-			requested_block=ae->outputadr>>16;
-			ae->mem[ae->activebank]=MemRealloc(ae->mem[ae->activebank],(requested_block+1)*65536);
-			ae->maxptr=(requested_block+1)*65536;
-			// eventually write expression ^_^
-			ObjectArrayAddDynamicValueConcat((void **)&ae->expression,&ae->ie,&ae->me,&curexp,sizeof(curexp));
+		if (ae->outputadr>ae->maxptr) {  // no equal in compare because done AFTER simili value assignment
+			if (!___extend_bank(ae,ae->outputadr)) return;
 		}
+		// eventually write expression ^_^
+		ObjectArrayAddDynamicValueConcat((void **)&ae->expression,&ae->ie,&ae->me,&curexp,sizeof(curexp));
 	} else {
 		switch (zetype) {
 			case E_EXPRESSION_J8:
@@ -9695,6 +9994,7 @@ void PushExpression(struct s_assenv *ae,const int iw,const enum e_expression zet
 			case E_EXPRESSION_RUN:break;
 			case E_EXPRESSION_ZXRUN:break;
 			case E_EXPRESSION_ZXSTACK:break;
+			case E_EXPRESSION_ZXPAGE:break;
 			case E_EXPRESSION_BRS:break;
 		}
 		if (ae->outputadr>ae->maxptr) {
@@ -10339,16 +10639,19 @@ void PopAllSave(struct s_assenv *ae)
 	
 	for (is=0;is<ae->nbsave;is++) {
 		/* avoid quotes */
-		if (!ae->save[is].iw) filename=ae->save[is].filename; else {
-			filename=ae->wl[ae->save[is].iw].w;
+		{
+			/* always work on a copy: the word may be used again by another SAVE in a loop,
+			   and the translated filename is released with the assembling environment */
+			char *quotedname;
+			if (!ae->save[is].iw) quotedname=ae->save[is].filename; else quotedname=ae->wl[ae->save[is].iw].w;
+			filename=TxtStrDup(quotedname+1);
 			filename[strlen(filename)-1]=0;
-			filename=TxtStrDup(filename+1);
 			/* crappy POST translate tags! => deprecated!
 			filename=TranslateTag(ae,filename,&touched,1,E_TAGOPTION_REMOVESPACE); */
 		}
 
 #if TRACE_EDSK
-	printf("woff=[%s](%d) wsize=[%s](%d)\n",ae->wl[ae->save[is].ioffset].w,ae->save[is].ioffset,ae->wl[ae->save[is].isize].w,ae->save[is].isize);
+	printf("woff=[%s](%d) wsize=[%s](%d)\n",ae->save[is].offsetexpr,ae->save[is].ioffset,ae->save[is].sizeexpr,ae->save[is].isize);
 #endif
 
 		if (ae->save[is].iprotect) tag_protect=1; else tag_protect=0;
@@ -10356,11 +10659,11 @@ void PopAllSave(struct s_assenv *ae)
 
 		ae->idx=ae->save[is].ioffset; /* exp hack */
 		//ExpressionFastTranslate(ae,&ae->wl[ae->idx].w,0);
-		offset=RoundComputeExpression(ae,ae->wl[ae->idx].w,0,0,0);
+		offset=RoundComputeExpression(ae,ae->save[is].offsetexpr,0,0,0);
 
 		ae->idx=ae->save[is].isize; /* exp hack */
 		//ExpressionFastTranslate(ae,&ae->wl[ae->idx].w,0);
-		size=RoundComputeExpression(ae,ae->wl[ae->idx].w,0,0,0);
+		size=RoundComputeExpression(ae,ae->save[is].sizeexpr,0,0,0);
 
 		ae->idx=ae->save[is].irun; /* exp hack */
 		if (ae->idx) {
@@ -10409,9 +10712,8 @@ void PopAllSave(struct s_assenv *ae)
 			char *tapefilename;
 
 			if (ae->save[is].iwdskname>0) {
-				tapefilename=ae->wl[ae->save[is].iwdskname].w;
+				tapefilename=TxtStrDup(ae->wl[ae->save[is].iwdskname].w+1);
 				tapefilename[strlen(tapefilename)-1]=0;
-				tapefilename=TxtStrDup(tapefilename+1);
 			} else {
 				tapefilename=TxtStrDup("rasmoutput.cdt");
 			}
@@ -10451,8 +10753,8 @@ void PopAllExpression(struct s_assenv *ae, const int crunched_zone)
 	static int first=1;
 	static int lastlz=0;
 	double v;
-	long r;
-	int i;
+	RASM_LONG r;
+	int i,lastErr=0;
 	unsigned char *mem;
 	char *expr;
 	
@@ -10504,8 +10806,9 @@ void PopAllExpression(struct s_assenv *ae, const int crunched_zone)
 #if TRACE_POPEXPR
 	printf("PopAll (%d) expr=[%s] ptr=%X outputadr=%X\n",crunched_zone,expr,ae->expression[i].ptr,ae->expression[i].wptr);
 #endif
+		lastErr=ae->nberr;
 		v=ComputeExpressionCore(ae,expr,ae->expression[i].ptr,i);
-		r=(long)floor(v+ae->rough);
+		r=(RASM_LONG)floor(v+ae->rough);
 #if TRACE_POPEXPR
 		printf("resultat du compute=>%ld (%lf + rough=%lf)\n",r,v,ae->rough);
 #endif
@@ -10514,7 +10817,14 @@ void PopAllExpression(struct s_assenv *ae, const int crunched_zone)
 			case E_EXPRESSION_J8:
 				r=r-ae->expression[i].ptr-2;
 				if (r<-128 || r>127) {
-					MakeError(ae,ae->expression[i].iw,GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,"relative offset %d too far [%s]\n",r,ae->wl[ae->expression[i].iw].w);
+					if (lastErr==ae->nberr) {
+						MakeError(ae,ae->expression[i].iw,GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,"relative offset %d too far [%s]\n",(int)r,ae->wl[ae->expression[i].iw].w);
+					} else {
+						if (!ae->nowarning) {
+							rasm_printf(ae,KWARNING"[%s:%d] Warning: relative offset too far probably due to label not found during offset calculation\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l);
+							if (ae->erronwarn) MaxError(ae);
+						}
+					}
 				}
 				mem[ae->expression[i].wptr]=(unsigned char)r;
 				break;
@@ -10532,7 +10842,7 @@ void PopAllExpression(struct s_assenv *ae, const int crunched_zone)
 					// horrible patch in order to display a proper error message
 					ae->wl[ae->expression[i].iw].w[1]='I';
 					if (mem[ae->expression[i].wptr-2]==0xDD) ae->wl[ae->expression[i].iw].w[2]='X'; else ae->wl[ae->expression[i].iw].w[2]='Y';
-					MakeError(ae,ae->expression[i].iw,GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,"offset modifier %s must be between -128 and 127 inclusive : current value = %d\n",ae->wl[ae->expression[i].iw].w,r);
+					MakeError(ae,ae->expression[i].iw,GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,"offset modifier %s must be between -128 and 127 inclusive : current value = %d\n",ae->wl[ae->expression[i].iw].w,(int)r);
 					ae->wl[ae->expression[i].iw].w[1]='%';
 					ae->wl[ae->expression[i].iw].w[2]='0';
 				}
@@ -10543,7 +10853,7 @@ void PopAllExpression(struct s_assenv *ae, const int crunched_zone)
 			case E_EXPRESSION_V8:
 				if (r>255 || r<-128) {
 					if (!ae->nowarning) {
-						rasm_printf(ae,KWARNING"[%s:%d] Warning: truncating value #%X to #%X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,r,r&0xFF);
+						rasm_printf(ae,KWARNING"[%s:%d] Warning: truncating value #%X to #%X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,(int)r,(int)(r&0xFF));
 						if (ae->erronwarn) MaxError(ae);
 					}
 				}
@@ -10582,7 +10892,7 @@ void PopAllExpression(struct s_assenv *ae, const int crunched_zone)
 			case E_EXPRESSION_0V16:
 				if (r>65535 || r<-32768) {
 					if (!ae->nowarning) {
-						rasm_printf(ae,KWARNING"[%s:%d] Warning: truncating value #%X to #%X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,r,r&0xFFFF);
+						rasm_printf(ae,KWARNING"[%s:%d] Warning: truncating value #%X to #%X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,(int)r,(int)(r&0xFFFF));
 						if (ae->erronwarn) MaxError(ae);
 					}
 				}
@@ -10661,7 +10971,7 @@ void PopAllExpression(struct s_assenv *ae, const int crunched_zone)
 			case E_EXPRESSION_RUN:
 				if (r<0 || r>65535) {
 					if (!ae->nowarning) {
-						rasm_printf(ae,KWARNING"[%s:%d] Warning: run address truncated from %X to %X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,r,r&0xFFFF);
+						rasm_printf(ae,KWARNING"[%s:%d] Warning: run address truncated from %X to %X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,(int)r,(int)(r&0xFFFF));
 						if (ae->erronwarn) MaxError(ae);
 					}
 				}
@@ -10671,7 +10981,7 @@ void PopAllExpression(struct s_assenv *ae, const int crunched_zone)
 			case E_EXPRESSION_ZXRUN:
 				if (r<0 || r>65535) {
 					if (!ae->nowarning) {
-						rasm_printf(ae,KWARNING"[%s:%d] Warning: run address truncated from %X to %X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,r,r&0xFFFF);
+						rasm_printf(ae,KWARNING"[%s:%d] Warning: run address truncated from %X to %X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,(int)r,(int)(r&0xFFFF));
 						if (ae->erronwarn) MaxError(ae);
 					}
 				}
@@ -10680,11 +10990,19 @@ void PopAllExpression(struct s_assenv *ae, const int crunched_zone)
 			case E_EXPRESSION_ZXSTACK:
 				if (r<0 || r>65535) {
 					if (!ae->nowarning) {
-						rasm_printf(ae,KWARNING"[%s:%d] Warning: stack address truncated from %X to %X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,r,r&0xFFFF);
+						rasm_printf(ae,KWARNING"[%s:%d] Warning: stack address truncated from %X to %X\n",GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,(int)r,(int)(r&0xFFFF));
 						if (ae->erronwarn) MaxError(ae);
 					}
 				}
 				ae->zxsnapshot.stack=r&0xFFFF;
+				break;
+			case E_EXPRESSION_ZXPAGE:
+				if (r<0 || r>7) {
+					if (!ae->nowarning) {
+						MakeError(ae,ae->expression[i].iw,GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,"ZX paging from 0 to 7 only\n");
+					}
+				}
+				ae->zxsnapshot.paging=r&0x7;
 				break;
 			case E_EXPRESSION_BRS:
 				if (r>=0 && r<8) {
@@ -10908,6 +11226,7 @@ void PushLabel(struct s_assenv *ae)
 		curlabel.ptr=ae->codeadr;
 		curlabel.make_alias=1;
 		curlabel.lz=-1;
+		curlabel.iorgzone=ae->io-1; // labels must be sorted by ORG zone
 #if TRACE_STRUCT
 	printf("pushLabel (struct) [%X] [%s]   irstructfield=%d / cur idata=%d\n",curlabel.ptr,curlabel.name,ae->rasmstruct[ae->irasmstruct-1].irasmstructfield,ae->rasmstruct[ae->irasmstruct-1].rasmstructfield[ae->rasmstruct[ae->irasmstruct-1].irasmstructfield-1].idata);
 #endif
@@ -10993,6 +11312,10 @@ printf("PUSH Orphan PROXIMITY label that cannot be exported [%s]->[%s]\n",ae->wl
 			if (curlabel.name[0]!='@' && ae->module && ae->modulen) {
 				char *newlabelname;
 
+				if (SearchAlias(ae,curlabel.crc,curlabel.name)) {
+					MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"cannot create label [%s] in module [%s] as there is already a global alias with the same name\n",curlabel.name,ae->module);
+					return;
+				}
 				newlabelname=MemMalloc(strlen(curlabel.name)+ae->modulen+2);
 				strcpy(newlabelname,ae->module);
 				strcat(newlabelname,ae->module_separator);
@@ -12995,7 +13318,7 @@ void _LD(struct s_assenv *ae) {
 							EnforceNoAddressingMode(ae->idx+2);
 							PushExpression(ae,ae->idx+1,E_EXPRESSION_IV8);
 							PushExpression(ae,ae->idx+2,E_EXPRESSION_3V8);
-							ae->nop+=6;ae->tick+=23;
+							ae->nop+=6;ae->tick+=19;
 					}
 				} else if (strncmp(ae->wl[ae->idx+1].w,"(IY",3)==0 && (ae->wl[ae->idx+1].w[3]=='+' || ae->wl[ae->idx+1].w[3]=='-'  || ae->wl[ae->idx+1].w[3]==')')) {
 					switch (GetCRC(ae->wl[ae->idx+2].w)) {
@@ -13014,7 +13337,7 @@ void _LD(struct s_assenv *ae) {
 							EnforceNoAddressingMode(ae->idx+2);
 							PushExpression(ae,ae->idx+1,E_EXPRESSION_IV8);
 							PushExpression(ae,ae->idx+2,E_EXPRESSION_3V8);
-							ae->nop+=6;ae->tick+=23;
+							ae->nop+=6;ae->tick+=19;
 					}
 				} else if (StringIsMem(ae->wl[ae->idx+1].w)) {
 					switch (GetCRC(ae->wl[ae->idx+2].w)) {
@@ -13680,7 +14003,7 @@ void _SET(struct s_assenv *ae) {
 }
 
 void _DEFS(struct s_assenv *ae) {
-	int i,r,v;
+	int i,r,v,ie,firstie,startadr;
 	if (ae->wl[ae->idx].t) {
 		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Syntax is DEFS repeat,value or DEFS repeat\n");
 	} else do {
@@ -13695,11 +14018,23 @@ void _DEFS(struct s_assenv *ae) {
 			if (r<0) {
 				MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"DEFS size must be greater or equal to zero\n");
 			}
+			/* keep flexibility with delayed expression, but this is the same value for each byte, then $ and $$ must
+			   stay on the first one */
+			startadr=ae->codeadr;
+			firstie=ae->ie;
 			for (i=0;i<r;i++) {
-				/* keep flexibility */
+				ie=ae->ie;
+				ae->codeadr=startadr;
 				PushExpression(ae,ae->idx+1,E_EXPRESSION_0V8);
 				ae->nop+=1;
+				/* inside loop or macro, each expression has its own translation => use the first one */
+				if (ie>firstie && ae->ie>ie && ae->expression[ie].reference) {
+					MemFree(ae->expression[ie].reference);
+					ae->expression[ie].reference=TxtStrDup(ae->expression[firstie].reference);
+				}
+				if (ae->ie>ie) ae->expression[ie].physadr=ae->expression[firstie].physadr;
 			}
+			if (r>0) ae->codeadr=startadr+r;
 			ae->idx++;
 		} else if (ae->wl[ae->idx].t==1) {
 			//ExpressionFastTranslate(ae,&ae->wl[ae->idx].w,0);
@@ -13766,6 +14101,9 @@ void _STR(struct s_assenv *ae) {
 						/* no conversion on escaped chars */
 						c=ae->wl[ae->idx].w[i];
 						switch (c) {
+							case 'e':c=0x1B;break;
+							case 'a':c=0x07;break; // alarm
+							case '\\':c=ae->charset[(unsigned int)'\\'];break; // same as DEFB
 							case 'b':c='\b';break;
 							case 'v':c='\v';break;
 							case 'f':c='\f';break;
@@ -13797,8 +14135,28 @@ void _STR(struct s_assenv *ae) {
 							default:break;
 						}						
 					} else {
-						/* charset conversion on the fly */
-						c=ae->charset[((unsigned int)ae->wl[ae->idx].w[i])&0xFF];
+						int k,l,found=0;
+						if (ae->iUtf8Remap && ((unsigned char)ae->wl[ae->idx].w[i])>126) {
+							/* UTF8 conversion */
+							for (k=0;k<ae->iUtf8Remap;k++) {
+								for (l=0;l<ae->utf8Remap[k].utf8Len;l++) if (ae->utf8Remap[k].utf8Code[l]!=(unsigned char)ae->wl[ae->idx].w[i+l]) break;
+								if (l==ae->utf8Remap[k].utf8Len) {
+									found=1;
+									break;
+								}
+							}
+							if (!found) {
+								rasm_printf(ae,KWARNING"[%s:%d] Warning: UTF8 mapping was defined but no code were found for this one! [#%02X]\n",GetCurrentFile(ae),ae->wl[ae->idx].l,(unsigned char)ae->wl[ae->idx].w[i]);
+								if (ae->erronwarn) MaxError(ae);
+							}
+						}
+						if (found) {
+							c=ae->utf8Remap[k].ccode;
+							i+=ae->utf8Remap[k].utf8Len-1;
+						} else {
+							/* charset conversion on the fly */
+							c=ae->charset[((unsigned int)ae->wl[ae->idx].w[i])&0xFF];
+						}
 					}
 
 					if (ae->wl[ae->idx].w[i+1]==tquote) {
@@ -13892,6 +14250,11 @@ void _DEFF(struct s_assenv *ae) {
 void _DEFF_struct(struct s_assenv *ae) {
 	unsigned char *rc;
 	double v;
+
+	/* DEFF and DEFR have the same size, instanciation needs to know which one to use */
+	if (ae->rasmstruct[ae->irasmstruct-1].irasmstructfield) {
+		ae->rasmstruct[ae->irasmstruct-1].rasmstructfield[ae->rasmstruct[ae->irasmstruct-1].irasmstructfield-1].zetype=E_RASMSTRUCTFIELD_REALMIKE;
+	}
 	if (!ae->wl[ae->idx].t) {
 		do {
 			ae->idx++;
@@ -13950,84 +14313,90 @@ void _DEFR_struct(struct s_assenv *ae) {
 	}
 }
 
-void _DEFB(struct s_assenv *ae) {
-	int i,tquote;
+/* output a quoted string, shared by DEFB and DEFB inside a STRUCT declaration */
+void ___output_string(struct s_assenv *ae, const int tquote) {
+	int i;
 	unsigned char c,hexValue;
+
+	i=1;
+	while (ae->wl[ae->idx].w[i] && ae->wl[ae->idx].w[i]!=tquote) {
+		if (ae->wl[ae->idx].w[i]=='\\') {
+			i++;
+			if (ae->wl[ae->idx].w[i]!='\\') {
+				/* no conversion on escaped chars EXCEPT escape char ^_^ */
+				c=ae->wl[ae->idx].w[i];
+				switch (c) {
+					case 'e':___output(ae,0x1B);break;
+					case 'a':___output(ae,0x07);break; // alarm
+					case 'b':___output(ae,'\b');break;
+					case 'v':___output(ae,'\v');break; // v-tab
+					case 'f':___output(ae,'\f');break; // feed
+					case '0':___output(ae,'\0');break;
+					case 'r':___output(ae,'\r');break; // return
+					case 'n':___output(ae,'\n');break; // carriage-return
+					case 't':___output(ae,'\t');break; // tab
+					case 'x':// hexadecimal output
+						i++;
+						c=tolower(ae->wl[ae->idx].w[i]);
+						if ((c>='0' && c<='9') || (c>='a' && c<='f')) {
+							if (c<='9') hexValue=c-'0'; else hexValue=c-'a'+10;
+							i++;
+							c=tolower(ae->wl[ae->idx].w[i]);
+							if ((c>='0' && c<='9') || (c>='a' && c<='f')) {
+								hexValue<<=4;
+								if (c<='9') hexValue|=c-'0'; else hexValue|=c-'a'+10;
+						 		___output(ae,hexValue);
+							} else {
+								MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"DEFB invalid escaped hexadecimal value!\n");
+								i--; // in case of zero or quote!
+							}
+						} else {
+							MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"DEFB invalid escaped hexadecimal value!\n");
+							i--; // in case of zero of quote!
+						}
+						break;
+					default:
+					___output(ae,c);
+				}
+			} else {
+				___output(ae,ae->charset[(unsigned int)(ae->wl[ae->idx].w[i]&0xFF)]);
+			}
+			ae->nop+=1;
+		} else {
+			if (ae->iUtf8Remap && ((unsigned char)ae->wl[ae->idx].w[i])>126) {
+				int k,l,found=0;
+				/* UTF8 conversion */
+				for (k=0;k<ae->iUtf8Remap;k++) {
+					for (l=0;l<ae->utf8Remap[k].utf8Len;l++) if (ae->utf8Remap[k].utf8Code[l]!=(unsigned char)ae->wl[ae->idx].w[i+l]) break;
+					if (l==ae->utf8Remap[k].utf8Len) {
+						found=1;
+						break;
+					}
+				}
+				if (found) {
+					___output(ae,ae->utf8Remap[k].ccode);
+					i+=ae->utf8Remap[k].utf8Len-1;
+					ae->nop+=1;
+				} else {
+					rasm_printf(ae,KWARNING"[%s:%d] Warning: UTF8 mapping was defined but no code were found for this one! [#%02X]\n",GetCurrentFile(ae),ae->wl[ae->idx].l,(unsigned char)ae->wl[ae->idx].w[i]);
+					if (ae->erronwarn) MaxError(ae);
+				}
+			} else {
+				/* charset conversion on the fly */
+				___output(ae,ae->charset[(unsigned int)(ae->wl[ae->idx].w[i]&0xFF)]);
+				ae->nop+=1;
+			}
+		}
+		i++;
+	}
+}
+void _DEFB(struct s_assenv *ae) {
+	int tquote;
 	if (!ae->wl[ae->idx].t) {
 		do {
 			ae->idx++;
 			if ((tquote=StringIsQuote(ae->wl[ae->idx].w))!=0) {
-				i=1;
-				while (ae->wl[ae->idx].w[i] && ae->wl[ae->idx].w[i]!=tquote) {
-					if (ae->wl[ae->idx].w[i]=='\\') {
-						i++;
-						if (ae->wl[ae->idx].w[i]!='\\') {
-							/* no conversion on escaped chars EXCEPT escape char ^_^ */
-							c=ae->wl[ae->idx].w[i];
-							switch (c) {
-								case 'e':___output(ae,0x1B);break;
-								case 'a':___output(ae,0x07);break; // alarm
-								case 'b':___output(ae,'\b');break;
-								case 'v':___output(ae,'\v');break; // v-tab
-								case 'f':___output(ae,'\f');break; // feed
-								case '0':___output(ae,'\0');break;
-								case 'r':___output(ae,'\r');break; // return
-								case 'n':___output(ae,'\n');break; // carriage-return
-								case 't':___output(ae,'\t');break; // tab
-								case 'x':// hexadecimal output
-									i++;
-									c=tolower(ae->wl[ae->idx].w[i]);
-									if ((c>='0' && c<='9') || (c>='a' && c<='f')) {
-										if (c<='9') hexValue=c-'0'; else hexValue=c-'a'+10;
-										i++;
-										c=tolower(ae->wl[ae->idx].w[i]);
-										if ((c>='0' && c<='9') || (c>='a' && c<='f')) {
-											hexValue<<=4;
-											if (c<='9') hexValue|=c-'0'; else hexValue|=c-'a'+10;
-									 		___output(ae,hexValue);
-										} else {
-											MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"DEFB invalid escaped hexadecimal value!\n");
-											i--; // in case of zero or quote!
-										}
-									} else {
-										MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"DEFB invalid escaped hexadecimal value!\n");
-										i--; // in case of zero of quote!
-									}
-									break;
-								default:
-								___output(ae,c);
-							}
-						} else {
-							___output(ae,ae->charset[(unsigned int)(ae->wl[ae->idx].w[i]&0xFF)]);
-						}
-						ae->nop+=1;
-					} else {
-						if (ae->iUtf8Remap && ((unsigned char)ae->wl[ae->idx].w[i])>126) {
-							int k,l,found=0;
-							/* UTF8 conversion */
-							for (k=0;k<ae->iUtf8Remap;k++) {
-								for (l=0;l<ae->utf8Remap[k].utf8Len;l++) if (ae->utf8Remap[k].utf8Code[l]!=(unsigned char)ae->wl[ae->idx].w[i+l]) break;
-								if (l==ae->utf8Remap[k].utf8Len) {
-									found=1;
-									break;
-								}
-							}
-							if (found) {
-								___output(ae,ae->utf8Remap[k].ccode);
-								i+=ae->utf8Remap[k].utf8Len-1;
-								ae->nop+=1;
-							} else {
-								rasm_printf(ae,KWARNING"[%s:%d] Warning: UTF8 mapping was defined but no code were found for this one! [#%02X]\n",GetCurrentFile(ae),ae->wl[ae->idx].l,(unsigned char)ae->wl[ae->idx].w[i]);
-								if (ae->erronwarn) MaxError(ae);
-							}
-						} else {
-							/* charset conversion on the fly */
-							___output(ae,ae->charset[(unsigned int)(ae->wl[ae->idx].w[i]&0xFF)]);
-							ae->nop+=1;
-						}
-					}
-					i++;
-				}
+				___output_string(ae,tquote);
 			} else {
 				PushExpression(ae,ae->idx,E_EXPRESSION_0V8);
 				ae->nop+=1;
@@ -14042,61 +14411,12 @@ void _DEFB(struct s_assenv *ae) {
 	}
 }
 void _DEFB_struct(struct s_assenv *ae) {
-	int i,tquote;
-	unsigned char c;
+	int tquote;
 	if (!ae->wl[ae->idx].t) {
 		do {
 			ae->idx++;
 			if ((tquote=StringIsQuote(ae->wl[ae->idx].w))!=0) {
-				i=1;
-				while (ae->wl[ae->idx].w[i] && ae->wl[ae->idx].w[i]!=tquote) {
-					if (ae->wl[ae->idx].w[i]=='\\') {
-						i++;
-						if (ae->wl[ae->idx].w[i]!='\\') {
-							/* no conversion on escaped chars EXCEPT escape char ^_^ */
-							c=ae->wl[ae->idx].w[i];
-							switch (c) {
-								case 'b':___output(ae,'\b');break;
-								case 'v':___output(ae,'\v');break;
-								case 'f':___output(ae,'\f');break;
-								case '0':___output(ae,'\0');break;
-								case 'r':___output(ae,'\r');break;
-								case 'n':___output(ae,'\n');break;
-								case 't':___output(ae,'\t');break;
-								default:
-								___output(ae,c);
-							}
-						} else {
-							___output(ae,ae->charset[(unsigned int)ae->wl[ae->idx].w[i]&0xFF]);
-						}
-						ae->nop+=1;
-					} else {
-						if (ae->iUtf8Remap && ((unsigned char)ae->wl[ae->idx].w[i])>126) {
-							int k,l,found=0;
-							/* UTF8 conversion */
-							for (k=0;k<ae->iUtf8Remap;k++) {
-								for (l=0;l<ae->utf8Remap[k].utf8Len;l++) if (ae->utf8Remap[k].utf8Code[l]!=(unsigned char)ae->wl[ae->idx].w[i+l]) break;
-								if (l==ae->utf8Remap[k].utf8Len) {
-									found=1;
-									break;
-								}
-							}
-							if (found) {
-								___output(ae,ae->utf8Remap[k].ccode);
-								i+=ae->utf8Remap[k].utf8Len-1;
-								ae->nop+=1;
-							} else {
-								rasm_printf(ae,KWARNING"[%s:%d] Warning: UTF8 mapping was defined but no code were found for this one! [#%02X]\n",GetCurrentFile(ae),ae->wl[ae->idx].l,(unsigned char)ae->wl[ae->idx].w[i]);
-								if (ae->erronwarn) MaxError(ae);
-							}
-						} else {
-							/* charset conversion on the fly */
-							___output(ae,ae->charset[(unsigned int)(ae->wl[ae->idx].w[i]&0xFF)]);
-							ae->nop+=1;
-						}
-					}
-					i++;
-				}
+				___output_string(ae,tquote);
 			} else {
 				int v;
 				//ExpressionFastTranslate(ae,&ae->wl[ae->idx].w,0);
@@ -14163,12 +14483,12 @@ void _DEFI(struct s_assenv *ae) {
 }
 
 void _DEFI_struct(struct s_assenv *ae) {
-	int v;
+	long long v; // unsigned 32 bits values do not fit in an int
 	if (!ae->wl[ae->idx].t) {
 		do {
 			ae->idx++;
 			//ExpressionFastTranslate(ae,&ae->wl[ae->idx].w,0);
-			v=RoundComputeExpressionCore(ae,ae->wl[ae->idx].w,ae->outputadr,0);
+			v=floor(ComputeExpressionCore(ae,ae->wl[ae->idx].w,ae->outputadr,0)+ae->rough);
 			___output(ae,v&0xFF);___output(ae,(v>>8)&0xFF);___output(ae,(v>>16)&0xFF);___output(ae,(v>>24)&0xFF);
 		} while (ae->wl[ae->idx].t==0);
 	} else {
@@ -14180,74 +14500,6 @@ void _DEFI_struct(struct s_assenv *ae) {
 	}
 }
 
-void _DEFB_as80(struct s_assenv *ae) {
-	int i,tquote;
-	int modadr=0;
-
-	if (!ae->wl[ae->idx].t) {
-		do {
-			ae->idx++;
-			if ((tquote=StringIsQuote(ae->wl[ae->idx].w))!=0) {
-				i=1;
-				while (ae->wl[ae->idx].w[i] && ae->wl[ae->idx].w[i]!=tquote) {
-					if (ae->wl[ae->idx].w[i]=='\\') i++;
-					/* charset conversion on the fly */
-					___output(ae,ae->charset[(unsigned int)ae->wl[ae->idx].w[i]&0xFF]);
-					ae->nop+=1;
-					ae->codeadr--;modadr++;
-					i++;
-				}
-			} else {
-				PushExpression(ae,ae->idx,E_EXPRESSION_0V8);
-				ae->codeadr--;modadr++;
-				ae->nop+=1;
-			}
-		} while (ae->wl[ae->idx].t==0);
-		ae->codeadr+=modadr;
-	} else {
-		if (ae->getstruct) {
-			___output(ae,0);
-		} else {
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"DEFB needs one or more parameters\n");
-		}
-	}
-}
-
-void _DEFW_as80(struct s_assenv *ae) {
-	int modadr=0;
-	if (!ae->wl[ae->idx].t) {
-		do {
-			ae->idx++;
-			PushExpression(ae,ae->idx,E_EXPRESSION_0V16);
-			ae->codeadr-=2;modadr+=2;
-		} while (ae->wl[ae->idx].t==0);
-		ae->codeadr+=modadr;
-	} else {
-		if (ae->getstruct) {
-			___output(ae,0);___output(ae,0);
-		} else {
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"DEFW needs one or more parameters\n");
-		}
-	}
-}
-
-void _DEFI_as80(struct s_assenv *ae) {
-	int modadr=0;
-	if (!ae->wl[ae->idx].t) {
-		do {
-			ae->idx++;
-			PushExpression(ae,ae->idx,E_EXPRESSION_0V32);
-			ae->codeadr-=4;modadr+=4;
-		} while (ae->wl[ae->idx].t==0);
-		ae->codeadr+=modadr;
-	} else {
-		if (ae->getstruct) {
-			___output(ae,0);___output(ae,0);___output(ae,0);___output(ae,0);
-		} else {
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"DEFI needs one or more parameters\n");
-		}
-	}
-}
 #if 0
 void _DEFSTR(struct s_assenv *ae) {
 	int i,tquote;
@@ -18103,10 +18355,11 @@ printf("-------------------------------------------------\n");
 	a sum or anything else whose post-load value would need more than the single delta a table
 	entry can add (e.g. LABEL_A+LABEL_B needs *two* deltas) - those get an error instead of being
 	silently left wrong. */
-static int ___RelocCountAtoms(struct s_assenv *ae, const char *expr, int dollar_atom) {
+static int ___RelocCountAtoms(struct s_assenv *ae, const char *module, const char *expr, int dollar_atom) {
 	int i=0,start,len,count=dollar_atom;
 	char buf[256];
 	struct s_label *lbl;
+	struct s_alias *ali;
 
 	while (expr[i]) {
 		if (ae->AutomateValidLabelFirst[(unsigned char)expr[i]]) {
@@ -18115,7 +18368,7 @@ static int ___RelocCountAtoms(struct s_assenv *ae, const char *expr, int dollar_
 			while (ae->AutomateValidLabel[(unsigned char)expr[i]]) i++;
 			len=i-start; if (len>255) len=255;
 			memcpy(buf,expr+start,len); buf[len]=0;
-			lbl=SearchLabel(ae,buf,GetCRC(buf));
+			SearchSymbolInModule(ae,module,buf,&lbl,&ali);
 			if (lbl && lbl->relocatable) count++;
 		} else {
 			i++;
@@ -18133,10 +18386,11 @@ static int ___RelocCountAtoms(struct s_assenv *ae, const char *expr, int dollar_
    containing one) directly multiplied or divided has an effective delta coefficient this doesn't
    attempt to compute, so that's conservatively treated as unsafe too - this will raise an
    error message later on. */
-static int ___RelocNetZero(struct s_assenv *ae, const char *expr) {
+static int ___RelocNetZero(struct s_assenv *ae, const char *module, const char *expr) {
 	int i=0,start,len;
 	char buf[256];
 	struct s_label *lbl;
+	struct s_alias *ali;
 	int depth=0;
 	int signstack[64];
 	int relocstack[64]; /* did this parenthesis level contain a relocatable atom (directly or via a nested group)? */
@@ -18179,7 +18433,7 @@ static int ___RelocNetZero(struct s_assenv *ae, const char *expr) {
 			while (ae->AutomateValidLabel[(unsigned char)expr[i]]) i++;
 			len=i-start; if (len>255) len=255;
 			memcpy(buf,expr+start,len); buf[len]=0;
-			lbl=SearchLabel(ae,buf,GetCRC(buf));
+			SearchSymbolInModule(ae,module,buf,&lbl,&ali);
 			if (lbl && lbl->relocatable) {
 				netsum+=cursign;
 				relocstack[depth]=1;
@@ -18315,11 +18569,11 @@ void __RELOCATE_TABLE(struct s_assenv *ae) {
 			default: continue;
 		}
 		exprtext=ae->expression[i].reference?ae->expression[i].reference:ae->wl[ae->expression[i].iw].w;
-		atomcount=___RelocCountAtoms(ae,exprtext,ae->expression[i].relocblock && ae->expression[i].relocdollar);
+		atomcount=___RelocCountAtoms(ae,ae->expression[i].module,exprtext,ae->expression[i].relocblock && ae->expression[i].relocdollar);
 		if (atomcount==1) {
 			addrs=MemRealloc(addrs,(count+1)*sizeof(int));
 			addrs[count++]=ae->expression[i].wcodeadr+(ishigh?1:0)-subtract_offset;
-		} else if (atomcount>=2 && !___RelocNetZero(ae,exprtext)) {
+		} else if (atomcount>=2 && !___RelocNetZero(ae,ae->expression[i].module,exprtext)) {
 			MakeError(ae,ae->expression[i].iw,GetExpFile(ae,i),ae->wl[ae->expression[i].iw].l,
 				"RELOCATE_TABLE: expression [%s] combines relocatable addresses in a way that cannot be relocated correctly (would need more than one fixup delta)\n",exprtext);
 		}
@@ -18406,7 +18660,7 @@ void __AMSDOS(struct s_assenv *ae) {
 void __internal_LOCAL(struct s_assenv *ae, int localval) {
 	struct s_label *curlabel;
 	struct s_expr_dico *curdic;
-	int crc,freeflag;
+	int freeflag;
 	char *localname;
 
 	if (ae->wl[ae->idx].t) {
@@ -18424,9 +18678,8 @@ void __internal_LOCAL(struct s_assenv *ae, int localval) {
 		} else {
 			localname=ae->wl[ae->idx].w;
 		}
-		crc=GetCRC(localname);
 
-		if ((curlabel=SearchLabel(ae,localname,crc))!=NULL) {
+		if ((curlabel=SearchLabelInModule(ae,ae->module,localname))!=NULL) {
 			curlabel->local_export=localval;
 			ae->label[curlabel->backidx].local_export=localval;
 		} else {
@@ -18459,14 +18712,15 @@ void __internal_EXPORT(struct s_assenv *ae, int exportval) {
 		}
 		crc=GetCRC(localname);
 
-		if ((curlabel=SearchLabel(ae,localname,crc))!=NULL) {
+		SearchSymbolInModule(ae,ae->module,localname,&curlabel,&curalias);
+		if (curlabel) {
 			curlabel->autorise_export=exportval;
 			ae->label[curlabel->backidx].autorise_export=exportval;
 		} else {
 			if ((curdic=SearchDico(ae,ae->wl[ae->idx].w,crc))!=NULL) {
 				curdic->autorise_export=exportval;
 			} else {
-				if ((curalias=SearchAlias(ae,crc,ae->wl[ae->idx].w))) {
+				if (curalias) {
 					curalias->autorise_export=exportval;
 				} else {
 					MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"(E)NOEXPORT did not found [%s] in variables, labels or aliases\n",ae->wl[ae->idx].w);
@@ -18525,8 +18779,35 @@ void __BUILDOBJ(struct s_assenv *ae) {
 	}
 }
 void __BUILDZX(struct s_assenv *ae) {
-	if (!ae->wl[ae->idx].t) {
-		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"BUILDZX does not need a parameter\n");
+	ae->zxsnap=0;
+	while (!ae->wl[ae->idx].t) {
+		if (strcmp(ae->wl[ae->idx+1].w,"FORCE")==0) ae->autotest=1; else
+		if (strcmp(ae->wl[ae->idx+1].w,"48K")==0) { ae->zxsnap=0; /* legacy */ } else
+		if (strcmp(ae->wl[ae->idx+1].w,"128K")==0) { ae->zxsnap|=1; /* 128K */ } else
+		if (strcmp(ae->wl[ae->idx+1].w,"LINEAR")==0) { ae->zxsnap|=2; /* 128K with banksets */ } else
+		if (StringIsQuote(ae->wl[ae->idx+1].w)) {
+			int validExt=0;
+			int idx;
+			ae->snapshot_name=ae->wl[ae->idx+1].w+1;
+			ae->snapshot_name[strlen(ae->snapshot_name)-1]=0;
+
+			if (strlen(ae->snapshot_name)>4) {
+				idx=strlen(ae->snapshot_name)-4;
+				if (ae->snapshot_name[idx]=='.' && toupper(ae->snapshot_name[idx+1])=='S'
+						&& toupper(ae->snapshot_name[idx+2])=='N' && toupper(ae->snapshot_name[idx+3])=='A') {
+					validExt=1;
+				}
+			}
+			if (!validExt) {
+				if (!ae->nowarning) {
+					rasm_printf(ae,KWARNING"[%s:%d] Warning: snapshot filename does not end with .sna extension\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
+					if (ae->erronwarn) MaxError(ae);
+				}
+			}
+		} else {
+			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"BUILDZX unknown parameter\n");
+		}
+		ae->idx++;
 	}
 	if (!ae->forcesnapshot && !ae->forcetape && !ae->forcecpr && !ae->forceROM) {
 		ae->forcesnapshot=1;
@@ -19392,7 +19673,7 @@ void OverWriteCheck(struct s_assenv *ae)
 	#undef FUNC
 	#define FUNC "OverWriteCheck"
 	
-	int i,j;
+	int i,j,bakidx;
 	
 	/* overwrite checking */
 	i=ae->io-1; {
@@ -19403,12 +19684,15 @@ void OverWriteCheck(struct s_assenv *ae)
 						if ((ae->orgzone[i].memstart>=ae->orgzone[j].memstart && ae->orgzone[i].memstart<ae->orgzone[j].memend)
 							|| (ae->orgzone[i].memend>ae->orgzone[j].memstart && ae->orgzone[i].memend<ae->orgzone[j].memend)
 							|| (ae->orgzone[i].memstart<=ae->orgzone[j].memstart && ae->orgzone[i].memend>=ae->orgzone[j].memend)) {
-							ae->idx--;
+							/* the directive is before its parameter, ae->idx must be back after the error or it would be executed again */
+							bakidx=ae->idx;
+							if (ae->wl[ae->idx].t==2 || !ae->wl[ae->idx-1].t) ae->idx--;
 							if (ae->orgzone[j].protect) {
 								MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"PROTECTED section error [%s] L%d [#%04X-#%04X-B%d] with [%s] L%d [#%04X/#%04X]\n",ae->filename[ae->orgzone[j].ifile],ae->orgzone[j].iline,ae->orgzone[j].memstart,ae->orgzone[j].memend,ae->orgzone[j].ibank<32?ae->orgzone[j].ibank:0,ae->filename[ae->orgzone[i].ifile],ae->orgzone[i].iline,ae->orgzone[i].memstart,ae->orgzone[i].memend);
 							} else {
 								MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Assembling overwrite [%s] L%d [#%04X-#%04X-B%d] with [%s] L%d [#%04X/#%04X]\n",ae->filename[ae->orgzone[j].ifile],ae->orgzone[j].iline,ae->orgzone[j].memstart,ae->orgzone[j].memend,ae->orgzone[j].ibank<32?ae->orgzone[j].ibank:0,ae->filename[ae->orgzone[i].ifile],ae->orgzone[i].iline,ae->orgzone[i].memstart,ae->orgzone[i].memend);
 							}
+							ae->idx=bakidx;
 							i=j=ae->io;
 							break;
 						}
@@ -19443,6 +19727,7 @@ void ___new_memory_space(struct s_assenv *ae)
 	memset(mem,0,65536);
 	ObjectArrayAddDynamicValueConcat((void**)&ae->mem,&ae->nbbank,&ae->maxbank,&mem,sizeof(mem));
 	IntArrayAddDynamicValueConcat(&ae->memsize,&ae->nbmemsize,&ae->maxmemsize,65536);
+	IntArrayAddDynamicValueConcat(&ae->memalloc,&ae->nbmemalloc,&ae->maxmemalloc,65536);
 	ae->activebank=ae->nbbank-1; ae->maxptr=ae->memsize[ae->activebank]; // inseparable
 
 	orgzone.extended=ae->extended; // if we are in an extended schema
@@ -19523,6 +19808,8 @@ void __REBANK(struct s_assenv *ae) {
 	}
 }
 void __BANK(struct s_assenv *ae) {
+	int ibank,outofrange;
+
 	if (ae->getstruct==1) {
 		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"You cannot change BANK inside a structure declaration\n");
 		return;
@@ -19550,38 +19837,41 @@ void __BANK(struct s_assenv *ae) {
 				return;
 			}
 			/* switch to next bank! */
-			ae->lastbank=ae->activebank; // track last bank used
-			ae->activebank++;
+			ibank=ae->activebank+1;
 		} else {
 			//ExpressionFastTranslate(ae,&ae->wl[ae->idx+1].w,0);
-			ae->lastbank=ae->activebank; // track last bank used
-			ae->activebank=RoundComputeExpression(ae,ae->wl[ae->idx+1].w,ae->codeadr,0,0); ae->maxptr=ae->memsize[ae->activebank]; // inseparable
+			ibank=RoundComputeExpression(ae,ae->wl[ae->idx+1].w,ae->codeadr,0,0);
 		}
+		/* control bank number BEFORE using it */
+		outofrange=0;
+		if (ae->forcecpr && (ibank<0 || ibank>31) && !ae->extendedCPR) {
+			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Bank selection must be from 0 to 31 in cartridge mode\n");
+			outofrange=1;
+		} else if (ae->extendedCPR && (ibank<0 || ibank>256)) {
+			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Bank selection must be from 0 to 256 in extended cartridge mode\n");
+			outofrange=1;
+		} else if (ae->forcezx && (ibank<0 || ibank>7)) {
+			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Bank selection must be from 0 to 7 in ZX Spectrum mode\n");
+			outofrange=1;
+		} else if (ae->forceROM && (ibank<0 || ibank>=256)) {
+			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Bank selection must be from 0 to 255 in ROM mode\n");
+			outofrange=1;
+		} else if (ae->forcesnapshot && (ibank<0 || ibank>=260)) {
+			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Bank selection must be from 0 to 259 in snapshot mode\n");
+			outofrange=1;
+		}
+		if (outofrange) {
+			/* like BANK without parameter, in order to continue the assembling */
+			___new_memory_space(ae);
+			ae->idx++;
+			return;
+		}
+		ae->lastbank=ae->activebank; // track last bank used
+		ae->activebank=ibank; ae->maxptr=ae->memsize[ae->activebank]; // inseparable
 		// go dynamic :)
 		if (!ae->mem[ae->activebank]) {
 			ae->mem[ae->activebank]=MemMalloc(65536);
 			memset(ae->mem[ae->activebank],0,65536);
-		}
-		if (ae->forcecpr && (ae->activebank<0 || ae->activebank>31) && !ae->extendedCPR) {
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"FATAL - Bank selection must be from 0 to 31 in cartridge mode\n");
-			FreeAssenv(ae);
-			exit(2);
-		} else if (ae->extendedCPR && (ae->activebank<0 || ae->activebank>256) && !ae->extendedCPR) {
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"FATAL - Bank selection must be from 0 to 256 in extended cartridge mode\n");
-			FreeAssenv(ae);
-			exit(2);
-		} else if (ae->forcezx && (ae->activebank<0 || ae->activebank>7)) {
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"FATAL - Bank selection must be from 0 to 7 in ZX Spectrum mode\n");
-			FreeAssenv(ae);
-			exit(2);
-		} else if (ae->forceROM && (ae->activebank<0 || ae->activebank>=256)) {
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"FATAL - Bank selection must be from 0 to 255 in ROM mode\n");
-			FreeAssenv(ae);
-			exit(2);
-		} else if (ae->forcesnapshot && (ae->activebank<0 || ae->activebank>=260)) {
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"FATAL - Bank selection must be from 0 to 259 in snapshot mode\n");
-			FreeAssenv(ae);
-			exit(2);
 		}
 		/* bankset control */
 		if (ae->forcesnapshot && ae->bankset[ae->activebank>>2]) {
@@ -19649,6 +19939,12 @@ void __ROMBANK(struct s_assenv *ae) {
 		} else {
 			//ExpressionFastTranslate(ae,&ae->wl[ae->idx+1].w,0);
 			rom_select=RoundComputeExpression(ae,ae->wl[ae->idx+1].w,ae->codeadr,0,0);
+			if (rom_select<0 || rom_select>255) {
+				MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"ROM selection must be from 0 to 255\n");
+				/* like BANK without parameter, in order to continue the assembling */
+				___new_memory_space(ae);
+				return;
+			}
 		}
 	} else {
 		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"usage is ROMBANK <rom number>\n");
@@ -19692,18 +19988,21 @@ void __BANKSET(struct s_assenv *ae) {
 	
 	if (ae->wl[ae->idx+1].t!=2) {
 		//ExpressionFastTranslate(ae,&ae->wl[ae->idx+1].w,0);
+		ibank=RoundComputeExpression(ae,ae->wl[ae->idx+1].w,ae->codeadr,0,0);
+		/* control bankset number BEFORE using it */
+		if (ibank<0 || ibank>=(BANK_MAX_NUMBER>>2)) {
+			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Bank set selection must be from 0 to 64 in snapshot mode\n");
+			/* like BANK without parameter, in order to continue the assembling */
+			___new_memory_space(ae);
+			ae->idx++;
+			return;
+		}
 		ae->lastbank=ae->activebank; // track last bank used
-		ae->activebank=RoundComputeExpression(ae,ae->wl[ae->idx+1].w,ae->codeadr,0,0); // inseparable particulier (see next line)
-		ae->activebank*=4; ae->maxptr=ae->memsize[ae->activebank]; // inseparable
+		ae->activebank=ibank*4; ae->maxptr=ae->memsize[ae->activebank]; // inseparable
 		// go dynamic :)
 		if (!ae->mem[ae->activebank]) {
 			ae->mem[ae->activebank]=MemMalloc(65536);
 			memset(ae->mem[ae->activebank],0,65536);
-		}
-		if (ae->forcesnapshot && (ae->activebank<0 || ae->activebank>=260)) {
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"FATAL - Bank set selection must be from 0 to 64 in snapshot mode\n");
-			FreeAssenv(ae);
-			exit(2);
 		}
 		/* control */
 		ibank=ae->activebank;
@@ -20052,11 +20351,7 @@ void __MACRO(struct s_assenv *ae) {
 				} else {
 					/* on prepare les parametres au remplacement */
 					zeparam=MemMalloc(strlen(ae->wl[idx].w)+3);
-					if (ae->as80) {
-						sprintf(zeparam,"%s",ae->wl[idx].w);
-					} else {
-						sprintf(zeparam,"{%s}",ae->wl[idx].w);
-					}
+					sprintf(zeparam,"{%s}",ae->wl[idx].w);
 					curmacro.nbparam++;
 					curmacro.param=MemRealloc(curmacro.param,curmacro.nbparam*sizeof(char **));
 					curmacro.param[curmacro.nbparam-1]=zeparam;
@@ -20078,20 +20373,27 @@ void __MACRO(struct s_assenv *ae) {
 		if (ae->wl[idx].t==2) {
 			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Macro was not closed\n");
 		}
+		if (!curmacro.nbword) {
+			curmacro.empty=1;
+		} else {
+			/* MEND on the same line as the last instruction, which must not take its parameters after the macro call */
+			curmacro.wc[curmacro.nbword-1].t=1;
+		}
 
 		for (i=0;i<curmacro.nbword;i++) {
 			char *startCHR;
 
-			/* tags in upper case for replacement in quotes */
-			if (StringIsQuote(curmacro.wc[i].w)) {
-				int lm,touched;
-				for (lm=touched=0;curmacro.wc[i].w[lm];lm++) {
-					if (curmacro.wc[i].w[lm]=='{') {
-						touched++;
-					} else if (curmacro.wc[i].w[lm]=='}') {
-						touched--;
-					} else if (touched) {
-						curmacro.wc[i].w[lm]=toupper(curmacro.wc[i].w[lm]);
+			/* parameters of this macro in upper case for replacement in quotes, everything else must stay untouched */
+			if (strchr(curmacro.wc[i].w,'{')) {
+				int lm,ip,lp;
+				for (lm=0;curmacro.wc[i].w[lm];lm++) {
+					if (curmacro.wc[i].w[lm]!='{') continue;
+					for (ip=0;ip<curmacro.nbparam;ip++) {
+						lp=strlen(curmacro.param[ip]);
+						if (_internal_strnicmp(curmacro.wc[i].w+lm,curmacro.param[ip],lp)==0) {
+							memcpy(curmacro.wc[i].w+lm,curmacro.param[ip],lp);
+							break;
+						}
 					}
 				}
 			}
@@ -20100,16 +20402,14 @@ void __MACRO(struct s_assenv *ae) {
 				IntArrayAddDynamicValueConcat(&curmacro.replaceidx,&curmacro.nbreplace,&curmacro.maxreplace,i);
 				// try to maxArg!
 				if (curmacro.multiArg) {
-					startCHR++;
-					if (isdigit(*startCHR)) {
-						int curIndex;
-
-						// is there a substitution?
-						if (strchr(startCHR,'|')<strchr(startCHR,'}')) {
-							curIndex=atoi(startCHR);
+					int curIndex;
+					do {
+						startCHR++;
+						if (isdigit((unsigned char)*startCHR)) {
+							curIndex=atoi(startCHR)+1; // {0} is the first parameter
 							if (curIndex>curmacro.maxArg) curmacro.maxArg=curIndex;
 						}
-					}
+					} while ((startCHR=strchr(startCHR,'{'))!=NULL);
 				}
 			}
 		}
@@ -20155,6 +20455,60 @@ void __MACRO(struct s_assenv *ae) {
 	}
 }
 
+/* replace every {#}, {n} and {n|=default} of a word. Replaced text is not parsed again */
+char *MacroExpandNumberedTags(struct s_assenv *ae, const int iw, char *word, const int nbparam, struct s_wordlist *param) {
+	#undef FUNC
+	#define FUNC "MacroExpandNumberedTags"
+
+	char *tag,*value,*endtag,*newword;
+	int idx=0,start,num,pidx;
+
+	while ((tag=strchr(word+idx,'{'))!=NULL) {
+		start=tag-word;
+		tag++;
+		value=endtag=NULL;
+		if (tag[0]=='#' && tag[1]=='}') {
+			endtag=tag+1;
+			value=MemMalloc(32);
+			sprintf(value,"%d",nbparam);
+		} else if (isdigit((unsigned char)tag[0])) {
+			num=atoi(tag);
+			for (pidx=1;isdigit((unsigned char)tag[pidx]);pidx++);
+			if (tag[pidx]=='}') {
+				/* absolute index */
+				endtag=tag+pidx;
+				if (num<nbparam) {
+					value=TxtStrDup(param[num].w);
+				} else {
+					MakeError(ae,iw,GetCurrentFile(ae),ae->wl[iw].l,"cannot map param %d as there was only %d in this MACRO call\n",num,nbparam);
+				}
+			} else if (tag[pidx]=='|' && tag[pidx+1]=='=' && (endtag=strchr(tag+pidx,'}'))!=NULL) {
+				/* absolute index + default value */
+				if (num<nbparam) {
+					value=TxtStrDup(param[num].w);
+				} else {
+					value=TxtStrDup(tag+pidx+2);
+					value[endtag-(tag+pidx+2)]=0;
+				}
+			} else {
+				MakeError(ae,iw,GetCurrentFile(ae),ae->wl[iw].l,"Looks like there is a wrong tag inside macro, expecting endmark '}' or '|=', not '%c'\n",tag[pidx]);
+			}
+		}
+		if (value) {
+			newword=MemMalloc(start+strlen(value)+strlen(endtag+1)+1);
+			memcpy(newword,word,start);
+			strcpy(newword+start,value);
+			strcat(newword+start,endtag+1);
+			idx=start+strlen(value);
+			MemFree(value);
+			MemFree(word);
+			word=newword;
+		} else {
+			idx=start+1;
+		}
+	}
+	return word;
+}
 struct s_wordlist *__MACRO_EXECUTE(struct s_assenv *ae, const int imacro) {
 	struct s_wordlist *cpybackup;
 	int nbparam=0,idx,i,j,k,idad;
@@ -20221,7 +20575,8 @@ struct s_wordlist *__MACRO_EXECUTE(struct s_assenv *ae, const int imacro) {
 		}
 		ae->idx++;
 	} else {
-		if (!ae->macro[imacro].multiArg && nbparam!=ae->macro[imacro].nbparam) {
+		/* with multiple args, named parameters are still mandatory */
+		if (nbparam<ae->macro[imacro].nbparam || (!ae->macro[imacro].multiArg && nbparam!=ae->macro[imacro].nbparam)) {
 			lenparam=1; // macro without parameters!
 			for (i=0;i<ae->macro[imacro].nbparam;i++) {
 				lenparam+=strlen(ae->macro[imacro].param[i])+3;
@@ -20233,12 +20588,27 @@ struct s_wordlist *__MACRO_EXECUTE(struct s_assenv *ae, const int imacro) {
 				strcat(txtparamlist," ");
 			}
 
-			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"MACRO [%s] was defined with %d parameter%s %s\n",ae->macro[imacro].mnemo,ae->macro[imacro].nbparam,ae->macro[imacro].nbparam>1?"s":"",txtparamlist);
+			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"MACRO [%s] was defined with %s%d parameter%s %s\n",ae->macro[imacro].mnemo,ae->macro[imacro].multiArg?"at least ":"",ae->macro[imacro].nbparam,ae->macro[imacro].nbparam>1?"s":"",txtparamlist);
 			while (!ae->wl[ae->idx].t) {
 				ae->idx++;
 			}
 			ae->idx++;
 		} else {
+			/* empty macro: nothing to expand, skip the call and leave everything untouched */
+			if (ae->macro[imacro].empty) {
+				if (!ae->nowarning) {
+					if (nbparam) {
+						rasm_printf(ae,KWARNING"[%s:%d] Warning: Empty macro, parameter(s) wont be eval\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
+					} else {
+						rasm_printf(ae,KWARNING"[%s:%d] Warning: Empty macro\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
+					}
+					if (ae->erronwarn) MaxError(ae);
+				}
+				while (!ae->wl[ae->idx].t) ae->idx++;
+				ae->idx++;
+				return ae->wl;
+			}
+
 			if (ae->macro[imacro].multiArg) {
 				if (nbparam>ae->macro[imacro].maxArg && nbparam>ae->macro[imacro].nbparam) {
 					if (!ae->nowarning) {
@@ -20246,6 +20616,22 @@ struct s_wordlist *__MACRO_EXECUTE(struct s_assenv *ae, const int imacro) {
 						if (ae->erronwarn) MaxError(ae);
 					}
 				}
+			}
+
+			/* the last macro opened around the call is its parent */
+			curmacropos.level=1;
+			for (idad=ae->imacropos-1;idad>=0;idad--) {
+				if (ae->idx>=ae->macropos[idad].start && ae->idx<ae->macropos[idad].end) {
+					curmacropos.level=ae->macropos[idad].level+1;
+					break;
+				}
+			}
+			/* a recursive macro without exit would fill the memory, no need to go further */
+			if (curmacropos.level>ae->macro_maxlevel) {
+				MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"MACRO [%s] exceeds %d nested levels, is it recursive without exit? Use option -mr <value> to raise this limit\n",ae->macro[imacro].mnemo,ae->macro_maxlevel);
+				__STOP(ae);
+				ae->idx++;
+				return ae->wl;
 			}
 
 			/* free macro call as we will overwrite it */
@@ -20265,6 +20651,7 @@ struct s_wordlist *__MACRO_EXECUTE(struct s_assenv *ae, const int imacro) {
 					zeparam=MemMalloc(32);
 					snprintf(zeparam,31,"%lf",v);
 					zeparam[31]=0;
+					TrimFloatingPointString(zeparam); // integers without decimals, usable in a label or a string
 					MemFree(ae->wl[ae->idx+1+i].w);
 					ae->wl[ae->idx+1+i].w=zeparam;
 				}
@@ -20280,19 +20667,7 @@ struct s_wordlist *__MACRO_EXECUTE(struct s_assenv *ae, const int imacro) {
 			curmacropos.start=ae->idx;
 			curmacropos.end=ae->idx+ae->macro[imacro].nbword;
 			curmacropos.value=ae->macrocounter;
-			/* which level? */
 			curmacropos.pushed=0;
-			if (!ae->imacropos) {
-				curmacropos.level=1;
-			} else {
-				if (ae->macropos[ae->imacropos-1].end<=curmacropos.start) {
-					/* same level */
-					curmacropos.level=ae->macropos[ae->imacropos-1].level;
-				} else {
-					/* inception */
-					curmacropos.level=ae->macropos[ae->imacropos-1].level+1;
-				}
-			}
 			ObjectArrayAddDynamicValueConcat((void**)&ae->macropos,&ae->imacropos,&ae->mmacropos,&curmacropos,sizeof(curmacropos));
 			
 			/* are we in a repeat/while block? */
@@ -20301,6 +20676,7 @@ struct s_wordlist *__MACRO_EXECUTE(struct s_assenv *ae, const int imacro) {
 			
 			/* update daddy macropos */
 			for (idad=0;idad<ae->imacropos-1;idad++) {
+				if (ae->macropos[idad].start>curmacropos.start) ae->macropos[idad].start+=ae->macro[imacro].nbword-1-nbparam-reload;
 				if (ae->macropos[idad].end>curmacropos.start) {
 					ae->macropos[idad].end+=ae->macro[imacro].nbword-1-nbparam-reload; /* coz la macro compte un mot! */
 				}
@@ -20343,69 +20719,10 @@ struct s_wordlist *__MACRO_EXECUTE(struct s_assenv *ae, const int imacro) {
 			idx=ae->idx;
 
 			if (ae->macro[imacro].multiArg) {
-				char *startCHR;
-				char paramNumber[32]={0};
-				char paramMap[32]={0};
-				int pidx,ptoCopy;
 				for (k=0;k<ae->macro[imacro].nbreplace;k++) {
 					j=idx+ae->macro[imacro].replaceidx[k];
 
-					// expand digits
-					startCHR=strchr(ae->wl[j].w,'{');
-					if (startCHR) {
-						startCHR++;
-						switch (*startCHR) {
-							case '#':
-								if (startCHR[1]=='}') {
-									if (!paramNumber[0]) sprintf(paramNumber,"%d",nbparam);
-									ae->wl[j].w=TxtReplace(ae->wl[j].w,"{#}",paramNumber,0);
-								}
-								break;
-							case '0': case '1': case '2': case '3': case '4':
-							case '5': case '6': case '7': case '8': case '9':
-									// enforce this is a single digit or digit+alternative
-									pidx=1;
-									while (isdigit(startCHR[pidx])) pidx++;
-									if (startCHR[pidx]=='}') {
-										// absolute index
-										ptoCopy=atoi(startCHR);
-										if (ptoCopy<nbparam) {
-											sprintf(paramMap,"{%d}",ptoCopy);
-											ae->wl[j].w=TxtReplace(ae->wl[j].w,paramMap,cpybackup[ptoCopy].w,0);
-										} else {
-											MakeError(ae,j,GetCurrentFile(ae),ae->wl[j].l,"cannot map param %d as there was only %d in this MACRO call\n",ptoCopy,nbparam); // spec
-										}
-									} else if (startCHR[pidx]=='|' && startCHR[pidx+1]=='=') {
-										char *fullParam;
-										int icp=0;
-										ptoCopy=atoi(startCHR);
-										while (startCHR[icp] && startCHR[icp]!='}') icp++;
-										icp+=3;
-										fullParam=MemMalloc(icp);
-										memcpy(fullParam,startCHR-1,icp-1);
-										fullParam[icp-1]=0;
-										// absolute+alternative
-										if (ptoCopy<nbparam) {
-											ae->wl[j].w=TxtReplace(ae->wl[j].w,fullParam,cpybackup[ptoCopy].w,0); // param exists
-											MemFree(fullParam);
-										} else {
-											char *endParam;
-											char *endStart;
-											endStart=strchr(fullParam,'='); // cannot be NULL
-											endParam=TxtStrDup(endStart+1);
-											if (endParam[0]) endParam[strlen(endParam)-1]=0; // no more '}' at the end
-											ae->wl[j].w=TxtReplace(ae->wl[j].w,fullParam,endParam,0);
-											MemFree(fullParam);
-											MemFree(endParam);
-										}
-									} else {
-										MakeError(ae,j,GetCurrentFile(ae),ae->wl[j].l,"Looks like there is a wrong tag inside macro, expecting endmark '}' or ':=', not '%c'\n",startCHR[pidx]); // spec
-									}
-								break;
-							default:break;
-						}
-
-					}
+					ae->wl[j].w=MacroExpandNumberedTags(ae,j,ae->wl[j].w,nbparam,cpybackup);
 					for (i=0;i<ae->macro[imacro].nbparam;i++) {
 						ae->wl[j].w=TxtReplace(ae->wl[j].w,ae->macro[imacro].param[i],cpybackup[i].w,0);
 					}
@@ -20425,7 +20742,7 @@ struct s_wordlist *__MACRO_EXECUTE(struct s_assenv *ae, const int imacro) {
 			for (i=0;i<nbparam;i++) MemFree(cpybackup[i].w);
 			MemFree(cpybackup);
 
-			/* look for specific tags */
+			/* look for specific tags (CRC are computed with a dot: HL.LOW) */
 			for (j=idx;j<idx+ae->macro[imacro].nbword;j++) {
 				switch (GetCRC(ae->wl[j].w)) {
 					case CRC_AF_HIGH:if (strcmp(ae->wl[j].w,"AF.HIGH")==0) strcpy(ae->wl[j].w,"A");break;
@@ -20531,8 +20848,12 @@ void __RUN(struct s_assenv *ae) {
 			if (!ae->wl[ae->idx].t) {
 				PushExpression(ae,ae->idx+1,E_EXPRESSION_ZXSTACK); // delayed STACK value
 				ae->idx++;
+				if (!ae->wl[ae->idx].t) {
+					PushExpression(ae,ae->idx+1,E_EXPRESSION_ZXPAGE); // delayed PAGING value
+					ae->idx++;
+				}
 			} else {
-				MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"usage is RUN <address>,<stack> (ZX mode, you must set address+stack)\n");
+				MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"usage is RUN <address>,<stack>[,<paging>] (ZX mode, you must set address+stack)\n");
 			}
 		} else {
 			PushExpression(ae,ae->idx+1,E_EXPRESSION_RUN); // delayed RUN value
@@ -21344,13 +21665,11 @@ void ___internal_skip_loop_block(struct s_assenv *ae, const int eloopstyle) {
 		if (strcmp(ae->wl[cidx].w,"REPEAT")==0) {
 			if (ae->wl[cidx].t) {
 				IntArrayAddDynamicValueConcat(&loopstyle,&iloop,&mloop,E_LOOPSTYLE_REPEATUNTIL);
-			} else if (ae->wl[cidx+1].t) {
+			} else { // options (counter, start, step) are allowed
 				IntArrayAddDynamicValueConcat(&loopstyle,&iloop,&mloop,E_LOOPSTYLE_REPEATN);
-			} else {
-				MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Invalid REPEAT syntax\n");
 			}
 		} else if (strcmp(ae->wl[cidx].w,"WHILE")==0) {
-			if (!ae->wl[cidx].t && ae->wl[cidx+1].t) {
+			if (!ae->wl[cidx].t) {
 				IntArrayAddDynamicValueConcat(&loopstyle,&iloop,&mloop,E_LOOPSTYLE_WHILE);
 			} else {
 				MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Invalid WHILE syntax\n");
@@ -21406,7 +21725,7 @@ void __WHILE(struct s_assenv *ae) {
 				/* mais ne peut être un label ou un alias */
 				ExpressionSetDicoVar(ae,ae->wl[ae->idx+2].w,ae->repeat_start,0);
 				wvar=SearchDico(ae,ae->wl[ae->idx+2].w,crc);
-				wvar->used=1;
+				if (wvar) wvar->used=1; // NULL when there is already a label or an alias with this name
 			}
 			whilewend.whilevar=ae->wl[ae->idx+2].w;
 			whilewend.whilevarstruct=wvar;
@@ -21415,7 +21734,7 @@ void __WHILE(struct s_assenv *ae) {
 			}
 		}
 
-		ExpressionFastTranslate(ae,&ae->wl[ae->idx+1].w,0);
+		// do not translate the condition in the wordlist, WEND must evaluate it again (with tags!)
 		if (!ComputeExpression(ae,ae->wl[ae->idx+1].w,ae->codeadr,0,2)) {
 			/* skip while block */
 			___internal_skip_loop_block(ae,E_LOOPSTYLE_WHILE);
@@ -21551,7 +21870,7 @@ void __REPEAT(struct s_assenv *ae) {
 					/* mais ne peut être un label ou un alias */
 					ExpressionSetDicoVar(ae,ae->wl[ae->idx].w,vstart,0);
 					rvar=SearchDico(ae,ae->wl[ae->idx].w,crc);
-					rvar->used=1;
+					if (rvar) rvar->used=1; // NULL when there is already a label or an alias with this name
 				}
 				currepeat.repeatvarstruct=rvar;
 				currepeat.repeatvar=ae->wl[ae->idx].w;
@@ -21727,15 +22046,17 @@ void __IF_light(struct s_assenv *ae) {
 /* test if a label or a variable where used before */
 void __IFUSED(struct s_assenv *ae) {
 	struct s_ifthen ifthen={0};
-	int rexpr,crc,lm=0;
+	int rexpr,crc;
 	struct s_label *curlabel;
 	struct s_alias *curalias;
 	struct s_expr_dico *curdico;
 	
 	if (!ae->wl[ae->idx].t && ae->wl[ae->idx+1].t==1) {
-		char *currentVar;
+		char *currentVar,*tagname;
 		int touched=0;
-		currentVar=TranslateTag(ae,TxtStrDup(ae->wl[ae->idx+1].w),&touched,1,E_TAGOPTION_REMOVESPACE);
+		tagname=TranslateTag(ae,TxtStrDup(ae->wl[ae->idx+1].w),&touched,1,E_TAGOPTION_REMOVESPACE);
+		currentVar=MakeSymbolName(ae,tagname);
+		MemFree(tagname);
 		crc=GetCRC(currentVar);
 		if (!ae->AutomateValidLabelFirst[((int)currentVar[0])&0xFF]) {
 			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"IFUSED argument must be a variable, alias or a label\n");
@@ -21744,30 +22065,27 @@ void __IFUSED(struct s_assenv *ae) {
 		if ((curdico=SearchDico(ae,currentVar,crc))!=NULL) {
 			rexpr=curdico->used;
 		} else {
-			char *labelmodule=NULL;
-			// first look for module label!
-			if (ae->module) {
-				labelmodule=MemMalloc(ae->modulen+2+strlen(currentVar));
-				strcpy(labelmodule,ae->module);
-				strcat(labelmodule,ae->module_separator);
-				strcat(labelmodule,currentVar);
-				curlabel=SearchLabel(ae,labelmodule,GetCRC(labelmodule));
-				lm=1; // we found a label inside the module
-				MemFree(labelmodule);
-			} else {
-				curlabel=SearchLabel(ae,currentVar,crc);
-			}
-
+			SearchSymbolInModule(ae,ae->module,currentVar,&curlabel,&curalias);
 			if (curlabel) {
 				rexpr=curlabel->used;
-			} else if ((curalias=SearchAlias(ae,crc,currentVar))!=NULL) {
+			} else if (curalias) {
 				rexpr=curalias->used;
 			} else {
 				rexpr=0;
 			}
+			/* not declared yet => the name may be the one of a global symbol or another module */
+			if (!curlabel && !curalias) rexpr=SearchUsed(ae,currentVar,crc);
+			/* symbol of the module or not declared yet => look for its full name */
+			if (!rexpr && ae->module && ((!curlabel && !curalias) || strcmp(curlabel?curlabel->name:curalias->alias,currentVar))) {
+				char *fullname;
+				fullname=MakeModuleName(ae,ae->module,currentVar);
+				MemFree(currentVar);
+				currentVar=fullname;
+				crc=GetCRC(currentVar);
+			}
 		}
-		if (touched) MemFree(currentVar);
-		if (!rexpr && !lm) rexpr|=SearchUsed(ae,ae->wl[ae->idx+1].w,crc); // try again with unknown symbols except if a label was found inside the module
+		if (!rexpr) rexpr=SearchUsed(ae,currentVar,crc); // expressions using this symbol may not be computed yet
+		MemFree(currentVar);
 		ifthen.v=rexpr;
 		ifthen.filename=GetCurrentFile(ae);
 		ifthen.line=ae->wl[ae->idx].l;
@@ -21779,7 +22097,9 @@ void __IFUSED(struct s_assenv *ae) {
 	}
 }
 void __IFNUSED(struct s_assenv *ae) {
+	int ii=ae->ii;
 	__IFUSED(ae);
+	if (ae->ii==ii) return; // syntax error, there is no new condition to invert
 	ae->ifthen[ae->ii-1].v=1-ae->ifthen[ae->ii-1].v;
 	ae->ifthen[ae->ii-1].type=E_IFTHEN_TYPE_IFNUSED;
 }
@@ -21798,7 +22118,9 @@ void __IFUSED_light(struct s_assenv *ae) {
 	}
 }
 void __IFNUSED_light(struct s_assenv *ae) {
+	int ii=ae->ii;
 	__IFUSED_light(ae);
+	if (ae->ii==ii) return; // syntax error, there is no new condition
 	ae->ifthen[ae->ii-1].type=E_IFTHEN_TYPE_IFNUSED;
 }
 
@@ -21808,37 +22130,28 @@ void __IFDEF(struct s_assenv *ae) {
 	int rexpr,crc;
 	
 	if (!ae->wl[ae->idx].t && ae->wl[ae->idx+1].t==1) {
-		char *currentVar;
+		char *currentVar,*tagname;
 		int touched=0;
 		//glop
-		currentVar=TranslateTag(ae,TxtStrDup(ae->wl[ae->idx+1].w),&touched,1,E_TAGOPTION_REMOVESPACE);
+		tagname=TranslateTag(ae,TxtStrDup(ae->wl[ae->idx+1].w),&touched,1,E_TAGOPTION_REMOVESPACE);
+		currentVar=MakeSymbolName(ae,tagname);
+		MemFree(tagname);
 		crc=GetCRC(currentVar);
 
 		if ((SearchDico(ae,currentVar,crc))!=NULL) {
 			rexpr=1;
 		} else {
-			char *labelmodule=NULL;
-			// first look for module label!
-			if (ae->module) {
-				labelmodule=MemMalloc(ae->modulen+2+strlen(currentVar));
-				strcpy(labelmodule,ae->module);
-				strcat(labelmodule,ae->module_separator);
-				strcat(labelmodule,currentVar);
-			}
-			if (labelmodule && (SearchLabel(ae,labelmodule,GetCRC(labelmodule)))!=NULL) {
+			if (SearchLabelInModule(ae,ae->module,currentVar)) {
 				rexpr=1;
-			} else if ((SearchLabel(ae,currentVar,crc))!=NULL) {
-				rexpr=1;
-			} else if (SearchAlias(ae,crc,currentVar)) {
+			} else if (SearchAliasInModule(ae,ae->module,currentVar)) {
 					rexpr=1;
 			} else if (SearchMacro(ae,crc,currentVar)>=0) {
 					rexpr=1;
 			} else {
 				rexpr=0;
 			}
-			if (labelmodule) MemFree(labelmodule);
 		}
-		if (touched) MemFree(currentVar);
+		MemFree(currentVar);
 
 		ifthen.v=rexpr;
 		ifthen.filename=GetCurrentFile(ae);
@@ -21869,36 +22182,27 @@ void __IFNDEF(struct s_assenv *ae) {
 	int rexpr,crc;
 	
 	if (!ae->wl[ae->idx].t && ae->wl[ae->idx+1].t==1) {
-		char *currentVar;
+		char *currentVar,*tagname;
 		int touched=0;
 		//glop
-		currentVar=TranslateTag(ae,TxtStrDup(ae->wl[ae->idx+1].w),&touched,1,E_TAGOPTION_REMOVESPACE);
+		tagname=TranslateTag(ae,TxtStrDup(ae->wl[ae->idx+1].w),&touched,1,E_TAGOPTION_REMOVESPACE);
+		currentVar=MakeSymbolName(ae,tagname);
+		MemFree(tagname);
 		crc=GetCRC(currentVar);
 		if ((SearchDico(ae,currentVar,crc))!=NULL) {
 			rexpr=0;
 		} else {
-			char *labelmodule=NULL;
-			// first look for module label!
-			if (ae->module) {
-				labelmodule=MemMalloc(ae->modulen+2+strlen(currentVar));
-				strcpy(labelmodule,ae->module);
-				strcat(labelmodule,ae->module_separator);
-				strcat(labelmodule,currentVar);
-			}
-			if (ae->module && (SearchLabel(ae,labelmodule,GetCRC(labelmodule)))!=NULL) {
+			if (SearchLabelInModule(ae,ae->module,currentVar)) {
 				rexpr=0;
-			} else if ((SearchLabel(ae,currentVar,crc))!=NULL) {
-				rexpr=0;
-			} else if (SearchAlias(ae,crc,currentVar)) {
+			} else if (SearchAliasInModule(ae,ae->module,currentVar)) {
 					rexpr=0;
 			} else if (SearchMacro(ae,crc,currentVar)>=0) {
 				rexpr=0;
 			} else {
 				rexpr=1;
 			}
-			if (labelmodule) MemFree(labelmodule);
 		}
-		if (touched) MemFree(currentVar);
+		MemFree(currentVar);
 
 		ifthen.v=rexpr;
 		ifthen.filename=GetCurrentFile(ae);
@@ -21927,10 +22231,14 @@ void __IFNDEF_light(struct s_assenv *ae) {
 }
 
 void __UNDEF(struct s_assenv *ae) {
+	char *varname;
+	int touched=0;
 
 	if (!ae->wl[ae->idx].t && ae->wl[ae->idx+1].t==1) {
 		/* no error when the variable to UNDEF does not exist */
-		DelDico(ae,ae->wl[ae->idx+1].w,GetCRC(ae->wl[ae->idx+1].w));
+		varname=TranslateTag(ae,TxtStrDup(ae->wl[ae->idx+1].w),&touched,1,E_TAGOPTION_REMOVESPACE);
+		DelDico(ae,varname,GetCRC(varname));
+		MemFree(varname);
 		ae->idx++;
 	} else {
 		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"syntax is UNDEF <variable>\n");
@@ -21946,6 +22254,8 @@ void __SWITCH(struct s_assenv *ae) {
 		/* switch store the value */
 		//ExpressionFastTranslate(ae,&ae->wl[ae->idx+1].w,0);
 		curswitch.refval=RoundComputeExpression(ae,ae->wl[ae->idx+1].w,ae->codeadr,0,1);
+		curswitch.filename=GetCurrentFile(ae);
+		curswitch.line=ae->wl[ae->idx].l;
 		ObjectArrayAddDynamicValueConcat((void**)&ae->switchcase,&ae->isw,&ae->msw,&curswitch,sizeof(curswitch));
 		ae->idx++;
 	} else {
@@ -22005,6 +22315,8 @@ void __SWITCH_light(struct s_assenv *ae) {
 		/* shadow execution */
 		curswitch.refval=0;
 		curswitch.execute=0;
+		curswitch.filename=GetCurrentFile(ae);
+		curswitch.line=ae->wl[ae->idx].l;
 		ObjectArrayAddDynamicValueConcat((void**)&ae->switchcase,&ae->isw,&ae->msw,&curswitch,sizeof(curswitch));
 		ae->idx++;
 	} else {
@@ -22347,9 +22659,9 @@ void __ORG(struct s_assenv *ae) {
 						break;
 					}
 				}
-				/* LIMIT ...,EXTENDED grows memsize[] past 64K for the active bank -- that's
-				   the explicit opt-in that allows outputadr (physical write position) to grow too */
-				if (!iscrunched && ae->memsize[ae->activebank]<=0x10000) {
+				/* LIMIT ...,EXTENDED only allows a big area to grow past 64K while writing (before crunching)
+				   this is not a way to address more than 64K, so an explicit ORG over there is always an error */
+				if (!iscrunched) {
 					ae->outputadr=0;
 					MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"cannot ORG outside memory!\n");
 				}
@@ -22409,7 +22721,7 @@ void __CODE(struct s_assenv *ae) {
 void __ENUM(struct s_assenv *ae) {
 	#undef FUNC
 	#define FUNC "__ENUM"
-	struct s_alias curalias;
+	struct s_alias curalias={0};
 	int start=0,increment=1,i;
 	char *prefix,*ptr_exp,*expwrk;
 	int redo=1,lngprefix,touched=0;
@@ -22546,6 +22858,19 @@ printf("prefix=[%s] lngprefix=%d start=%d increment=%d\n",prefix,lngprefix,start
 			curalias.alias=MemMalloc(lngprefix+1+ae->wl[ae->idx].len);
 			strcpy(curalias.alias,prefix);
 			strcat(curalias.alias,ae->wl[ae->idx].w);
+			if (ptr_exp) *ptr_exp='='; // word list must stay untouched, a loop will read it again
+			/* handle module prefix */
+			if (ae->module && ae->modulen) {
+				char *newaliasname;
+				if (SearchLabel(ae,curalias.alias,GetCRC(curalias.alias))) {
+					MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"ENUM cannot create alias [%s] in module [%s] as there is already a global label with the same name\n",curalias.alias,ae->module);
+				} else if (SearchAlias(ae,GetCRC(curalias.alias),curalias.alias)) {
+					MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"ENUM cannot create alias [%s] in module [%s] as there is already a global alias with the same name\n",curalias.alias,ae->module);
+				}
+				newaliasname=MakeModuleName(ae,ae->module,curalias.alias);
+				MemFree(curalias.alias);
+				curalias.alias=newaliasname;
+			}
 			curalias.crc=GetCRC(curalias.alias);
 #if DEBUG_ENUM
 	printf("ENUM new alias [%s]\n",curalias.alias);
@@ -22585,6 +22910,33 @@ printf("prefix=[%s] lngprefix=%d start=%d increment=%d\n",prefix,lngprefix,start
 	}
 
 }
+/* compute and output right now the value of a field, return 0 if the size of the field does not match with an expression */
+int OutputStructValue(struct s_assenv *ae, const int iw, struct s_rasmstructfield *field) {
+	#undef FUNC
+	#define FUNC "OutputStructValue"
+
+	unsigned char *rc;
+	long long v;
+	double d;
+	int i;
+
+	switch (field->size) {
+		case 1:
+		case 2:
+		case 4:
+			v=floor(ComputeExpressionCore(ae,ae->wl[iw].w,ae->outputadr,0)+ae->rough);
+			for (i=0;i<field->size;i++) ___output(ae,(v>>(i*8))&0xFF);
+			break;
+		case 5:
+			d=ComputeExpressionCore(ae,ae->wl[iw].w,ae->outputadr,0);
+			if (field->zetype==E_RASMSTRUCTFIELD_REALMIKE) rc=__internal_MakeRosoftREAL(ae,d,0); else rc=__internal_MakeAmsdosREAL(ae,d,0);
+			for (i=0;i<5;i++) ___output(ae,rc[i]);
+			break;
+		default:return 0;
+	}
+	ae->nop+=field->size;
+	return 1;
+}
 void __STRUCT(struct s_assenv *ae) {
 	#undef FUNC
 	#define FUNC "__STRUCT"
@@ -22602,6 +22954,9 @@ void __STRUCT(struct s_assenv *ae) {
 			    s t r u c t u r e     d e c l a r a t i o n
 			**************************************************/
 			if (!ae->getstruct) {
+				if (ae->nocode) {
+					MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"STRUCT cannot be declared inside a NOCODE section\n");
+				}
 				/* cannot be an existing label or EQU (but variable ok) */
 				crc=GetCRC(ae->wl[ae->idx+1].w);
 				if (SearchLabel(ae,ae->wl[ae->idx+1].w,crc) || SearchAlias(ae,crc,ae->wl[ae->idx+1].w)) {
@@ -22611,12 +22966,13 @@ void __STRUCT(struct s_assenv *ae) {
 					ae->backup_line=ae->wl[ae->idx].l;
 					ae->backup_outputadr=ae->outputadr;
 					ae->backup_codeadr=ae->codeadr;
+					ae->backup_output=___output;
 					ae->getstruct=1;
-					ae->lz=-1; // struct are not part of LZ
-					/* STRUCT = NOCODE + ORG 0 */
-					___org_close(ae);
+					/* STRUCT = NOCODE + logical address 0, but this is NOT a new ORG: no byte is written
+					   so the current ORG zone and the current crunched section must stay untouched */
 					ae->codeadr=0;
-					___org_new(ae,1);
+					ae->nocode=1;
+					___output=___internal_output_nocode;
 					/* create struct */
 					rasmstruct.name=TxtStrDup(ae->wl[ae->idx+1].w);
 					rasmstruct.crc=GetCRC(rasmstruct.name);
@@ -22625,6 +22981,7 @@ void __STRUCT(struct s_assenv *ae) {
 					
 					/* wrapper for data capture */
 					instruction[ICRC_DEFB].makemnemo=_DEFB_struct;instruction[ICRC_DB].makemnemo=_DEFB_struct;
+					instruction[ICRC_DEFM].makemnemo=_DEFB_struct;instruction[ICRC_DM].makemnemo=_DEFB_struct;
 					instruction[ICRC_DEFW].makemnemo=_DEFW_struct;instruction[ICRC_DW].makemnemo=_DEFW_struct;
 					instruction[ICRC_DEFI].makemnemo=_DEFI_struct;
 					instruction[ICRC_DF24].makemnemo=_DF24_struct;
@@ -22654,6 +23011,16 @@ void __STRUCT(struct s_assenv *ae) {
 				/* create alias for sizeof + tag translation */
 				structName=TxtStrDup(ae->wl[ae->idx+2].w);
 				structName=TranslateTag(ae,structName,&touched,1,E_TAGOPTION_REMOVESPACE);
+				if (!ae->getstruct && SearchAlias(ae,GetCRC(structName),structName)) {
+					MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"STRUCT cannot create instance [%s] as there is already an alias with the same name\n",structName);
+				}
+				/* handle module prefix, the instance and its fields are regular labels (struct types are global) */
+				if (!ae->getstruct && structName[0]!='@' && ae->module && ae->modulen) {
+					char *newstructname;
+					newstructname=MakeModuleName(ae,ae->module,structName);
+					MemFree(structName);
+					structName=newstructname;
+				}
 				if (!ae->getstruct) {
 					if (ae->wl[ae->idx+2].w[0]=='@') {
 						rasmstructalias.name=MakeLocalLabel(ae,structName,NULL);
@@ -22702,7 +23069,10 @@ printf("EVOL 119 - tableau! %d elem%s\n",nbelem,nbelem>1?"s":"");
 				
 				/* create label for global struct ptr */
 				//curlabel.iw=-1;
-				curlabel.lz=-1; // because struct is NOT part of LZ
+				/* declaration is NOT part of LZ but an instance is real data, like any other label */
+				curlabel.lz=ae->getstruct?-1:ae->lz;
+				curlabel.iorgzone=ae->io-1;
+				curlabel.ibank=ae->activebank<BANK_MAX_NUMBER?ae->activebank:0;
 				curlabel.ptr=ae->codeadr;
 				curlabel.relocatable = ae->relocblockactive?1:0;
 				curlabel.fileidx=ae->wl[ae->idx+2].ifile;
@@ -22735,8 +23105,6 @@ printf("EVOL 119 - tableau! %d elem%s\n",nbelem,nbelem>1?"s":"");
 printf("create subfields\n");
 #endif
 				//curlabel.iw=-1;
-				curlabel.ptr=ae->codeadr;
-				curlabel.ibank=ae->activebank<BANK_MAX_NUMBER?ae->activebank:0;
 				for (i=0;i<ae->rasmstruct[irs].irasmstructfield;i++) {
 					curlabel.ptr=ae->codeadr+ae->rasmstruct[irs].rasmstructfield[i].offset;
 					if (!ae->getstruct) {
@@ -22756,6 +23124,7 @@ printf("create subfields\n");
 						rasmstructfield.name=MemMalloc(strlen(structName)+strlen(ae->rasmstruct[irs].rasmstructfield[i].name)+2);
 						sprintf(rasmstructfield.name,"%s.%s",structName,ae->rasmstruct[irs].rasmstructfield[i].name);
 						rasmstructfield.offset=curlabel.ptr;
+						rasmstructfield.zetype=ae->rasmstruct[irs].rasmstructfield[i].zetype;
 						ObjectArrayAddDynamicValueConcat((void **)&ae->rasmstruct[ae->irasmstruct-1].rasmstructfield,
 								&ae->rasmstruct[ae->irasmstruct-1].irasmstructfield,&ae->rasmstruct[ae->irasmstruct-1].mrasmstructfield,
 								&rasmstructfield,sizeof(rasmstructfield));
@@ -22890,13 +23259,15 @@ printf("struct new behaviour (scan for %d fields) NBELEM=%d\n",ae->rasmstruct[ir
 										ae->nop+=1;
 									}
 								}
+							} else if (ae->getstruct && OutputStructValue(ae,ae->idx+j,&ae->rasmstruct[irs].rasmstructfield[i])) {
+								// initialised struct inside a declaration, the value is a default value
 							} else {
 								// depending the size of the field, compute and PUSH
 								switch (ae->rasmstruct[irs].rasmstructfield[i].size) {
 									case 1: PushExpression(ae,ae->idx+j,E_EXPRESSION_0V8);ae->nop+=1;break;
 									case 2: PushExpression(ae,ae->idx+j,E_EXPRESSION_0V16);ae->nop+=2;break;
 									case 4: PushExpression(ae,ae->idx+j,E_EXPRESSION_0V32);ae->nop+=4;break;
-									case 5: PushExpression(ae,ae->idx+j,E_EXPRESSION_0VR);ae->nop+=5;break;
+									case 5: PushExpression(ae,ae->idx+j,ae->rasmstruct[irs].rasmstructfield[i].zetype==E_RASMSTRUCTFIELD_REALMIKE?E_EXPRESSION_0VRMike:E_EXPRESSION_0VR);ae->nop+=5;break;
 									default: rasm_printf(ae,KWARNING"[%s:%d] Warning: struct field description is an expression [%s] but size is %d bytes\n",
 											GetCurrentFile(ae),ae->wl[ae->idx+j].l,ae->wl[ae->idx+j].w,ae->rasmstruct[irs].rasmstructfield[i].size);
 										if (ae->erronwarn) MaxError(ae);
@@ -22932,6 +23303,43 @@ printf("struct new behaviour (scan for %d fields) NBELEM=%d\n",ae->rasmstruct[ir
 		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"STRUCT directive needs one or two parameters\n");
 	}
 }
+/* default values are captured in the last declared field, so the last field of a nested struct owns all the
+   values of the nested struct. Give to each field its own values, an instance may be partially initialised */
+void DispatchStructDefault(struct s_rasmstruct *rasmstruct) {
+	#undef FUNC
+	#define FUNC "DispatchStructDefault"
+
+	struct s_rasmstructfield *field;
+	unsigned char *image;
+	int i,total,size;
+
+	for (i=total=size=0;i<rasmstruct->irasmstructfield;i++) {
+		if (rasmstruct->rasmstructfield[i].size<0) return;
+		total+=rasmstruct->rasmstructfield[i].idata;
+		size+=rasmstruct->rasmstructfield[i].size;
+	}
+	if (!total || total!=size) return;
+
+	image=MemMalloc(total);
+	for (i=total=0;i<rasmstruct->irasmstructfield;i++) {
+		field=&rasmstruct->rasmstructfield[i];
+		if (field->idata) memcpy(image+total,field->data,field->idata);
+		total+=field->idata;
+		if (field->mdata) MemFree(field->data);
+		field->data=NULL;
+		field->idata=field->mdata=0;
+	}
+	for (i=total=0;i<rasmstruct->irasmstructfield;i++) {
+		field=&rasmstruct->rasmstructfield[i];
+		if (field->size) {
+			field->data=MemMalloc(field->size);
+			memcpy(field->data,image+total,field->size);
+			field->idata=field->mdata=field->size;
+			total+=field->size;
+		}
+	}
+	MemFree(image);
+}
 void __ENDSTRUCT(struct s_assenv *ae) {
 	#undef FUNC
 	#define FUNC "__ENDSTRUCT"
@@ -22952,6 +23360,7 @@ void __ENDSTRUCT(struct s_assenv *ae) {
 			curlabel.crc=ae->rasmstruct[ae->irasmstruct-1].crc;
 			//curlabel.iw=-1;
 			curlabel.lz=-1; // because struct is NOT part of LZ
+			curlabel.iorgzone=ae->io-1;
 			curlabel.ptr=ae->rasmstruct[ae->irasmstruct-1].size;
 			//curlabel.fileidx wont be used
 			PushLabelLight(ae,&curlabel);
@@ -22988,19 +23397,16 @@ void __ENDSTRUCT(struct s_assenv *ae) {
 				if (ae->erronwarn) MaxError(ae);
 			}
 
+			DispatchStructDefault(&ae->rasmstruct[ae->irasmstruct-1]);
+
 			/* unwrap data capture */
 #if TRACE_STRUCT
 	printf("unwrap data capture\n");
 #endif
-			if (ae->as80==1 || ae->pasmo) {/* not for UZ80 */
-				instruction[ICRC_DEFB].makemnemo=_DEFB_as80;instruction[ICRC_DB].makemnemo=_DEFB_as80;
-				instruction[ICRC_DEFW].makemnemo=_DEFW_as80;instruction[ICRC_DW].makemnemo=_DEFW_as80;
-				instruction[ICRC_DEFI].makemnemo=_DEFI_as80;
-			} else {
-				instruction[ICRC_DEFB].makemnemo=_DEFB;instruction[ICRC_DB].makemnemo=_DEFB;
-				instruction[ICRC_DEFW].makemnemo=_DEFW;instruction[ICRC_DW].makemnemo=_DEFW;
-				instruction[ICRC_DEFI].makemnemo=_DEFI;
-			}
+			instruction[ICRC_DEFB].makemnemo=_DEFB;instruction[ICRC_DB].makemnemo=_DEFB;
+			instruction[ICRC_DEFM].makemnemo=_DEFB;instruction[ICRC_DM].makemnemo=_DEFB;
+			instruction[ICRC_DEFW].makemnemo=_DEFW;instruction[ICRC_DW].makemnemo=_DEFW;
+			instruction[ICRC_DEFI].makemnemo=_DEFI;
 			instruction[ICRC_DF24].makemnemo=_DF24;
 			instruction[ICRC_DEFF].makemnemo=_DEFF;instruction[ICRC_DF].makemnemo=_DEFF;
 			instruction[ICRC_DEFR].makemnemo=_DEFR;instruction[ICRC_DR].makemnemo=_DEFR;
@@ -23009,9 +23415,8 @@ void __ENDSTRUCT(struct s_assenv *ae) {
 			/* like there was no byte */
 			ae->outputadr=ae->backup_outputadr;
 			ae->codeadr=ae->backup_codeadr;
-
-			___org_close(ae);
-			___org_new(ae,0);
+			ae->nocode=0; // declaration is forbidden inside NOCODE
+			___output=ae->backup_output;
 		} else {
 			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"ENDSTRUCT encountered outside STRUCT declaration\n");
 		}
@@ -23606,7 +24011,7 @@ printf("Hexbin -> as only the assembler know how to deal with var,\n");
 printf("we look for tags in the name of a file which were not found\n");
 #endif
 			
-			newfilename=TxtStrDup(curhexbin->filename);
+			newfilename=TxtStrDup(curhexbin->rawname);
 
 			/* need to upper case tags */
 			for (lm=touched=0;newfilename[lm];lm++) {
@@ -23615,22 +24020,26 @@ printf("we look for tags in the name of a file which were not found\n");
 			/* on essaie d'interpréter le nom du fichier en dynamique */
 			newfilename=TranslateTag(ae,newfilename,&touched,1,E_TAGOPTION_REMOVESPACE);
 
-			/* Where is the file to load? */
-			if (!FileExists(newfilename)) {
+			/* Where is the file to load? Same order as the preprocessor: source directory, then include paths */
+			{
 				int ilookfile;
 				char *filename_toread;
 
-				/* on cherche dans les include */
-				for (ilookfile=0;ilookfile<ae->ipath && !fileok;ilookfile++) {
-					filename_toread=MergePath(ae,ae->includepath[ilookfile],newfilename);
-					if (FileExists(filename_toread)) {
-						fileok=1;
-						MemFree(newfilename);
-						newfilename=TxtStrDup(filename_toread); // Merge renvoie un static
+				filename_toread=MergePath(ae,ae->filename[curhexbin->ifile],newfilename);
+				if (FileExists(filename_toread)) {
+					fileok=1;
+				} else {
+					for (ilookfile=0;ilookfile<ae->ipath && !fileok;ilookfile++) {
+						filename_toread=MergePath(ae,ae->includepath[ilookfile],newfilename);
+						if (FileExists(filename_toread)) {
+							fileok=1;
+						}
 					}
+					/* report the name relative to the source */
+					if (!fileok) filename_toread=MergePath(ae,ae->filename[curhexbin->ifile],newfilename);
 				}
-			} else {
-				fileok=1;
+				MemFree(newfilename);
+				newfilename=TxtStrDup(filename_toread); // Merge renvoie un static
 			}
 
 			if (fileok) {
@@ -24131,8 +24540,10 @@ if (curhexbin->crunch) printf("CRUNCHED! (%d)\n",curhexbin->crunch);
 				}
 
 				if (curhexbin->crunch) {
-					if (!outputidx || outputidx>=size) {
+					if (outputidx<=0 || outputidx>=size) {
 						MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Cannot crunch [%s]\n",ae->hexbin[hbinidx].filename);
+						/* a cruncher may give up with a negative size */
+						if (outputidx<0) outputidx=0;
 					}
 				}
 			} else {
@@ -24228,9 +24639,17 @@ void __SAVE(struct s_assenv *ae) {
 				if (!ae->wl[ae->idx+2].t && ae->wl[ae->idx+3].t!=2) {
 					cursave.ibank=ae->activebank;
 					cursave.ioffset=ae->idx+2;
-					ExpressionFastTranslate(ae,&ae->wl[ae->idx+2].w,1); // si on utilise des variables ça évite la grouille post traitement...
 					cursave.isize=ae->idx+3;
-					ExpressionFastTranslate(ae,&ae->wl[ae->idx+3].w,1); // idem
+					/* always translate a copy: in a loop the words are used again with other values */
+					cursave.offsetexpr=TxtStrDup(ae->wl[ae->idx+2].w);
+					cursave.sizeexpr=TxtStrDup(ae->wl[ae->idx+3].w);
+					if (ae->ilz) {
+						/* the current address may still move because of crunched sections */
+						cursave.offsetexpr=EquAnchorDollar(ae,cursave.offsetexpr);
+						cursave.sizeexpr=EquAnchorDollar(ae,cursave.sizeexpr);
+					}
+					ExpressionFastTranslate(ae,&cursave.offsetexpr,1); // si on utilise des variables ça évite la grouille post traitement...
+					ExpressionFastTranslate(ae,&cursave.sizeexpr,1); // idem
 					if (!touched) cursave.iw=ae->idx+1; else cursave.filename=filename;
 					cursave.irun=ae->current_run_idx;
 					if (!ae->wl[ae->idx+3].t) {
@@ -24343,6 +24762,167 @@ void __ENDMODULE(struct s_assenv *ae) {
 	}
 }
 
+/*
+	register a delayed calculation on memory (sum, xor, cipher)
+
+	expressions are translated right now, in the context of the loop or macro, but they will be computed at the
+	very end. So it is possible to use labels declared after the directive
+*/
+void __PushPoker(struct s_assenv *ae, struct s_poker *poker) {
+	poker->istart=ae->idx+1;
+	poker->iend=ae->idx+2;
+	poker->startexpr=TxtStrDup(ae->wl[ae->idx+1].w);
+	poker->endexpr=TxtStrDup(ae->wl[ae->idx+2].w);
+	if (ae->ilz) {
+		/* the current address may still move because of crunched sections */
+		poker->startexpr=EquAnchorDollar(ae,poker->startexpr);
+		poker->endexpr=EquAnchorDollar(ae,poker->endexpr);
+	}
+	ExpressionFastTranslate(ae,&poker->startexpr,1);
+	ExpressionFastTranslate(ae,&poker->endexpr,1);
+	if (ae->module) poker->module=TxtStrDup(ae->module);
+	poker->outputadr=ae->outputadr;
+	poker->ibank=ae->activebank;
+	poker->codeadr=ae->codeadr;
+	poker->lz=ae->lz;
+	poker->iorgzone=ae->io-1;
+	poker->ipoker=ae->idx;
+	ObjectArrayAddDynamicValueConcat((void**)&ae->poker,&ae->nbpoker,&ae->maxpoker,poker,sizeof(struct s_poker));
+}
+
+/*
+	compute and write the result of SUMMEM, SUM16, XORMEM or CIPHERMEM
+
+	lzsection: crunched section where the directive is, this must be done before crunching the data
+		   or -1 when this is done at the very end
+*/
+void PopPoker(struct s_assenv *ae, const int i, const int lzsection) {
+	#undef FUNC
+	#define FUNC "PopPoker"
+
+	int istart=-1,iend=-1,j,delta=0;
+	unsigned char xorval,sumval;
+	unsigned short int sum16;
+	/* context backup */
+	char *bakmodule=ae->module;
+	int bakidx=ae->idx,bakstage=ae->stage,bakoutput=ae->outputadr;
+
+	ae->poker[i].done=lzsection>=0?2:1;
+	/* start/end in the context of the directive, expressions are already translated */
+	ae->module=ae->poker[i].module;
+	ae->outputadr=ae->poker[i].outputadr; // for $$
+	ae->stage=2; // only values, scope is controlled below
+	ae->idx=ae->poker[i].istart; /* exp hack */
+	istart=RoundComputeExpressionCore(ae,ae->poker[i].startexpr,ae->poker[i].codeadr,0);
+	ae->idx=ae->poker[i].iend; /* exp hack */
+	iend=RoundComputeExpressionCore(ae,ae->poker[i].endexpr,ae->poker[i].codeadr,0);
+	ae->module=bakmodule;
+	ae->outputadr=bakoutput;
+	ae->stage=bakstage;
+
+	if (lzsection>=0) {
+		/* logical to physical, as crunched sections are very often relocated */
+		delta=ae->poker[i].codeadr-ae->poker[i].outputadr;
+		istart-=delta;
+		iend-=delta;
+		/* outside the section, data are not ready yet or already crunched */
+		if (istart<ae->lzsection[lzsection].memstart || istart>ae->lzsection[lzsection].memend || iend<ae->lzsection[lzsection].memstart || iend>ae->lzsection[lzsection].memend) {
+			MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"%s inside a crunched section can only use data of this section\n",
+				ae->poker[i].method<E_POKER_END?strpoker[ae->poker[i].method]:"???");
+			ae->idx=bakidx;
+			return;
+		}
+	}
+
+	/* never read (or worse, cipher) outside the memory of the bank */
+	if (istart<0 || istart>=ae->memalloc[ae->poker[i].ibank] || iend<0 || iend>ae->memalloc[ae->poker[i].ibank]) {
+		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"%s range [%d-%d] is outside memory\n",
+			ae->poker[i].method<E_POKER_END?strpoker[ae->poker[i].method]:"???",istart,iend);
+		ae->idx=bakidx;
+		return;
+	}
+
+	switch (ae->poker[i].method) {
+		case E_POKER_XOR8:
+			xorval=0;
+			for (j=istart;j<iend;j++) {
+				xorval=xorval^ae->mem[ae->poker[i].ibank][j];
+			}
+			ae->mem[ae->poker[i].ibank][ae->poker[i].outputadr]=xorval;
+//printf("poker XOR from #%04X to #%04X at #%04X\n",istart,iend,ae->poker[i].outputadr);
+			break;
+		case E_POKER_SUM8:
+			sumval=0;
+			for (j=istart;j<iend;j++) {
+				sumval+=ae->mem[ae->poker[i].ibank][j];
+			}
+			ae->mem[ae->poker[i].ibank][ae->poker[i].outputadr]=sumval;
+			break;
+		case E_POKER_CIPHER001:
+		case E_POKER_CIPHER002:
+			if (ae->poker[i].method==E_POKER_CIPHER001) {
+				xorval=ae->mem[ae->poker[i].ibank][istart];
+				istart++;
+			} else if (ae->poker[i].method==E_POKER_CIPHER002) {
+				xorval=(istart+delta)&0xFF; // xor start value depends on memory location!
+			}
+			for (j=istart;j<iend;j++) {
+				ae->mem[ae->poker[i].ibank][j]=xorval=ae->mem[ae->poker[i].ibank][j]^xorval;
+			}
+			break;
+		case E_POKER_CIPHER003:
+			for (j=istart;j<iend;j++) {
+				xorval=(j+delta)&0xFF;
+				ae->mem[ae->poker[i].ibank][j]=ae->mem[ae->poker[i].ibank][j]^xorval;
+			}
+			break;
+		case E_POKER_CIPHER004:
+			{
+			char *zekey;
+			int zelen,ikey=0;
+			zekey=TxtStrDup(ae->wl[ae->poker[i].istring].w+1);
+			zelen=strlen(zekey)-1;
+			if (zelen>1) {
+				zekey[zelen]=0;
+				for (j=istart;j<iend;j++) {
+					xorval=zekey[ikey++];if (ikey>=zelen) ikey=0;
+					ae->mem[ae->poker[i].ibank][j]=ae->mem[ae->poker[i].ibank][j]^xorval;
+				}
+			} else {
+				MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"CIPHER needs a string of one char or more to run properly\n");
+			}
+			if (zekey) MemFree(zekey);
+			}
+			break;
+		case E_POKER_SUM16:
+			sum16=0;
+			for (j=istart;j<iend;j++) {
+				sum16+=ae->mem[ae->poker[i].ibank][j];
+			}
+			ae->mem[ae->poker[i].ibank][ae->poker[i].outputadr]=sum16&0xFF;
+			ae->mem[ae->poker[i].ibank][ae->poker[i].outputadr+1]=sum16>>8;
+			break;
+		default:printf("warning remover\n");break;
+	}
+
+	for (j=0;j<ae->nbpoker;j++) {
+		/* once crunched, positions inside a section are meaningless */
+		if (ae->poker[i].ibank==ae->poker[j].ibank && (lzsection>=0?ae->poker[j].lz==lzsection:ae->poker[j].done!=2)) {
+			if (ae->poker[j].outputadr>=istart && ae->poker[j].outputadr<iend) {
+				if (!ae->nowarning) {
+					rasm_printf(ae,KWARNING"[%s:%d] Warning: %s poker result is inside another %s poker calculation",GetCurrentFile(ae),ae->wl[ae->idx].l,
+						ae->poker[i].method<E_POKER_END?strpoker[ae->poker[i].method]:"???",
+						ae->poker[j].method<E_POKER_END?strpoker[ae->poker[j].method]:"???");
+					ae->idx=ae->poker[j].istart;
+					rasm_printf(ae,KWARNING"[%s:%d]\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
+					if (ae->erronwarn) MaxError(ae);
+				}
+			}
+		}
+	}
+	ae->idx=bakidx;
+}
+
 void __SUMMEM(struct s_assenv *ae) {
 	struct s_poker poker={0};
 
@@ -24350,14 +24930,7 @@ void __SUMMEM(struct s_assenv *ae) {
 		/* no poke in a NOCODE section */
 		if (!ae->nocode) {
 			poker.method=E_POKER_SUM8;
-			poker.istart=ae->idx+1;
-			poker.iend=ae->idx+2;
-			ExpressionFastTranslate(ae,&ae->wl[ae->idx+1].w,1);
-			ExpressionFastTranslate(ae,&ae->wl[ae->idx+2].w,1);
-			poker.outputadr=ae->outputadr;
-			poker.ibank=ae->activebank;
-			poker.ipoker=ae->idx;
-			ObjectArrayAddDynamicValueConcat((void**)&ae->poker,&ae->nbpoker,&ae->maxpoker,&poker,sizeof(poker));
+			__PushPoker(ae,&poker);
 		}
 		___output(ae,0);
 	} else {
@@ -24372,14 +24945,7 @@ void __SUM16(struct s_assenv *ae) {
 		/* no poke in a NOCODE section */
 		if (!ae->nocode) {
 			poker.method=E_POKER_SUM16;
-			poker.istart=ae->idx+1;
-			poker.iend=ae->idx+2;
-			ExpressionFastTranslate(ae,&ae->wl[ae->idx+1].w,1);
-			ExpressionFastTranslate(ae,&ae->wl[ae->idx+2].w,1);
-			poker.outputadr=ae->outputadr;
-			poker.ibank=ae->activebank;
-			poker.ipoker=ae->idx;
-			ObjectArrayAddDynamicValueConcat((void**)&ae->poker,&ae->nbpoker,&ae->maxpoker,&poker,sizeof(poker));
+			__PushPoker(ae,&poker);
 		}
 		___output(ae,0);
 		___output(ae,0);
@@ -24395,14 +24961,7 @@ void __XORMEM(struct s_assenv *ae) {
 		/* no poke in a NOCODE section */
 		if (!ae->nocode) {
 			poker.method=E_POKER_XOR8;
-			poker.istart=ae->idx+1;
-			poker.iend=ae->idx+2;
-			ExpressionFastTranslate(ae,&ae->wl[ae->idx+1].w,1);
-			ExpressionFastTranslate(ae,&ae->wl[ae->idx+2].w,1);
-			poker.outputadr=ae->outputadr;
-			poker.ibank=ae->activebank;
-			poker.ipoker=ae->idx;
-			ObjectArrayAddDynamicValueConcat((void**)&ae->poker,&ae->nbpoker,&ae->maxpoker,&poker,sizeof(poker));
+			__PushPoker(ae,&poker);
 		}
 		___output(ae,0);
 	} else {
@@ -24453,14 +25012,7 @@ void __CIPHERMEM(struct s_assenv *ae) {
 			} else {
 				poker.method=E_POKER_CIPHER001;
 			}
-			poker.istart=ae->idx+1;
-			poker.iend=ae->idx+2;
-			ExpressionFastTranslate(ae,&ae->wl[ae->idx+1].w,1);
-			ExpressionFastTranslate(ae,&ae->wl[ae->idx+2].w,1);
-			poker.outputadr=ae->outputadr;
-			poker.ibank=ae->activebank;
-			poker.ipoker=ae->idx;
-			ObjectArrayAddDynamicValueConcat((void**)&ae->poker,&ae->nbpoker,&ae->maxpoker,&poker,sizeof(poker));
+			__PushPoker(ae,&poker);
 		}
 	} else {
 		MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"usage is CIPHERMEM start,end[,method[,'keystring']]\n");
@@ -24776,7 +25328,7 @@ unsigned char * _internal_export_REMU(struct s_assenv *ae, unsigned int *rchksiz
 	strcpy(remu_output,"REMU    ");
 
 	for (i=0;i<ae->ibreakpoint;i++) {
-		int lbankn,isrom;
+		int lbankn=-1,isrom=0; // we cannot know which memory bank when in a temporary space
 
 		if (!ae->forcesnapshot) {
 			if (ae->breakpoint[i].bank<256) {
@@ -24810,7 +25362,7 @@ unsigned char * _internal_export_REMU(struct s_assenv *ae, unsigned int *rchksiz
 		strcat(remu_output,zedigit);
 	}
 	for (i=0;i<ae->il;i++) {
-		int lbankn,isrom;
+		int lbankn=-1,isrom=0; // we cannot know which memory bank when in a temporary space
 		if (!ae->forcesnapshot) {
 			if (ae->label[i].ibank<256) {
 				lbankn=ae->label[i].ibank;
@@ -24858,13 +25410,13 @@ unsigned char * _internal_export_REMU(struct s_assenv *ae, unsigned int *rchksiz
 	}
 	// ajout des commentaires
 	for (i=0;i<ae->icomz;i++) {
-		int lbankn,isrom;
+		int lbankn=-1,isrom=0; // we cannot know which memory bank when in a temporary space
 		if (ae->comz[i].bank<260) {
 			lbankn=ae->comz[i].bank;
 			isrom=0;
 		} else {
 			int sl;
-			for (sl=0;sl<256;sl++) {
+			for (sl=0;sl<=256;sl++) { // 256 ROM + lower
 				if (ae->rombank[sl]==ae->comz[i].bank) {
 					lbankn=sl;
 					isrom=1;
@@ -24939,7 +25491,7 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 	struct s_label *curlabel;
 	int icrc,curcrc,i,j,k,ilength;
 	unsigned char *lzdata=NULL;
-	int lzlen,lzshift,input_size;
+	int lzlen,lzshift,input_size,lzopen,bakidx;
 	int slzlen,delta;
 	unsigned char *input_data;
 	struct s_orgzone orgzone={0};
@@ -25122,26 +25674,14 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 	/* add a fictive expression to simplify test when parsing expressions */
 	ObjectArrayAddDynamicValueConcat((void **)&ae->expression,&ae->ie,&ae->me,&curexp,sizeof(curexp));
 	
-	if (ae->as80==1 || ae->pasmo) { /* not for UZ80 */
-		for (icrc=0;instruction[icrc].mnemo[0];icrc++) {
-			if (strcmp(instruction[icrc].mnemo,"DEFB")==0 || strcmp(instruction[icrc].mnemo,"DB")==0) {
-				instruction[icrc].makemnemo=_DEFB_as80;
-			} else if (strcmp(instruction[icrc].mnemo,"DEFW")==0 || strcmp(instruction[icrc].mnemo,"DW")==0) {
-				instruction[icrc].makemnemo=_DEFW_as80;
-			} else if (strcmp(instruction[icrc].mnemo,"DEFI")==0) {
-				instruction[icrc].makemnemo=_DEFI_as80;
-			}
-		}
-	} else {
-		/* for multiple configurations with rasm embedded */
-		for (icrc=0;instruction[icrc].mnemo[0];icrc++) {
-			if (strcmp(instruction[icrc].mnemo,"DEFB")==0 || strcmp(instruction[icrc].mnemo,"DB")==0) {
-				instruction[icrc].makemnemo=_DEFB;
-			} else if (strcmp(instruction[icrc].mnemo,"DEFW")==0 || strcmp(instruction[icrc].mnemo,"DW")==0) {
-				instruction[icrc].makemnemo=_DEFW;
-			} else if (strcmp(instruction[icrc].mnemo,"DEFI")==0) {
-				instruction[icrc].makemnemo=_DEFI;
-			}
+	/* for multiple configurations with rasm embedded */
+	for (icrc=0;instruction[icrc].mnemo[0];icrc++) {
+		if (strcmp(instruction[icrc].mnemo,"DEFB")==0 || strcmp(instruction[icrc].mnemo,"DB")==0) {
+			instruction[icrc].makemnemo=_DEFB;
+		} else if (strcmp(instruction[icrc].mnemo,"DEFW")==0 || strcmp(instruction[icrc].mnemo,"DW")==0) {
+			instruction[icrc].makemnemo=_DEFW;
+		} else if (strcmp(instruction[icrc].mnemo,"DEFI")==0) {
+			instruction[icrc].makemnemo=_DEFI;
 		}
 	}
 	
@@ -25151,6 +25691,12 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 			ICRC_DEFB=icrc;
 		} else if (strcmp(instruction[icrc].mnemo,"DB")==0) {
 			ICRC_DB=icrc;
+		} else if (strcmp(instruction[icrc].mnemo,"DEFM")==0) {
+			ICRC_DEFM=icrc;
+			instruction[icrc].makemnemo=_DEFB; /* previous assembly may have stopped inside a STRUCT */
+		} else if (strcmp(instruction[icrc].mnemo,"DM")==0) {
+			ICRC_DM=icrc;
+			instruction[icrc].makemnemo=_DEFB;
 		} else if (strcmp(instruction[icrc].mnemo,"DEFW")==0) {
 			ICRC_DEFW=icrc;
 		} else if (strcmp(instruction[icrc].mnemo,"DW")==0) {
@@ -25760,6 +26306,9 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 			}
 			MakeError(ae,0,ae->ifthen[i].filename,ae->ifthen[i].line,"%s conditionnal block was not closed\n",instr); //@@TODO evolution de la trace pour le IF/THEN
 		}
+		for (i=0;i<ae->isw;i++) {
+			MakeError(ae,0,ae->switchcase[i].filename,ae->switchcase[i].line,"SWITCH was not closed\n");
+		}
 	}
 	/***************************************************
 	         c r u n c h   L Z   s e c t i o n s
@@ -25773,25 +26322,68 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 #if TRACE_LZ
 		printf("Compute all EQU which are supposed to be statics!\n");
 #endif
-		if (ae->ilz) {
-			for (i=0;i<ae->ialias;i++) {
-				struct s_alias *curalias;
-				char alias_value[128];
-				double v;
-				// compute EQU defined in crunched sections
-				if (ae->alias[i].lz>=0) {
-					ae->idx=ae->alias[i].iw; // expression core hack
-					v=ComputeExpressionCore(ae,ae->alias[i].translation,ae->alias[i].ptr,0);
-					sprintf(alias_value,"%.8lf",v);
-					MemFree(ae->alias[i].translation);
-					ae->alias[i].translation=TxtStrDup(alias_value);
-					ae->alias[i].len=strlen(ae->alias[i].translation);
-					// update tree
-					curalias=SearchAlias(ae,ae->alias[i].crc,ae->alias[i].alias);
-					curalias->translation=ae->alias[i].translation;
-					curalias->len=ae->alias[i].len;
+		if (ae->ilz && ae->ialias) {
+			/* some labels are going to move when crunching: an alias is static only if its value
+			   does not depend on them (ex: size EQU end-start), else it must follow the labels.
+			   In order to know, compute each alias twice, with and without a fake move */
+			double *alias_value;
+			int *fakemove,*alias_error;
+			int bakstage=ae->stage;
+			unsigned int bakseed=FastRandSeed;
+
+			alias_value=MemMalloc(ae->ialias*sizeof(double));
+			alias_error=MemMalloc(ae->ialias*sizeof(int));
+			fakemove=MemMalloc((ae->il+1)*sizeof(int));
+			memset(fakemove,0,(ae->il+1)*sizeof(int));
+
+			/* same rules as the real relocation. Labels moving together must have the same fake move, others
+			   must not, so it depends on the last crunched section before the label (always odd, see lab&1) */
+			for (i=0;i<ae->ilz;i++) {
+				int zorg,morg;
+				if (!ae->lzsection[i].lzversion) continue;
+				zorg=morg=ae->lzsection[i].iorgzone;
+				while (morg+1<ae->io && ae->orgzone[morg+1].memstart==ae->orgzone[morg].memend && ae->orgzone[morg+1].ibank==ae->orgzone[morg].ibank) morg++;
+				for (j=ae->lzsection[i].iendlabel;j<ae->il && ae->label[j].iorgzone<=morg;j++) {
+					int inplace=ae->orgzone[ae->label[j].iorgzone].inplace;
+					if (ae->label[j].make_alias) continue; // offset inside a STRUCT
+					if (ae->label[j].iorgzone==zorg || (ae->label[j].iorgzone>zorg && inplace)) fakemove[j]=4099+2*i+(inplace?0:2*ae->ilz);
 				}
 			}
+			ae->stage=2; // there is no scope control here, only values
+			for (i=0;i<ae->ialias;i++) {
+				alias_error[i]=ae->nberr;
+				ae->idx=ae->alias[i].iw; // expression core hack
+				alias_value[i]=ComputeExpressionCore(ae,ae->alias[i].translation,ae->alias[i].ptr,0);
+				alias_error[i]=ae->nberr-alias_error[i];
+			}
+			for (j=0;j<ae->il;j++) if (fakemove[j]) SearchLabel(ae,ae->label[j].name,ae->label[j].crc)->ptr+=fakemove[j];
+			FastRandSeed=bakseed; // RND must give the same values again
+			for (i=0;i<ae->ialias;i++) {
+				if (alias_error[i]) continue;
+				ae->idx=ae->alias[i].iw; // expression core hack
+				if (fabs(ComputeExpressionCore(ae,ae->alias[i].translation,ae->alias[i].ptr,0)-alias_value[i])>0.000001) {
+					alias_error[i]=1; // not static
+				}
+			}
+			for (j=0;j<ae->il;j++) if (fakemove[j]) SearchLabel(ae,ae->label[j].name,ae->label[j].crc)->ptr-=fakemove[j];
+			for (i=0;i<ae->ialias;i++) {
+				struct s_alias *curalias;
+				char alias_text[128];
+
+				if (alias_error[i]) continue;
+				snprintf(alias_text,sizeof(alias_text),"%.8lf",alias_value[i]);
+				MemFree(ae->alias[i].translation);
+				ae->alias[i].translation=TxtStrDup(alias_text);
+				ae->alias[i].len=strlen(ae->alias[i].translation);
+				// update tree
+				curalias=SearchAlias(ae,ae->alias[i].crc,ae->alias[i].alias);
+				curalias->translation=ae->alias[i].translation;
+				curalias->len=ae->alias[i].len;
+			}
+			ae->stage=bakstage;
+			MemFree(alias_value);
+			MemFree(alias_error);
+			MemFree(fakemove);
 		}
 #if TRACE_LZ
 		for (i=0;i<ae->ilz;i++) {
@@ -25801,29 +26393,42 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 		}
 #endif
 
+		/* nothing can be crunched nor relocated when a section has no end */
+		lzopen=0;
 		for (i=0;i<ae->ilz;i++) {
+			if (ae->lzsection[i].lzversion!=0 && ae->lzsection[i].memend==-1) {
+				MakeError(ae,ae->lzsection[i].iw,ae->filename[ae->wl[ae->lzsection[i].iw].ifile],ae->wl[ae->lzsection[i].iw].l,"Crunched section was not closed\n");
+				lzopen=1;
+			}
+		}
+
+		if (!lzopen) for (i=0;i<ae->ilz;i++) {
 			/* on dépile les symboles dans l'ordre mais on ne reloge pas sur les zones intermédiaires ou post-crunched */
 			if (ae->lzsection[i].lzversion!=0) {
-				if (ae->lzsection[i].memend==-1) {
-					/* patch idx */
-					ae->idx=ae->lzsection[i].iw;
-					MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"Crunched section was not closed\n");
-					continue;
-				}
-
 				/* compute labels and expression inside crunched blocks */
 				PopAllExpression(ae,i);
+				/* then sum, xor, cipher as we cannot change data once they are crunched */
+				for (j=0;j<ae->nbpoker;j++) {
+					if (ae->poker[j].lz==i) PopPoker(ae,j,i);
+				}
 
 				ae->curlz=i;
 				iorgzone=ae->lzsection[i].iorgzone;
 				ibank=ae->lzsection[i].ibank;
 				input_data=&ae->mem[ae->lzsection[i].ibank][ae->lzsection[i].memstart];
 				input_size=ae->lzsection[i].memend-ae->lzsection[i].memstart;
+				lzdata=NULL;
+				lzlen=0;
+				/* warnings and errors are about the opening of the section */
+				bakidx=ae->idx;
+				ae->idx=ae->lzsection[i].iw;
 				if (!input_size) {
 					if (!ae->nowarning) {
 						rasm_printf(ae,KWARNING"[%s:%d] Warning: crunched section is empty\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
 						if (ae->erronwarn) MaxError(ae);
 					}
+					ae->idx=bakidx;
+					continue;
 				} else {
 					switch (ae->lzsection[i].lzversion) {
 
@@ -25847,6 +26452,8 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 							zx0_reverse(input_data,input_data+input_size-1);
 							lzdata=MemMalloc(input_size+16);
 							lzlen=salvador_compress(input_data,lzdata,input_size,input_size,1+2,32640,0,NULL,NULL);
+							/* data must be in the right order again if the section is not crunched */
+							zx0_reverse(input_data,input_data+input_size-1);
        							zx0_reverse(lzdata,lzdata+lzlen-1);
 							break;
 	#endif
@@ -25912,13 +26519,20 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 				}
 
 				if (input_size<lzlen || lzlen<=0) {
-					//MakeError(ae,ae->filename[ae->wl[ae->lzsection[i].iw].ifile],ae->wl[ae->lzsection[i].iw].l,"As the LZ section cannot crunch data, Rasm may not guarantee assembled file!\n");
 					if (!ae->nowarning) {
-						rasm_printf(ae,KWARNING"Warning: LZ section is bigger than original, it wont be crunched!\n");
+						if (lzlen>0) {
+							rasm_printf(ae,KWARNING"[%s:%d] Warning: LZ section is bigger than original (%d bytes instead of %d), it wont be crunched!\n",GetCurrentFile(ae),ae->wl[ae->idx].l,lzlen,input_size);
+						} else {
+							/* some crunchers give up without any size */
+							rasm_printf(ae,KWARNING"[%s:%d] Warning: LZ section is bigger than original, it wont be crunched!\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
+						}
 						if (ae->erronwarn) MaxError(ae);
 					}
+					if (lzdata) MemFree(lzdata);
+					ae->idx=bakidx;
 					continue;
 				}
+				ae->idx=bakidx;
 
 				lzshift=lzlen-(ae->lzsection[i].memend-ae->lzsection[i].memstart);
 #if TRACE_LZ
@@ -25959,6 +26573,7 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 					while (il<ae->il && ae->label[il].iorgzone<iorgzone) il++;
 
 					while (il<ae->il && ae->label[il].iorgzone==iorgzone) {
+						if (ae->label[il].make_alias) {il++;continue;} // offset inside a STRUCT, not an address
 						curlabel=SearchLabel(ae,ae->label[il].name,ae->label[il].crc);
 						/* CANNOT be NULL */
 #if TRACE_LZ
@@ -26002,12 +26617,23 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 
 					while (il<ae->ie && ae->expression[il].iorgzone==iorgzone) {
 						ae->expression[il].wptr+=lzshift;
-						/* relocate only "in place" contiguous ORG */
-						if (ae->orgzone[iorgzone].inplace) ae->expression[il].ptr+=lzshift;
+						ae->expression[il].physadr+=lzshift;
+						/* same rule as labels: always in the same ORG, then relocate only "in place" contiguous ORG */
+						if (iorgzone==saveorgzone || ae->orgzone[iorgzone].inplace) ae->expression[il].ptr+=lzshift;
 						il++;
 					}
 					iorgzone++;
 				} while (iorgzone<=morgzone);
+
+				/* relocate sum, xor, cipher in the same ORG zone AND contiguous ORG */
+				for (il=0;il<ae->nbpoker;il++) {
+					int zeorg=ae->poker[il].iorgzone;
+					if ((zeorg==saveorgzone && ae->poker[il].lz>i) || (zeorg>saveorgzone && zeorg<=morgzone)) {
+						ae->poker[il].outputadr+=lzshift;
+						/* same rule as labels */
+						if (zeorg==saveorgzone || ae->orgzone[zeorg].inplace) ae->poker[il].codeadr+=lzshift;
+					}
+				}
 
 				/* relocate crunched sections in the same ORG zone AND contiguous ORG */
 				iorgzone=saveorgzone;
@@ -26057,96 +26683,7 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 	      p o k e r  
 	*******************************************************************************/
 	for (i=0;i<ae->nbpoker;i++) {
-		int istart=-1,iend=-1;
-		unsigned char xorval,sumval;
-		unsigned short int sum16;
-
-		/* start/end */
-		ae->idx=ae->poker[i].istart; /* exp hack */
-		//ExpressionFastTranslate(ae,&ae->wl[ae->idx].w,0);
-		istart=RoundComputeExpression(ae,ae->wl[ae->idx].w,0,0,0);
-		ae->idx=ae->poker[i].iend; /* exp hack */
-		//ExpressionFastTranslate(ae,&ae->wl[ae->idx].w,0);
-		iend=RoundComputeExpression(ae,ae->wl[ae->idx].w,0,0,0);
-
-		switch (ae->poker[i].method) {
-			case E_POKER_XOR8:
-				xorval=0;
-				for (j=istart;j<iend;j++) {
-					xorval=xorval^ae->mem[ae->poker[i].ibank][j];
-				}
-				ae->mem[ae->poker[i].ibank][ae->poker[i].outputadr]=xorval;
-	//printf("poker XOR from #%04X to #%04X at #%04X\n",istart,iend,ae->poker[i].outputadr);
-				break;
-			case E_POKER_SUM8:
-				sumval=0;
-				for (j=istart;j<iend;j++) {
-					sumval+=ae->mem[ae->poker[i].ibank][j];
-				}
-				ae->mem[ae->poker[i].ibank][ae->poker[i].outputadr]=sumval;
-				break;
-			case E_POKER_CIPHER001:
-			case E_POKER_CIPHER002:
-				if (ae->poker[i].method==E_POKER_CIPHER001) {
-					xorval=ae->mem[ae->poker[i].ibank][istart];
-					istart++;
-				} else if (ae->poker[i].method==E_POKER_CIPHER002) {
-					xorval=istart&0xFF; // xor start value depends on memory location!
-				}
-				for (j=istart;j<iend;j++) {
-					ae->mem[ae->poker[i].ibank][j]=xorval=ae->mem[ae->poker[i].ibank][j]^xorval;
-				}
-				break;
-			case E_POKER_CIPHER003:
-				for (j=istart;j<iend;j++) {
-					xorval=j&0xFF;
-					ae->mem[ae->poker[i].ibank][j]=ae->mem[ae->poker[i].ibank][j]^xorval;
-				}
-				break;
-			case E_POKER_CIPHER004:
-				{
-				char *zekey;
-				int zelen,ikey=0;
-				zekey=TxtStrDup(ae->wl[ae->poker[i].istring].w+1);
-				zelen=strlen(zekey)-1;
-				if (zelen>1) {
-					zekey[zelen]=0;
-					for (j=istart;j<iend;j++) {
-						xorval=zekey[ikey++];if (ikey>=zelen) ikey=0;
-						ae->mem[ae->poker[i].ibank][j]=ae->mem[ae->poker[i].ibank][j]^xorval;
-					}
-				} else {
-					MakeError(ae,ae->idx,GetCurrentFile(ae),ae->wl[ae->idx].l,"CIPHER needs a string of one char or more to run properly\n");
-				}
-				if (zekey) MemFree(zekey);
-				}
-				break;
-			case E_POKER_SUM16:
-				sum16=0;
-				for (j=istart;j<iend;j++) {
-					sum16+=ae->mem[ae->poker[i].ibank][j];
-				}
-				ae->mem[ae->poker[i].ibank][ae->poker[i].outputadr]=sum16&0xFF;
-				ae->mem[ae->poker[i].ibank][ae->poker[i].outputadr+1]=sum16>>8;
-				break;
-			default:printf("warning remover\n");break;
-		}
-
-		for (j=0;j<ae->nbpoker;j++) {
-			if (ae->poker[i].ibank==ae->poker[j].ibank) {
-				if (ae->poker[j].outputadr>=istart && ae->poker[j].outputadr<iend) {
-					if (!ae->nowarning) {
-						rasm_printf(ae,KWARNING"[%s:%d] Warning: %s poker result is inside another %s poker calculation",GetCurrentFile(ae),ae->wl[ae->idx].l,
-							ae->poker[i].method<E_POKER_END?strpoker[ae->poker[i].method]:"???",
-							ae->poker[j].method<E_POKER_END?strpoker[ae->poker[j].method]:"???");
-						ae->idx=ae->poker[j].istart;
-						rasm_printf(ae,KWARNING"[%s:%d]\n",GetCurrentFile(ae),ae->wl[ae->idx].l);
-						if (ae->erronwarn) MaxError(ae);
-					}
-				}
-			}
-		}
-
+		if (!ae->poker[i].done) PopPoker(ae,i,-1);
 	}
 
 	/*******************************************************************************
@@ -26608,8 +27145,13 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 			*********************************************/
 			} else if (ae->forcesnapshot) {
 				
-				if (ae->forcezx) {
-					unsigned char zxsnapheader[0x1A]={0};
+				if (ae->forcezx) { // ZX
+					unsigned char zxsnapheader[27]={0};
+					int f025=0,f123=0,b0=0;
+					int zibank[8]={0};
+					int zoffset[8]={0};
+					int zendoffset[8]={0};
+					int zxerr=0;
 
 					if (ae->snapshot_name) {
 						sprintf(TMP_filename,"%s",ae->snapshot_name);
@@ -26617,10 +27159,85 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 						sprintf(TMP_filename,"%s.sna",ae->outputfilename);
 					}
 					FileRemoveIfExists(TMP_filename);
-				
+					switch (ae->zxsnap) {
+						default:ae->zxsnap=0;
+						case 0:rasm_printf(ae,KIO"Write 48K ZX snapshot file %s\n",TMP_filename);break;
+						case 1:rasm_printf(ae,KIO"Write 128K ZX snapshot file from 16K bank : %s\n",TMP_filename);
+							if (ae->bankset[0] || ae->bankset[1]) {
+								MakeError(ae,0,"(writeCore)",0,"When using legacy 128K option with ZX SNAPSHOT, do not use BANKSET but legacy BANK (see doc)\n");
+								zxerr=1;
+							}
+							break;
+						case 2:
+						case 3:rasm_printf(ae,KIO"Write 128K ZX snapshot file from 64K bankset : %s\n",TMP_filename);
+							if (!ae->bankset[0]) MakeError(ae,0,"(writeCore)",0,"When using LINEAR option with ZX SNAPSHOT, use BANKSET directive (see doc)\n");
+							if (!ae->bankset[1]) {
+								zxerr=1;
+								if (ae->mem[4]) MakeError(ae,0,"(writeCore)",0,"When using LINEAR option with ZX SNAPSHOT, use BANKSET 1 directive for extended memory (see doc)\n"); else
+								if (ae->mem[6]) MakeError(ae,0,"(writeCore)",0,"When using LINEAR option with ZX SNAPSHOT, use BANKSET 1 directive for extended memory (see doc)\n"); else
+								if (ae->mem[7]) MakeError(ae,0,"(writeCore)",0,"When using LINEAR option with ZX SNAPSHOT, use BANKSET 1 directive for extended memory (see doc)\n"); else
+								{
+									rasm_printf(ae,KWARNING"Warning: No extended BANKSET found, using empty RAM\n");
+									if (ae->erronwarn) MaxError(ae);
+									zxerr=0;
+								}
+							}
+							break;
+					}
+
+					// alloc and init non alloced bank
 					if (!ae->mem[0]) {ae->mem[0]=MemMalloc(65536);memset(ae->mem[0],0,65536);}
+					if (!ae->mem[1]) {ae->mem[1]=MemMalloc(65536);memset(ae->mem[1],0,65536);}
 					if (!ae->mem[2]) {ae->mem[2]=MemMalloc(65536);memset(ae->mem[2],0,65536);}
+					if (!ae->mem[3]) {ae->mem[3]=MemMalloc(65536);memset(ae->mem[3],0,65536);}
+					if (!ae->mem[4]) {ae->mem[4]=MemMalloc(65536);memset(ae->mem[4],0,65536);}
 					if (!ae->mem[5]) {ae->mem[5]=MemMalloc(65536);memset(ae->mem[5],0,65536);}
+					if (!ae->mem[6]) {ae->mem[6]=MemMalloc(65536);memset(ae->mem[6],0,65536);}
+					if (!ae->mem[7]) {ae->mem[7]=MemMalloc(65536);memset(ae->mem[7],0,65536);}
+
+					if (!ae->bankset[0]) {
+						int zxmax=3;
+						// alloc and init non alloced bank
+						if (!ae->mem[5]) {ae->mem[5]=MemMalloc(65536);memset(ae->mem[5],0,65536);}
+						if (!ae->mem[2]) {ae->mem[2]=MemMalloc(65536);memset(ae->mem[2],0,65536);}
+						if (!ae->mem[0]) {ae->mem[0]=MemMalloc(65536);memset(ae->mem[0],0,65536);}
+
+						if (!(ae->zxsnap&1)) {
+							zibank[0]=5;
+							zibank[1]=2;
+							zibank[2]=0;
+						} else {
+							zxmax=8;
+							for (i=0;i<zxmax;i++) {
+								zibank[i]=i;
+							}
+						}
+						for (i=0;i<zxmax;i++) {
+							offset=65536;
+							endoffset=0;
+							for (j=0;j<ae->io;j++) {
+								if (ae->orgzone[j].protect) continue; /* protected zones exclusion */
+								if (ae->orgzone[j].ibank==zibank[i] && ae->orgzone[j].memstart!=ae->orgzone[j].memend) {
+									if (ae->orgzone[j].memstart<offset) {offset=ae->orgzone[j].memstart;idstart=j;} if (ae->orgzone[j].memend>endoffset) {endoffset=ae->orgzone[j].memend;idend=j;}
+								}
+							}
+							if (endoffset-offset<0) {offset=0;endoffset=0;};
+							zoffset[i]=offset;
+							zendoffset[i]=endoffset;
+							//rasm_printf(ae,KVERBOSE"WriteSNA ZXRAM %2d of %5d byte%s start at #%04X\n",zibank[i],endoffset-offset,endoffset-offset>1?"s":" ",offset);
+							if (endoffset-offset>16384) {
+								rasm_printf(ae,KERROR"\nZXBANK is too big!!! (%d byte%s too large)\n"KVERBOSE,endoffset-offset-16384,endoffset-offset-16384>1?"s":"");
+								if (!ae->flux || ae->autotest) {
+									FileWriteBinaryClose(TMP_filename);
+									FileRemoveIfExists(TMP_filename);
+									FreeAssenv(ae);
+									exit(ABORT_ERROR);
+								} //@@TODO renvoyer erreur quand meme?
+								offset=0;
+								endoffset=16384;
+							}
+						}
+					}
 
 					/* do we have a bankset? */
 					/* zx bootstrap */
@@ -26628,24 +27245,124 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 					zxsnapheader[0x17]=ae->zxsnapshot.stack&0xFF;
 					zxsnapheader[0x18]=(ae->zxsnapshot.stack>>8)&0xFF;
 					zxsnapheader[0x19]=1;  /* IM 1 */
+					zxsnapheader[0x1A]=2;  /* border color */
 					
-					//ae->zxsnapshot.stack&=0xFFFF;
-					ae->mem[0][ae->zxsnapshot.stack]=ae->zxsnapshot.run&0xFF;
-					ae->mem[0][ae->zxsnapshot.stack+1]=(ae->zxsnapshot.run>>8)&0xFF;
-					
-					rasm_printf(ae,KIO"Write 48K ZX snapshot file %s\n",TMP_filename);
-					
+					ae->zxsnapshot.stack&=0xFFFF;
+					if (!(ae->zxsnap&1)) { // snap 48k store PC in memory
+						if (ae->bankset[0]) {
+							ae->mem[0][ae->zxsnapshot.stack]=ae->zxsnapshot.run&0xFF;
+							ae->mem[0][(ae->zxsnapshot.stack+1)&0xFFFF]=(ae->zxsnapshot.run>>8)&0xFF;
+						} else {
+							if (ae->zxsnapshot.stack>=0x4000 && ae->zxsnapshot.stack<0x8000) {
+								ae->mem[5][(zoffset[0]-16384+ae->zxsnapshot.stack)&0xFFFF]=ae->zxsnapshot.run&0xFF;
+								ae->mem[5][(zoffset[0]-16384+ae->zxsnapshot.stack+1)&0xFFFF]=(ae->zxsnapshot.run>>8)&0xFF;
+								if (zendoffset[0]==zoffset[0] && zoffset[0]==0) zendoffset[0]=16384;
+							} else if (ae->zxsnapshot.stack>=0x8000 && ae->zxsnapshot.stack<0xC000) {
+								ae->mem[2][(zoffset[1]-32768+ae->zxsnapshot.stack)&0xFFFF]=ae->zxsnapshot.run&0xFF;
+								ae->mem[2][(zoffset[1]-32768+ae->zxsnapshot.stack+1)&0xFFFF]=(ae->zxsnapshot.run>>8)&0xFF;
+								if (zendoffset[1]==zoffset[1] && zoffset[1]==0) zendoffset[1]=16384;
+							} else if (ae->zxsnapshot.stack>=0xC000 && ae->zxsnapshot.stack<0xFFFF) {
+								ae->mem[0][(zoffset[2]-49152+ae->zxsnapshot.stack)&0xFFFF]=ae->zxsnapshot.run&0xFF;
+								ae->mem[0][(zoffset[2]-49152+ae->zxsnapshot.stack+1)&0xFFFF]=(ae->zxsnapshot.run>>8)&0xFF;
+								if (zendoffset[2]==zoffset[2] && zoffset[2]==0) zendoffset[2]=16384;
+							} else {
+								MakeError(ae,0,"(writeCore)",0,"Invalid stack location\n"); zxerr=1;
+							}
+						}
+					}
+					if (zxerr) goto zxSnapshotEnd;
+
 					/* header */
 					FileWriteBinary(TMP_filename,(char *)&zxsnapheader,27);
 					/* data */
-					if (ae->bankset[0]) {
-						FileWriteBinary(TMP_filename,(char *)ae->mem[0]+16384,16384*3);
-					} else {
-						FileWriteBinary(TMP_filename,(char *)ae->mem[5],16384);
-						FileWriteBinary(TMP_filename,(char *)ae->mem[2],16384);
-						FileWriteBinary(TMP_filename,(char *)ae->mem[0],16384);
+					
+					if (!(ae->zxsnap&1)) { // 48K extended snapshot
+						if (ae->bankset[0]) {
+							rasm_printf(ae,KIO"BANKSET 0 used, stack=#%04X run=#%04X\n",ae->zxsnapshot.stack,ae->zxsnapshot.run);
+							FileWriteBinary(TMP_filename,(char *)ae->mem[0]+16384,16384*3);
+						} else {
+							rasm_printf(ae,KIO"BANK 5, 2 and 0 used, stack=#%04X run=#%04X\n",ae->zxsnapshot.stack,ae->zxsnapshot.run);
+							if (zoffset[0]<=49152) FileWriteBinary(TMP_filename,(char *)ae->mem[5]+zoffset[0],16384);
+							else {
+								FileWriteBinary(TMP_filename,(char *)ae->mem[5]+zoffset[0],65536-zoffset[0]);
+								FileWriteBinary(TMP_filename,(char *)ae->mem[5],16384-(65536-zoffset[0]));
+							}
+							if (zoffset[1]<=49152) FileWriteBinary(TMP_filename,(char *)ae->mem[2]+zoffset[1],16384);
+							else {
+								FileWriteBinary(TMP_filename,(char *)ae->mem[2]+zoffset[1],65536-zoffset[1]);
+								FileWriteBinary(TMP_filename,(char *)ae->mem[2],16384-(65536-zoffset[1]));
+							}
+							if (zoffset[2]<=49152) FileWriteBinary(TMP_filename,(char *)ae->mem[0]+zoffset[2],16384);
+							else {
+								FileWriteBinary(TMP_filename,(char *)ae->mem[0]+zoffset[2],65536-zoffset[2]);
+								FileWriteBinary(TMP_filename,(char *)ae->mem[0],16384-(65536-zoffset[2]));
+							}
+						}
+					} else { // 128K extended snapshot
+					        #define TRDOS_MAPPED 0x4A4C5D57
+						unsigned char extendedHeader[4];
+						struct s_expr_dico *curdictr;
+						double w=0;
+						curdictr=SearchDico(ae,"TRDOS_MAPPED",TRDOS_MAPPED);
+						if (curdictr) {
+							w=curdictr->v;
+							if (w!=0) w=1;
+						}
+						extendedHeader[0]=ae->zxsnapshot.run&0xFF;
+						extendedHeader[1]=(ae->zxsnapshot.run>>8)&0xFF;
+						if (ae->zxsnap&2) extendedHeader[2]=0; else extendedHeader[2]=ae->zxsnapshot.paging; // 16K page connected 0-7 or LINEAR will force bank 0
+						extendedHeader[3]=(unsigned char)w; // TR-DOS mapped or not (default:NO)
+
+						// write legacy BANK
+						if (ae->bankset[0]) {
+							rasm_printf(ae,KIO"BANKSET 0 used from #4000 as BANK 5, 2 and 0 stack=#%04X run=#%04X\n",ae->zxsnapshot.stack,ae->zxsnapshot.run);
+							FileWriteBinary(TMP_filename,(char *)ae->mem[0]+16384,16384*3);
+						} else {
+							// write 5, 2, 0 16K bank
+							rasm_printf(ae,KIO"BANK 5, 2 and %d used, stack=#%04X run=#%04X\n",ae->zxsnapshot.paging,ae->zxsnapshot.stack,ae->zxsnapshot.run);
+							if (zoffset[5]<=49152) FileWriteBinary(TMP_filename,(char *)ae->mem[5]+zoffset[5],16384);
+							else {
+								FileWriteBinary(TMP_filename,(char *)ae->mem[5]+zoffset[5],65536-zoffset[5]);
+								FileWriteBinary(TMP_filename,(char *)ae->mem[5],16384-(65536-zoffset[5]));
+							}
+							if (zoffset[2]<=49152) FileWriteBinary(TMP_filename,(char *)ae->mem[2]+zoffset[2],16384);
+							else {
+								FileWriteBinary(TMP_filename,(char *)ae->mem[2]+zoffset[2],65536-zoffset[2]);
+								FileWriteBinary(TMP_filename,(char *)ae->mem[2],16384-(65536-zoffset[2]));
+							}
+							// we can use paging here!
+							if (zoffset[ae->zxsnapshot.paging]<=49152) FileWriteBinary(TMP_filename,(char *)ae->mem[ae->zxsnapshot.paging]+zoffset[ae->zxsnapshot.paging],16384);
+							else {
+								FileWriteBinary(TMP_filename,(char *)ae->mem[ae->zxsnapshot.paging]+zoffset[ae->zxsnapshot.paging],65536-zoffset[ae->zxsnapshot.paging]);
+								FileWriteBinary(TMP_filename,(char *)ae->mem[ae->zxsnapshot.paging],16384-(65536-zoffset[ae->zxsnapshot.paging]));
+							}
+						}
+						// write extended header
+						FileWriteBinary(TMP_filename,(char *)extendedHeader,4);
+
+						if (ae->bankset[0]) {
+							rasm_printf(ae,KIO"BANKSET 0 #000-#3FFF used as extended BANK 1\n");
+							FileWriteBinary(TMP_filename,(char *)ae->mem[0],16384); // ce qui est en zéro est la BANK 1
+							rasm_printf(ae,KIO"BANKSET 1 #000-#FFFF used as extended BANK 3,4,6,7\n");
+							FileWriteBinary(TMP_filename,(char *)ae->mem[4],65536);
+						} else {
+							for (i=0;i<8;i++) {
+								if (i==5) continue;
+								if (i==2) continue;
+								if (i==ae->zxsnapshot.paging) continue; // is OK is paging value 5 or 2
+													//
+								if (zoffset[i]<=49152) FileWriteBinary(TMP_filename,(char *)ae->mem[i]+zoffset[i],16384);
+								else {
+									FileWriteBinary(TMP_filename,(char *)ae->mem[i]+zoffset[i],65536-zoffset[i]);
+									FileWriteBinary(TMP_filename,(char *)ae->mem[i],16384-(65536-zoffset[i]));
+								}
+								rasm_printf(ae,KIO"BANK %d added in extended pool from #%04X-#%04X\n",i,zoffset[i],zendoffset[i]-zoffset[i]);
+							}
+						}
 					}
 					FileWriteBinaryClose(TMP_filename);
+					zxSnapshotEnd:
+					if (ae->nberr) FileRemoveIfExists(TMP_filename);
 				} else {
 					unsigned char packed[65536]={0};
 					unsigned char *rlebank=NULL;
@@ -26751,12 +27468,12 @@ int Assemble(struct s_assenv *ae, unsigned char **dataout, int *lenout, struct s
 									
 									if (endoffset>offset) {
 										int lm=0;
-										if (ae->iwnamebank[i]) {
-											lm=strlen(ae->iwnamebank[i])-2;
+										if (ae->iwnamebank[i+k]) {
+											lm=strlen(ae->iwnamebank[i+k])-2;
 										}
 										if (i<4 || i+4>maxrom) {
 											if (ae->cprinfo) rasm_printf(ae,KVERBOSE"WriteSNA RAM %2d of %5d byte%s start at #%04X",i+k,endoffset-offset,endoffset-offset>1?"s":" ",offset);
-											if (ae->cprinfo) if (ae->iwnamebank[i]) rasm_printf(ae," (%s)",ae->iwnamebank[i]);
+											if (ae->cprinfo) if (ae->iwnamebank[i+k]) rasm_printf(ae," (%s)",ae->iwnamebank[i+k]);
 											if (ae->cprinfo) rasm_printf(ae,"\n");
 										} else if (!noflood) {rasm_printf(ae,KVERBOSE"[...]\n");noflood=1;}
 										if (endoffset-offset>16384) {
@@ -27993,7 +28710,10 @@ int EarlyPrepSrc(struct s_assenv *ae, char **listing, const char *filename) {
 							l++;
 							if (!listing[l]) {
 								MakeError(ae,0,filename,l+1,"opened comment to the end of the file\n");
-								if (midx<idx) midx=idx+256;
+								/* the comment is ignored but the beginning of the line still has to fit in the buffers */
+								listing[mlc_start][mlc_idx]=0;
+								while (++mlc_start<l) listing[mlc_start][0]=0;
+								if (midx<mlc_idx+256) midx=mlc_idx+256;
 								return midx;
 							}
 						} else if (c=='*' && listing[l][idx]=='/') {
@@ -28177,6 +28897,7 @@ printf("start prepro, alloc assenv\n");
 #if TRACE_PREPRO
 printf("paramz 1\n");
 #endif
+	ae->macro_maxlevel=MACRO_MAXLEVEL;
 	if (param) {
 		ae->export_rasmSymbolFile=param->export_rasmSymbolFile;
 		ae->export_local=param->export_local;
@@ -28193,8 +28914,6 @@ printf("paramz 1\n");
 		ae->display_stats=param->display_stats;
 		ae->edskoverwrite=param->edskoverwrite;
 		ae->rough=param->rough;
-		ae->as80=param->as80;
-		ae->pasmo=param->pasmo;
 		ae->dams=param->dams;
 		ae->macrovoid=param->macrovoid;
 		ae->remu=param->remu;
@@ -28206,6 +28925,7 @@ printf("paramz 1\n");
 		}
 		ae->verbose_assembling=param->verbose_assembling;
 		ae->macro_multi_line=param->macro_multi_line;
+		if (param->macro_maxlevel>0) ae->macro_maxlevel=param->macro_maxlevel;
 		ae->xpr=param->xpr;
 		ae->cprinfo=param->cprinfo;
 		ae->cprinfo_export=param->cprinfoexport;
@@ -28230,7 +28950,6 @@ printf("paramz 1\n");
 		ae->module_separator[0]=param->module_separator;
 		ae->enforce_symbol_case=param->enforce_symbol_case;
 		if (param->rough) ae->maxam=0; else ae->maxam=1;
-		ae->maxam_as80=ae->maxam|ae->as80;
 		/* additional symbols */
 		for (i=0;i<param->nsymb;i++) {
 			char *sep;
@@ -28242,6 +28961,7 @@ printf("paramz 1\n");
 		}
 		if (param->msymb) {
 			MemFree(param->symboldef);
+			param->symboldef=NULL; // the same param may be used again
 			param->nsymb=param->msymb=0;
 		}
 		/* include paths */
@@ -28420,8 +29140,10 @@ printf("init 3\n");
 		mem=NULL;
 		ObjectArrayAddDynamicValueConcat((void**)&ae->mem,&ae->nbbank,&ae->maxbank,&mem,sizeof(mem));
 		IntArrayAddDynamicValueConcat(&ae->memsize,&ae->nbmemsize,&ae->maxmemsize,65536);
+		IntArrayAddDynamicValueConcat(&ae->memalloc,&ae->nbmemalloc,&ae->maxmemalloc,65536);
 	}
 	ae->activebank=BANK_MAX_NUMBER; ae->maxptr=ae->memsize[ae->activebank]; // inseparable
+	ae->lastbank=ae->activebank; // REBANK before any BANK stays in the default workspace
 	ae->mem[ae->activebank]=MemMalloc(65536);
 	memset(ae->mem[ae->activebank],0,65536);
 	for (i=0;i<256;i++) { ae->charset[i]=(unsigned char)i; }
@@ -28866,6 +29588,8 @@ if (!idx) printf("L%05d=[%s]\n",l,listing[l].listing);
 											
 											filename_toread=MergePath(ae,ae->filename[listing[l].ifile],qval);
 											curhexbin.filename=TxtStrDup(filename_toread);
+											curhexbin.rawname=NULL;
+											curhexbin.ifile=listing[l].ifile;
 											curhexbin.crunch=crunch;
 
 											/* TAG + info */
@@ -28892,7 +29616,13 @@ if (!idx) printf("L%05d=[%s]\n",l,listing[l].listing);
 												}
 											}
 										}
+										if (!fileok) {
+											/* not yet an error, the name may contain tags: do not keep the last include path */
+											filename_toread=MergePath(ae,ae->filename[listing[l].ifile],qval);
+										}
 										curhexbin.filename=TxtStrDup(filename_toread);
+										curhexbin.rawname=TxtStrDup(qval);
+										curhexbin.ifile=listing[l].ifile;
 										// legacy crunch value
 										crunch=include;
 										if (crunch==10) crunch=0;
@@ -29657,18 +30387,6 @@ printf("END\n");
 	ae->ctx2.varbuffer=MemMalloc(midx*10);
 	ae->fastVarBuffer=MemMalloc(midx*10);
 
-	/* switch words for macro declaration with AS80 & UZ80 */
-	if (param && param->as80) {
-		for (l=0;l<nbword;l++) {
-			if (!wordlist[l].t && !wordlist[l].e && strcmp(wordlist[l+1].w,"MACRO")==0) {
-				char *wtmp;
-				wtmp=wordlist[l+1].w;
-				wordlist[l+1].w=wordlist[l].w;
-				wordlist[l].w=wtmp;
-			}
-		}
-	}
-	
 #if TRACE_PREPRO
 	for (l=0;l<nbword;l++) {
 		rasm_printf(ae,"[%s]e=%d ",wordlist[l].w,wordlist[l].e);
@@ -31453,6 +32171,24 @@ struct s_autotest_keyword autotest_keyword[]={
 	{"assert pow2(1)==2:assert pow2(2)==4:assert pow2(4)==16:assert pow2(0.5)==sqrt(2):nop",0},
 	{"buildsna: bankset 0: org 0: run 0: brk: nop 10: defb 0xE5: nop 2: defb #E5,#E5: nop 2: defb #E5,#E5,#E5: nop",0},
 
+	// ZX snap
+	{"buildzx : bank 2 : ldir : run #8000,#BFFE",0},
+	{"buildzx : bankset 0 : org #8000 : ldir : run #8000,#BFFE",0},
+	{"buildzx 48K : bank 2 : ldir : run #8000,#BFFE",0},
+	{"buildzx 48K : bankset 0 : org #8000 : ldir : run #8000,#BFFE",0},
+	{"buildzx 128K : bank 2 : ldir : run #8000,#BFFE",0},
+	{"buildzx 128K : bankset 0 : org #8000 : ldir : run #8000,#BFFE",1}, // pas de bankset en legacy 128K
+	{"buildzx 128K,LINEAR : bank 2 : ldir : run #8000,#BFFE",1}, // pas de bank en linear
+	{"buildzx 128K,LINEAR : bankset 0 : org #8000 : ldir : run #8000,#BFFE",0},
+	{"buildzx 'rasmoutputzx.sna',force : bank 2 : ldir : run #8000,#BFFE",0},
+	{"buildzx 'rasmoutputzx.sna',force : bankset 0 : org #8000 : ldir : run #8000,#BFFE",0},
+	{"buildzx 'rasmoutputzx.sna',force,48K : bank 2 : ldir : run #8000,#BFFE",0},
+	{"buildzx 'rasmoutputzx.sna',force,48K : bankset 0 : org #8000 : ldir : run #8000,#BFFE",0},
+	{"buildzx 'rasmoutputzx.sna',force,128K : bank 2 : ldir : run #8000,#BFFE",0},
+	{"buildzx 'rasmoutputzx.sna',force,128K : bankset 0 : org #8000 : ldir : run #8000,#BFFE",1}, // pas de bankset en legacy 128K
+	{"buildzx 'rasmoutputzx.sna',force,128K,LINEAR : bank 2 : ldir : run #8000,#BFFE",1}, // pas de bank en linear
+	{"buildzx 'rasmoutputzx.sna',force,128K,LINEAR : bankset 0 : org #8000 : ldir : run #8000,#BFFE",0},
+
 	{"org #C000 : breakpoint #1000 : nop",0},
 	{"org #C000 : breakpoint MEM : nop",0},
 	{"org #C000 : breakpoint IO : nop",0},
@@ -31671,7 +32407,7 @@ struct s_autotest_keyword autotest_keyword[]={
 	{"nop : assert 0o45==37",0},
 	{"nop : assert @45==37",0},
 	{"nop : assert @45==0o45",0},
-	{"nop : assert 0xAA==AAh : assert #AA==0xAA",0},
+	{"nop : assert 0xAA==0AAh : assert #AA==0xAA",0},
 	{"nop : ld hl,%101010101010",0},
 	{"nop : ld hl,%101012101010",1},
 	{"nop : ld hl,101010101010b",0},
@@ -31686,7 +32422,7 @@ struct s_autotest_keyword autotest_keyword[]={
 	{"nop : ld hl,#21",0},
 	{"nop : ld hl,11h : assert 11h==0x11",0}, // try suffix confusion
 	{"nop : ld hl,#FF",0},
-	{"nop : ld hl,FFh",0},
+	{"nop : ld hl,0FFh",0},{"nop : ld hl,FFh",1},{"nop : assert 0B1h==#B1 : assert 0B10h==#B10",0},{"nop : each=5 : a=each : assert a==5",0},{"org #4000 : beach nop : assert beach==#4000",0},
 	{"nop : ld hl,#GG",1},
 	{"nop : ld hl,0xGG",1},
 	{"nop : ld hl,GGh",1},
@@ -31887,6 +32623,8 @@ struct s_autotest_keyword autotest_keyword[]={
 	{" or (iy-129)",1}, {" cp (iy+128)",1}, {" cp (iy-129)",1}, {"and (iy+128)",1}, {"and (iy-129)",1}, {"set 0,(iy+128),d",1},
 	{"set 0,(iy-129),b",1}, {"res 0,(iy+128),e",1}, {"res 0,(iy-129),c",1}, {"set 0,(iy+128)",1}, {"set 0,(iy-129)",1},
 	{"res 0,(iy+128)",1}, {"res 0,(iy-129)",1}, {"bit 0,(iy+128)",1}, {"bit 0,(iy-129)",1},
+	// wrong report but test has a real value
+	{"hsx equ -5: repeat 2,x: hsy=-hsx+x: hsy=((-hsx)&3)+x: rend: defw hsy",0},
 	// wrong ELSE
 	{"if 0 : nop : else : nop : else : nop : endif",1},
 	{"if 0 : nop : else : nop : elseif 0 : nop : endif",1},
@@ -31947,9 +32685,9 @@ struct s_autotest_keyword autotest_keyword[]={
 	{" repeat 20,t: repeat 16,y: repeat 16,x: defb ((x+16*y)^(t*4))&255 : rend: rend: rend: save 'rasmoutput_tiles.bin',0,$ ",0}, // for further testing tiles with minimal hash
 
 	// fix dynamic alloc when not using all ZX rom	
-	{"buildzx : nop",0},
+	{"buildzx : nop",1}, // no stack => ERROR
 	// memory directive must warn (no error)
-	{"nop : buildzx : nop",0}, {"org #100 : buildzx : nop",0},
+	{"nop : buildzx : nop",1}, {"org #100 : buildzx : nop",1}, // buildzx is strictier than the other
 	{"nop : buildsna : nop",0}, {"org #100 : buildsna : nop",0},
 	{"nop : buildcpr : nop",0}, {"org #100 : buildcpr : nop",0},
 	{"nop : buildrom : nop",0}, {"org #100 : buildrom : nop",0},
@@ -32005,6 +32743,9 @@ int z80_runTest( z80* const z, unsigned short int z80pc, unsigned short int z80p
 }
 #endif
 #endif
+
+/* tables of short sources crossing several components + RasmCampagne function */
+#include "autotests_campagne.h"
 
 void RasmAutotest(void)
 {
@@ -32237,15 +32978,6 @@ printf("testing command line parameter -m OK\n");
 	RasmFreeInfoStruct(debug);
 printf("testing command line parameter -dams OK\n");
 
-	#define AUTOTEST_PARAM_PASMO "org #1234 : defw $,$"
-	memset(&param,0,sizeof(struct s_parameter));
-	param.pasmo=1;
-	ret=RasmAssembleInfoParam(AUTOTEST_PARAM_PASMO,strlen(AUTOTEST_PARAM_PASMO),&opcode,&opcodelen,&debug,&param);
-	if (!ret && opcodelen==4 && opcode[0]==opcode[2] && opcode[1]==opcode[3]) {} else {printf("Autotest %03d ERROR (testing compilation option -pasmo)\n",cpt);MiniDump(opcode,opcodelen);for (i=0;i<debug->nberror;i++) printf("%d -> %s\n",i,debug->error[i].msg);exit(-1);}
-	if (opcode) MemFree(opcode);opcode=NULL;cpt++;
-	RasmFreeInfoStruct(debug);
-printf("testing command line parameter -pasmo OK\n");
-
 	#define AUTOTEST_PARAM_VOID "macro grouik : nop : mend : grouik"
 	memset(&param,0,sizeof(struct s_parameter));
 	param.macrovoid=1;
@@ -32289,6 +33021,69 @@ printf("testing command line parameter -twe OK\n");
 	if (opcode) MemFree(opcode);opcode=NULL;cpt++;
 	RasmFreeInfoStruct(debug);
 printf("testing command line parameter -mml OK\n");
+
+	memset(&param,0,sizeof(struct s_parameter));
+	param.module_separator='_';
+	param.rough=0.0; // Maxam mode
+	sko+=RasmCampagne(campagne_maxam_calcul,&param,&cpt,"testing command line parameter -m with left to right calculations, negative values and functions OK\n");
+	sko+=RasmCampagne(campagne_maxam_egal,&param,&cpt,"testing command line parameter -m with a single = as comparison in IF, WHILE, UNTIL, SWITCH and ASSERT OK\n");
+
+	memset(&param,0,sizeof(struct s_parameter));
+	param.module_separator='_';
+	param.rough=0.5;
+	sko+=RasmCampagne(campagne_arrondi,&param,&cpt,"testing decimal values rounding like the command line does OK\n");
+
+	memset(&param,0,sizeof(struct s_parameter));
+	param.module_separator='_';
+	param.rough=0.5;
+	FieldArrayAddDynamicValueConcat(&param.symboldef,&param.nsymb,&param.msymb,"VV=-2"); // released by the assembling
+	sko+=RasmCampagne(campagne_define_negatif,&param,&cpt,"testing command line parameter -D with a negative value OK\n");
+	FieldArrayAddDynamicValueConcat(&param.symboldef,&param.nsymb,&param.msymb,"VV=5"); // same param used again
+	sko+=RasmCampagne(campagne_define_ifdef,&param,&cpt,"testing command line parameter -D with IFDEF OK\n");
+
+	memset(&param,0,sizeof(struct s_parameter));
+	param.module_separator='_';
+	param.rough=0.5;
+	param.freequote=1;
+	sko+=RasmCampagne(campagne_freequote,&param,&cpt,"testing command line parameter -fq with UTF8REMAP OK\n");
+
+	memset(&param,0,sizeof(struct s_parameter));
+	param.rough=0.5;
+	param.module_separator='@';
+	sko+=RasmCampagne(campagne_msep_arobase,&param,&cpt,"testing command line parameter -msep with @ separator OK\n");
+	param.module_separator='.';
+	sko+=RasmCampagne(campagne_msep_point,&param,&cpt,"testing command line parameter -msep with . separator OK\n");
+
+	memset(&param,0,sizeof(struct s_parameter));
+	param.module_separator='_';
+	param.rough=0.5;
+	param.macro_multi_line=1;
+	sko+=RasmCampagne(campagne_mml,&param,&cpt,"testing command line parameter -mml with the last macro parameter on the next line OK\n");
+
+	memset(&param,0,sizeof(struct s_parameter));
+	param.module_separator='_';
+	param.rough=0.5;
+	param.macrovoid=1;
+	sko+=RasmCampagne(campagne_void,&param,&cpt,"testing command line parameter -void with and without (void) OK\n");
+
+	memset(&param,0,sizeof(struct s_parameter));
+	param.module_separator='_';
+	param.rough=0.5;
+	param.erronwarn=1;
+	sko+=RasmCampagne(campagne_twe_macros_vides,&param,&cpt,"testing command line parameter -twe with empty macros, called or not OK\n");
+	sko+=RasmCampagne(campagne_twe_lz,&param,&cpt,"testing command line parameter -twe with empty or bigger crunched sections OK\n");
+	param.nowarning=1;
+	sko+=RasmCampagne(campagne_twe_w,&param,&cpt,"testing command line parameter -twe disabled by -w with empty macros and crunched sections OK\n");
+
+	memset(&param,0,sizeof(struct s_parameter));
+	param.module_separator='_';
+	param.rough=0.5;
+	param.macro_maxlevel=17;
+	sko+=RasmCampagne(campagne_mr_17,&param,&cpt,"testing command line parameter -mr 17 allows 17 nested levels of macros OK\n");
+	param.macro_maxlevel=3;
+	sko+=RasmCampagne(campagne_mr_3,&param,&cpt,"testing command line parameter -mr 3 stops at the 4th nested level of macros OK\n");
+	param.macro_maxlevel=2;
+	sko+=RasmCampagne(campagne_mr_2,&param,&cpt,"testing command line parameter -mr 2 does not count macros called in a row OK\n");
 
 /*
 	#define AUTOTEST_PARAM_ ""
@@ -32344,6 +33139,45 @@ printf("testing %d various opcode tests OK\n",i);
 	}
 	cpt++;
 printf("testing %d moar various opcode tests OK\n",idx);
+
+	/* short sources crossing several components, the output is checked too */
+	sko+=RasmCampagne(campagne_boucles,NULL,&cpt,"testing loops (REPEAT, WHILE, UNTIL) with counters, tags and current address OK\n");
+	sko+=RasmCampagne(campagne_conditions,NULL,&cpt,"testing conditions (IF, SWITCH, IFDEF, IFUSED) nested, unclosed and with proximity or local labels OK\n");
+	sko+=RasmCampagne(campagne_expressions,NULL,&cpt,"testing expressions (priorities, unary minus, modulo, functions) and missing operands or names OK\n");
+	sko+=RasmCampagne(campagne_quotes,NULL,&cpt,"testing quoted chars like '=' or '~' in expressions, empty strings and unclosed quotes or comments OK\n");
+	sko+=RasmCampagne(campagne_labels,NULL,&cpt,"testing labels, proximity and local labels, EQU and tags in names OK\n");
+	sko+=RasmCampagne(campagne_modules,NULL,&cpt,"testing modules with labels, EQU, enums, structs, IFUSED and same names outside of the module OK\n");
+	sko+=RasmCampagne(campagne_macros,NULL,&cpt,"testing macros with loops, enums, conditions and MEND after an instruction OK\n");
+	sko+=RasmCampagne(campagne_macros_parametres,NULL,&cpt,"testing macro parameters in strings, {eval}, numbered tags and register tags OK\n");
+	sko+=RasmCampagne(campagne_macros_imbriquees,NULL,&cpt,"testing macros nested in loops, conditions and other macros OK\n");
+	sko+=RasmCampagne(campagne_macros_vides,NULL,&cpt,"testing empty macros in loops, modules and other macros OK\n");
+	sko+=RasmCampagne(campagne_macros_niveaux,NULL,&cpt,"testing nested macro limit with recursive macros OK\n");
+	sko+=RasmCampagne(campagne_enum,NULL,&cpt,"testing enums with negative values, loops, macros and IFUSED OK\n");
+	sko+=RasmCampagne(campagne_struct,NULL,&cpt,"testing structs with default values, nesting, arrays, strings and real values OK\n");
+	sko+=RasmCampagne(campagne_donnees,NULL,&cpt,"testing data, strings, comments and CHARSET OK\n");
+	sko+=RasmCampagne(campagne_opcodes,NULL,&cpt,"testing relative jumps, IX/IY offsets, BIT, RST and GETNOP limits OK\n");
+	sko+=RasmCampagne(campagne_memoire,NULL,&cpt,"testing ORG, ALIGN, CONFINE, PROTECT, NOCODE and memory checksums OK\n");
+	sko+=RasmCampagne(campagne_banques,NULL,&cpt,"testing banks, snapshot, wrong bank numbers and extended LIMIT OK\n");
+	sko+=RasmCampagne(campagne_lz,NULL,&cpt,"testing crunched sections with relocated labels, EQU, structs, checksums and empty, bigger or unclosed sections OK\n");
+	sko+=RasmCampagne(campagne_divers,NULL,&cpt,"testing PRINT and ASSERT messages OK\n");
+
+	/* these sources write files then read them again */
+	RasmCampagneMenage();
+	sko+=RasmCampagne(campagne_save_tags,NULL,&cpt,"testing SAVE with tags or loops, in a subdirectory, with AMSDOS or HOBETA header, on DSK and TAPE OK\n");
+	memset(&param,0,sizeof(struct s_parameter));
+	param.module_separator='_';
+	param.rough=0.5;
+	FieldArrayAddDynamicValueConcat(&param.pathdef,&param.npath,&param.mpath,"./decrunch/");
+	sko+=RasmCampagne(campagne_inc_tags,&param,&cpt,"testing command line parameter -I with tags in INCBIN, INCWAV and crunched INC* filenames OK\n");
+	FieldArrayAddDynamicValueConcat(&param.pathdef,&param.npath,&param.mpath,"./rasmoutput_absent/");
+	sko+=RasmCampagne(campagne_inc_tags_deux,&param,&cpt,"testing many command line parameters -I with tags in INCBIN filename OK\n");
+	FreeArrayDynamicValue(&param.pathdef);
+	param.npath=param.mpath=0;
+	FieldArrayAddDynamicValueConcat(&param.pathdef,&param.npath,&param.mpath,"./rasmoutput_absent/");
+	FieldArrayAddDynamicValueConcat(&param.pathdef,&param.npath,&param.mpath,"./");
+	sko+=RasmCampagne(campagne_inc_tags_sous_rep,&param,&cpt,"testing command line parameter -I with tags in INCBIN filename from a source in a subdirectory OK\n");
+	FreeArrayDynamicValue(&param.pathdef);
+	RasmCampagneMenage();
 
 	{
 		unsigned char RAMEMU[65536*2];
@@ -35021,6 +35855,7 @@ printf("testing simple extended CPR behaviour OK\n");
 	FileRemoveIfExists("rasmoutput.xpr");
 	FileRemoveIfExists("rasmoutput.cpr");
 	FileRemoveIfExists("rasmoutput.sna");
+	FileRemoveIfExists("rasmoutputzx.sna");
 	FileRemoveIfExists("autotest_edsk.dsk");
 	FileRemoveIfExists("autotestw.dsk");
 #endif
@@ -35600,10 +36435,6 @@ void Usage(int help)
 		printf("-Dvariable=value import value for variable\n");
 		printf(KLWHITE"COMPATIBILITY:\n"KNORMAL);
 		printf("-m               Maxam style calculations\n");
-		printf("-dams            Dams 'dot' label convention\n");
-		printf("-ass             AS80  behaviour mimic\n");
-		printf("-uz              UZ80  behaviour mimic\n");
-		printf("-pasmo           PASMO behaviour mimic\n");
 		printf("-amper           use ampersand for hex values\n");
 		printf("-msep            <separator> set separator for modules\n");
 		printf("-utf8            convert symbols from french or spanish keyboard inside quotes\n");
@@ -35632,6 +36463,7 @@ void Usage(int help)
 		printf("-wc              disable warnings about slow crunch in progress\n");
 		printf("-void            force void usage with macro without parameter\n");
 		printf("-mml             allow macro usage with parameters on multiple lines\n");
+		printf("-mr <value>      set maximum nested level of macros (default: %d)\n",MACRO_MAXLEVEL);
 		printf("\n");
 	} else {
 		printf(KLCYAN"use option -h for help\n"KNORMAL);
@@ -35887,9 +36719,7 @@ int ParseOptions(char **argv,int argc, struct s_parameter *param)
 		RasmAutotest();
 	} else 
 #endif	
-	if (strcmp(argv[i],"-uz")==0) {
-		param->as80=2;
-	} else if (strcmp(argv[i],"-quick")==0) {
+	if (strcmp(argv[i],"-quick")==0) {
 		MAX_OFFSET_ZX0=2176;
 	} else if (strcmp(argv[i],"-web_host")==0) {
 		if (i+1<argc) {
@@ -35913,14 +36743,10 @@ int ParseOptions(char **argv,int argc, struct s_parameter *param)
 		param->macro_multi_line=1;
 	} else if (strcmp(argv[i],"-map")==0) {
 		param->verbose_assembling=1;
-	} else if (strcmp(argv[i],"-pasmo")==0) {
-		param->pasmo=1;
 	} else if (strcmp(argv[i],"-cprquiet")==0) {
 		param->cprinfo=0;
 	} else if (strcmp(argv[i],"-rasm")==0) {
 		param->export_rasmSymbolFile=1;
-	} else if (strcmp(argv[i],"-ass")==0) {
-		param->as80=1;
 	} else if (strcmp(argv[i],"-amper")==0 || strcmp(argv[i],"--noampersand")==0) {
 		param->noampersand=1;
 	} else if (strcmp(argv[i],"-eb")==0) {
@@ -36009,6 +36835,14 @@ printf("curpath=[%s]\n",curpath);
 						if (argv[i][3]) Usage(1);
 						if (i+1<argc) {
 							param->maxerr=atoi(argv[++i]);
+							return i;
+						}
+						Usage(1);
+						break;
+					case 'r':
+						if (argv[i][3]) Usage(1);
+						if (i+1<argc && atoi(argv[i+1])>0) {
+							param->macro_maxlevel=atoi(argv[++i]);
 							return i;
 						}
 						Usage(1);

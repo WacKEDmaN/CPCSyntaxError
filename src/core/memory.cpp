@@ -47,11 +47,12 @@ void GXMemory::reset(bool clearRam) {
     remap();
 }
 
-void GXMemory::loadCartridge(const std::vector<Bytes>& banks) {
-    if (banks.size() > (size_t)BANK_COUNT) {      // an XPR of more than 512 KB: block 0 first
+void GXMemory::loadCartridge(const std::vector<Bytes>& banks, int blockBanks) {
+    if (!banks.empty() && (banks.size() > (size_t)BANK_COUNT || blockBanks < BANK_COUNT)) {   // more than one block, or a small one: block 0 first
         auto all = std::make_shared<std::vector<Bytes>>(banks);
         for (Bytes& b : *all) if (b.size() != 0x4000) b.resize(0x4000, 0);   // a bank it left out reads 0
         xprBanks = std::move(all);
+        xprBlockBanks = std::clamp(blockBanks, 1, BANK_COUNT);
         xprBlock = -1;
         selectXprBlock(0);
         return;
@@ -65,17 +66,20 @@ void GXMemory::loadCartridge(const std::vector<Bytes>& banks) {
     for (const Bytes& b : cartridge) if (!b.empty()) populatedBanks++;
     remap();
 }
-// The 32 banks of one 512 KB block of an XPR into the slot. A block past the image's end is
-// ignored (the PicoGX's notes: a block it does not have changes nothing); the pages past the
+// One block of an XPR into the slot's 32 pages. The switch only moves the start: after the end
+// of a block of 16 or 8 banks come the banks that follow it in the image (read off the PicoGX's
+// firmware 1.2.3: address = block * NBBK * 16K + the cartridge address). A block past the image's end
+// is ignored (the PicoGX's notes: a block it does not have changes nothing); the pages past the
 // image's end in its last block read 0.
 void GXMemory::selectXprBlock(int block) {
     if (!xprBanks || block < 0 || block == xprBlock) return;
-    const size_t first = (size_t)block * BANK_COUNT;
-    if (first >= xprBanks->size()) return;
+    if (block >= xprBlocks()) return;
+    const size_t first = (size_t)block * (size_t)xprBlockBanks;
     xprBlock = block;
     cartridge.assign(BANK_COUNT, Bytes{});
     for (size_t i = 0; i < (size_t)BANK_COUNT; i++)
-        cartridge[i] = first + i < xprBanks->size() ? (*xprBanks)[first + i] : Bytes(0x4000, 0);
+        if (const size_t k = first + i; k < xprBanks->size()) cartridge[i] = (*xprBanks)[k];
+        else cartridge[i] = Bytes(0x4000, 0);
     populatedBanks = BANK_COUNT;
     remap();
 }
@@ -300,7 +304,7 @@ int GXMemory::read(int address) {
         if (lastReadCartPage >= 0) {
             if (picoGx || mapCroGroup) value = readCartridgeBus(lastReadCartPage, address & 0x3fff, value) & 0xff;
             // an XPR's block switch: this read gives the old block's byte, the next read the new block's
-            else if (lastReadCartPage == 0 && (address & 0x3ff8) == 0x3ff8) selectXprBlock(7 - (address & 7));
+            else if (lastReadCartPage == 0 && (address & 0x3f00) == 0x3f00) selectXprBlock(0xff - (address & 0xff));
         }
         if (watchArmed) watchHook(address & 0xffff, value & 0xff, false);
         return value;

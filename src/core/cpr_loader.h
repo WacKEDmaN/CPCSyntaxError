@@ -13,19 +13,22 @@ struct Cartridge {
     std::string format;
     std::vector<Bytes> banks;
     int bankCount = 0;
+    int blockBanks = 32;               // the banks a cartridge of several blocks shows at a time (an XPR's NBBK)
 };
 
 // Parses native CPR files as implemented by JavaCPC's CPRLoader. A CRO file gives the
 // cartridge pages of its first group, laid out by croCartridge. An XPR gives all its banks,
-// up to 256: more than 32 is a cartridge of 512 KB blocks (GXMemory::xprBanks).
+// up to 256, and a CPR up to 96 (RASM's BUILDCPR LEGACY): more than one block (blockBanks) is a
+// cartridge whose program picks the block (GXMemory::xprBanks).
 Cartridge parseCartridge(const Bytes& input);
 
 // XPR, the extended CPR as RASM writes it (BUILDCPR EXTENDED): RIFF form "CXME", an NBBK chunk
-// (32: banks a 512 KB block) and one chunk a 16 KB bank named 'C','X',<bank high>,<bank low>.
-// xprPages gives the banks in order (a missing one reads 0); throws for a bad file, an NBBK
-// other than 32, or a bank number of maxPages or more.
+// (the banks a block: 32, or 16, 8 ... for smaller ones) and one chunk a 16 KB bank named
+// 'C','X',<bank high>,<bank low>. xprPages gives the banks in order (a missing one reads 0) and
+// the NBBK (32 for a value that is not 1 to 32); throws for a bad file, or a bank
+// number of maxPages or more.
 bool isXpr(const Bytes& input);
-std::vector<Bytes> xprPages(const Bytes& input, size_t maxPages);
+std::vector<Bytes> xprPages(const Bytes& input, size_t maxPages, int* blockBanks = nullptr);
 
 // CRO, "Containers ROms" (github.com/Logon-System/CRO-Format): RIFF, form "CRO ", made of
 // GRRO groups; each holds GNUM (number), GLBL (label), GMSK (address mask) and ROM chunks

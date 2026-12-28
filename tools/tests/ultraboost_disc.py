@@ -1,5 +1,5 @@
-"""Run every program on examples/ultraboost/ultraboost.dsk, and SPEEDWAY from speedway.dsk, headless
-(no window) and save both screens.
+"""Run every program on examples/ultraboost/ultraboost.dsk, SPEEDWAY from speedway.dsk and DARK BASE from
+darkbase.dsk, COAST FLYER from its folder on an M4, headless (no window) and save both screens.
 
 Keys go into the CPC's key buffer at once; each "press a key" takes one, so N spaces after
 the RUN stop the program at its Nth step. The games run unsteered until they crash.
@@ -21,6 +21,8 @@ EMU = os.path.normpath(os.path.join(HERE, "..", ".."))   # the repository root
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(EMU, "build", "cpcse.exe" if os.name == "nt" else "cpcse"))
 DSK = os.path.join(EMU, "examples", "ultraboost", "ultraboost.dsk")
 SW_DSK = os.path.join(EMU, "examples", "ultraboost", "speedway.dsk")   # SPEEDWAY's own disc
+DB_DSK = os.path.join(EMU, "examples", "ultraboost", "darkbase.dsk")   # DARK BASE's
+CF_DIR = os.path.join(EMU, "examples", "ultraboost", "disk_flight")    # COAST FLYER's, an M4's memory card
 ROMS = os.path.join(EMU, "roms", "ultraboost")   # (given to the program: it looks beside itself)
 if not os.path.exists(os.path.join(ROMS, "05_ultraboost.rom")):
     raise SystemExit("no card ROM in " + ROMS)
@@ -77,7 +79,6 @@ RUNS = [  # name, program, keys after the RUN, frames
     ("dodge_mc", "DODGEMC", " ", 800),
     ("bricks", "BRICKS", " ", 1500),
     ("bricks_mc", "BRICKSMC", " ", 600),
-    ("darkbase", "DARKBASE", " ", 1200),
     ("raytrace", "RAYTRACE", "34", 1800),
     ("texcube", "TEXCUBE", "", 900),
     ("vectors", "VECTORS", "", 1500),
@@ -87,6 +88,18 @@ RUNS = [  # name, program, keys after the RUN, frames
     ("speedway_indy", "SPEEDWAY", "1", 2600, SW_DSK, "w500;t1;w900;t ;w400;ta;w600"),
     ("speedway_daytona", "SPEEDWAY", "2", 2600, SW_DSK, "w500;t2;w900;t ;w400;ta;w600"),
     ("speedway_bathurst", "SPEEDWAY", "3", 2600, SW_DSK, "w500;t3;w900;t ;w400;ta;w600"),
+    # darkbase.dsk: its title, each level (the cheat IDCLEV), the ending (IDEND)
+    ("darkbase_e1", "DARKBASE", "", 2600, DB_DSK, "w900;t ;w300;j17,60"),
+    ("darkbase_e2", "DARKBASE", "", 2600, DB_DSK, "w900;t ;w200;tidclev2;w300"),
+    ("darkbase_e3", "DARKBASE", "", 2600, DB_DSK, "w900;t ;w200;tidclev3;w300"),
+    ("darkbase_e4", "DARKBASE", "", 2600, DB_DSK, "w900;t ;w200;tidclev4;w300"),
+    # COAST FLYER: its menu over Sydney, a take-off (then from the seat), the jet in the air over Bankstown
+    ("coast_menu", "COAST", "", 2600, CF_DIR, "w1200"),
+    ("coast_runway", "COAST", "", 2600, CF_DIR, "w900;t ;w500"),
+    ("coast_takeoff", "COAST", "", 2600, CF_DIR, "w900;t ;w500;kKeyQ,150;w500;kArrowDown,30;w300;tv;w60;tv;w60"),
+    ("coast_jet", "COAST", "", 2600, CF_DIR, "w900;kArrowRight,6;w20;kArrowRight,6;w20;kArrowDown,6;w20;kArrowRight,6;w20;kArrowUp,6;w20;kArrowUp,6;w20;"
+     "kArrowRight,6;w20;kArrowRight,6;w20;t ;w900"),
+    ("darkbase_end", "DARKBASE", "", 2600, DB_DSK, "w900;t ;w200;tidend;w900"),
 ]
 
 # HDMI black at the end of the run, rightly: they draw on the CPC's screen, or are done
@@ -122,8 +135,8 @@ def run(item):
     cmd = [EXE, "--shot", shot, "--hdmi-shot", gfx, "--model", "cpc6128", "--frames", str(frames),
            "--disk", DSK, "--disc-instant", "--ultraboost", "--ultraboost-roms", ROMS, "--dumpram", ram, "--type", 'RUN"%s"\\n%s' % (prog, keys)]
     if len(item) > 4:                     # another disc, keys by the mouse script (after the loads)
-        cmd = [EXE, "--shot", shot, "--model", "cpc6128", "--frames", "10", "--disk", item[4], "--disc-instant",
-               "--ultraboost", "--ultraboost-roms", ROMS, "--mouse", 'tRUN"%s";kEnter;%s;g%s' % (prog, item[5], gfx.replace(chr(92), "/"))]
+        cmd = [EXE, "--shot", shot, "--model", "cpc6128", "--frames", "10", *(("--m4", item[4]) if os.path.isdir(item[4]) else ("--disk", item[4], "--disc-instant")),
+               "--ultraboost", "--ultraboost-roms", ROMS, "--mouse", '%stRUN"%s";kEnter;%s;g%s' % ("w100;" if os.path.isdir(item[4]) else "", prog, item[5], gfx.replace(chr(92), "/"))]
     t0 = time.time()
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=900, cwd=EMU)
     png(shot)
@@ -133,9 +146,14 @@ def run(item):
         data = open(gfx, "rb").read()
         at, bpp = struct.unpack_from("<I", data, 10)[0], struct.unpack_from("<H", data, 28)[0] // 8
         v9990 = len({data[i:i + 3] for i in range(at, len(data) - bpp, bpp * 7)}) > 1
+        if prog == "COAST":                # (its world, not the card's start-up picture: that is mostly black)
+            dots = [data[i:i + 3] for i in range(at, len(data) - bpp, bpp * 7)]
+            v9990 = sum(d != bytes(3) for d in dots) > len(dots) // 3
+            # it starts on a runway: a lot of the picture is its dark grey (the scenery's table was lost once)
+            if name == "coast_runway" and sum(max(d) - min(d) < 24 and 50 < d[1] < 100 for d in dots) < len(dots) // 8: v9990 = False
         png(gfx)
     extra = ""
-    if len(item) > 4 and os.path.exists(shot):   # the track's line and eight marks, nothing left behind by them
+    if prog == "SPEEDWAY" and os.path.exists(shot):   # the track's line and eight marks, nothing left behind by them
         dots = map_dots(shot)
         extra = "  map %d dots" % dots
         if not 300 < dots < MAP_MOST:

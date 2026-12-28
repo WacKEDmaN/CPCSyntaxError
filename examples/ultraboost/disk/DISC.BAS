@@ -29,7 +29,6 @@
 318 DATA SOLIDMC,"Solid 3D, both screens (MC)"
 317 DATA TEXCUBE,"Textured 3D cube (BASIC)",VECTORS,"3D maths: a surface, |MPROJ"
 319 DATA BOING,"Bouncing ball (BASIC)",BOINGMC,"Bouncing ball (MC)"
-458 DATA DARKBASE,"Game: Dark Base, 3D shooter (MC)"
 320 DATA QIX,"Lines on the CPC (BASIC)"
 330 DATA QIXMC,"Lines on the CPC (MC)"
 340 DATA DISCS,"Random shapes, V9990 (BASIC)"

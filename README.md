@@ -9,6 +9,10 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.29.0:** the **disc controller** was checked again (DRIFT and FatMag load), **RASM 3.4.0**,
+> small **XPR** blocks and the PicoGX firmware 1.2.3, and **COAST FLYER**, a flight simulator for the
+> Ultraboost preview.
+
 > **New in 0.28.0:** the Ultraboost preview has its own **OPL4**, a **song player** for MOD and VGM files
 > (`music.dsk`) and a sound scope, and it can use the CPC's bus. **CPCtelera cartridge projects** build and run.
 
@@ -151,7 +155,8 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   last disc that you dropped comes back at the next start.
   [CRO loading and group selection](#cro-loading-and-group-selection)
   - **XPR** cartridges of up to 4 MB (256 banks) run in the cartridge slot: a program changes the
-    512 KB block with a read of bank 0 at `&3FF8` to `&3FFF`. A snapshot keeps the block.
+    block with a read of bank 0 at `&3FFF` minus the block number. A block has 1 to 32 banks
+    (512 KB). A snapshot keeps the block. An **extended CPR** of up to 1.5 MB works the same way.
   - **For a new cartridge, use CRO, not XPR.** The XPR switch is not protected (a program that
     reads one of those bytes as data changes all its ROMs); a CRO group changes only after a
     contact sequence. See [docs/cartridge-formats.md](docs/cartridge-formats.md).
@@ -161,8 +166,8 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 - **PicoGX** ([github.com/Neo2003/PicoGX](https://github.com/Neo2003/PicoGX)), the SD-card
   cartridge. In the Cartridge window, select "Use a PicoGX", choose a folder to be its SD card,
   then pick a CPR, BIN, CRO or DSK file from it. With your own PicoGX firmware file (.uf2), the
-  PicoGX's real menu runs on the CPC screen ("Start the PicoGX menu"); the firmware is not
-  included. Programs can use its 16 KB save (`saves/<name>.SAV` on the card) and cartridges up
+  PicoGX's real menu runs on the CPC screen ("Start the PicoGX menu", tested with firmware 1.2.3);
+  the firmware is not included. Programs can use its 16 KB save (`saves/<name>.SAV` on the card) and cartridges up
   to 1.5 MB, as its Programming.md describes. From the command line:
   `--picogx <folder> --picogx-launch <file>` or `--picogx <folder> --picogx-menu <file.uf2>`.
 
@@ -360,7 +365,8 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   run. You can change the colours of the syntax.
   - Several programs can be open, each in its tab with the files it links after it. F9 builds
     the program of the tab on show.
-  - RASM is the original from its GitHub (version 3.3.5), with no changes of ours.
+  - RASM is version 3.4.0 from its GitHub, with the fix of 2026-12-28. Our one addition tells the
+    **Symbols** tab the kind of each name.
   - **A separate RASM program**: choose a `rasm` executable (the button **RASM: built-in**), and
     it assembles instead of the built-in one. A new RASM release then needs no new version of
     this program.
@@ -812,7 +818,7 @@ third_party/   Dear ImGui (docking branch), RASM, ymfm, the SP0256 core, minimp3
 | SYMBiFACE III sound card, WiFi and functions | Working: SymAmp's MP3 driver, TMTLOGIC's programs (SEPLAYER, SAMPLER, SE-TALK, SE-SYNTH, EMR, WEB-DK) and ROM, and SF3Monitor. The ROM banks of the SD card work with SF3-RM.BAS. Not emulated: the file functions, DFU, MIDI files, the FM radio's sound. |
 | Mouse interfaces (AMX, Kempston, MultiPlay) | Working. Their CPCWiki pages check them. They are not yet tested with AMX Art, OCP Art Studio or Carrier Command. |
 | CRO ROM containers | Working. The two example files of the format start on the Plus. The CRO editor writes files byte for byte as Logon-System's CRO manager. The reader follows Longshot's integration guide for emulators. |
-| XPR cartridges | Working, up to 4 MB. The layout is the XPR writer of RASM; a test cartridge made by RASM switches all 8 blocks. |
+| XPR cartridges | Working, up to 4 MB. The layout is the XPR writer of RASM; a test cartridge made by RASM switches all 8 blocks. Blocks of less than 32 banks work as in the PicoGX firmware 1.2.3. |
 | Ultraboost (preview) | The card's own firmware code. Its command times were measured on the RP2350. The card is not built yet. |
 | GFX9000 (V9990) and Video9000 | Working. The data comes from the application manual from Yamaha and from tests of a real V9990 on a CPC. The blitter speeds are from the measurements of openMSX. |
 | OPL4 (YMF278B) | Working (the ymfm core). It needs `yrw801*.rom` for the General MIDI samples. |

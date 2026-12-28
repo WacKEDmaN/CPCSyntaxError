@@ -46,7 +46,7 @@ int measureGap3(const std::vector<uint8_t>& cells) {
         size_t p = i + 1;
         auto word = [&](size_t q) { uint16_t v = 0; for (int k = 0; k < 16 && q + k < cells.size(); k++) v = (uint16_t)(v << 1 | cells[q + k]); return v; };
         int syncs = 1;
-        while (syncs < 8 && word(p) == 0x4489) { p += 16; syncs++; }
+        while (syncs < 8 && (word(p) == 0x4489 || word(p) == 0x44a9)) { p += 16; syncs++; }
         if (syncs < 3 || p + 16 > cells.size()) continue;
         int v = 0;
         for (int k = 0; k < 8; k++) v = v << 1 | cells[p + 2 * (size_t)k + 1];

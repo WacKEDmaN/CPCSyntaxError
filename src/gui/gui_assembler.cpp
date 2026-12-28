@@ -63,7 +63,8 @@ static const char* SAMPLE_SOURCE =
     "\n"
     "message: defb \"Hello from RASM!\",13,10,0\n";
 
-static const char* SYNTAX_NAMES[] = { "RASM", "Maxam (-m)", "AS80 (-ass)", "UZ80 (-uz)", "DAMS (-dams)", "Pasmo (-pasmo)", "WinAPE" };
+static const struct { int value; const char* name; } SYNTAXES[] = {
+    { RASM_SYNTAX_RASM, "RASM" }, { RASM_SYNTAX_MAXAM, "Maxam (-m)" }, { RASM_SYNTAX_DAMS, "DAMS (-dams)" }, { RASM_SYNTAX_WINAPE, "WinAPE" } };
 
 // One RASM run at a time, from any window: RASM keeps global state, and the folder it reads
 // INCLUDE files from is the process's working folder, set for the run.
@@ -647,7 +648,11 @@ static bool isCFile(const std::string& path) {
 void AssemblerWindow::loadSettings(const std::map<std::string, std::string>& ini) {
     auto find = [&](const std::string& k) { return ini.find(k); };
     auto it = find("asm_syntax");
-    if (it != ini.end()) syntax = std::clamp(std::atoi(it->second.c_str()), 0, (int)IM_ARRAYSIZE(SYNTAX_NAMES) - 1);
+    if (it != ini.end()) {
+        const int saved = std::atoi(it->second.c_str());
+        syntax = RASM_SYNTAX_RASM;                    // (and for AS80, UZ80 and Pasmo, which RASM 3.4.0 no longer has)
+        for (const auto& s : SYNTAXES) if (s.value == saved) syntax = saved;
+    }
     it = find("asm_brk");
     if (it != ini.end()) brkLabels = std::atoi(it->second.c_str()) != 0;
     if ((it = find("asm_rasm_program")) != ini.end()) rasmProgram = it->second;
@@ -1480,7 +1485,12 @@ void AssemblerWindow::draw(bool* open) {
         }
     } else {
         after().field(130, "##syntax");
-        ImGui::Combo("##syntax", &syntax, SYNTAX_NAMES, IM_ARRAYSIZE(SYNTAX_NAMES));
+        const char* chosen = SYNTAXES[0].name;
+        for (const auto& s : SYNTAXES) if (s.value == syntax) chosen = s.name;
+        if (ImGui::BeginCombo("##syntax", chosen)) {
+            for (const auto& s : SYNTAXES) if (ImGui::Selectable(s.name, s.value == syntax)) syntax = s.value;
+            ImGui::EndCombo();
+        }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("rasm's compatibility switches. RASM, Maxam and WinAPE: & is hex, as on the CPC (&4000;\n"
                               "rasm -amper), and AND is written \"and\". # and $ are hex too. Maxam and WinAPE: Maxam's\n"

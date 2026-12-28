@@ -29,10 +29,15 @@
 #define UB_HOT(name) __not_in_flash_func(name)
 #define UB_HOTDATA __attribute__((section(".time_critical.data")))   // constant tables read by hot code
 #define UB_NOLIB __attribute__((optimize("no-tree-loop-distribute-patterns")))
+// UB_NEAR: the 3D world's code that stays in flash, one block in this order (ld/default_text_excludes.incl).
+// The cache is 2 ways of 8K: code 8K apart shares its lines. Spread over the flash, w_poly, w_lut, w_draw_fc
+// and texs_fast once fell on the same ones: W_DRAW 9 to 75% slower (measured, 2026-12-25). One copy of each.
+#define UB_NEAR(order, name) __attribute__((noinline, noclone, section(".text_near3d." #order "." #name))) name
 #else
 #define UB_HOT(name) name
 #define UB_HOTDATA
 #define UB_NOLIB
+#define UB_NEAR(order, name) name
 #endif
 
 #define PORT(p) ((uint8_t)(PORT_COPRO_BASE | (p)))
@@ -241,6 +246,16 @@ static int fixed_len(uint8_t op) {
     case CMD_WG_DEF: return 5;
     case CMD_WG_GO: return 9;
     case CMD_WG_GET: return 1;
+    case CMD_WT_DEF: return 9;
+    case CMD_WT_TILE: return 8;
+    case CMD_WT_EYE: return 27;
+    case CMD_W_ORIGIN: return 13;
+    case CMD_WT_DRAW: return 1;
+    case CMD_WT_HEIGHT: return 8;
+    case CMD_WT_PALETTE: return 3;
+    case CMD_WS_DEF: case CMD_WS_PUT: return 5;
+    case CMD_WS_HIT: return 6;
+    case CMD_WT_NEED: case CMD_WS_NEED: case CMD_WS_DRAW: return 0;
     case CMD_RT_STOP: case CMD_RT_DEFAULT: case CMD_RT_STATUS: return 0;
     case CMD_RT_SPHERE: return 10;
     case CMD_RT_MATERIAL: return 5;
@@ -406,6 +421,7 @@ static void tm_dvi(void) {                      // the DVI lines core 0 has had 
 uint32_t copro_tm_display_frame(void) { tm_dvi(); return (uint32_t)(tm_lines / 240.0); }
 bool copro_tm_active(void) { return tm_enabled(); }
 // a command just run: op, its first operand bytes, the work it did -> the card's time
+static uint16_t ws_n;                           // (copro_terrain.inc: the scenery's blocks)
 static double tm_cost(uint8_t op, const uint8_t *a, const copro_work_t *w) {
     if (op == CMD_VMATH) {
         const int fn = a[0] & 0x7F;
@@ -430,7 +446,9 @@ static double tm_cost(uint8_t op, const uint8_t *a, const copro_work_t *w) {
         // a 56-vertex car turned), a billboard on a path 190 us more than its dots, the sky's samples
         // 0.60 us, and the world's faces 6 % more than the bench's flat grid
         double us;
-        if (op == CMD_W_SKY) us = 10.0 + 0.60 * w_tm_evals + 0.00515 * sdots;
+        // (BD16, and models of many small faces: COAST FLYER's own frames replayed on the card, 2026-12-25: the sky
+        // 0.113 us a dot, other dots 0.05 more, a model's corner past the 8th 9 us)
+        if (op == CMD_W_SKY) us = 10.0 + 0.60 * w_tm_evals + (fd_bpp == 16 ? 0.113 : 0.00515) * sdots;
         else if (op == CMD_W_RAY) us = 10.0 + 1.6 * w_tm_faces + 1.0 * a[18];
         else if (op == CMD_W_LINES) us = 10.0 + 1.36 * w->pdots + 2.0 * a[0];
         else {
@@ -441,6 +459,8 @@ static double tm_cost(uint8_t op, const uint8_t *a, const copro_work_t *w) {
             if (op == CMD_W_PSPRITE) us += 190.0;
             if (op == CMD_W_SPRITE) us += 95.0;
             if (op == CMD_W_DRAW) us *= 1.06;
+            if (op == CMD_W_MODEL && w_tm_verts > 8) us += 9.0 * (w_tm_verts - 8);
+            if (fd_bpp == 16) us += 0.05 * sdots;
         }
         w_tm_verts = 0;
         w_tm_tris = w_tm_faces = w_tm_evals = 0;
@@ -450,8 +470,8 @@ static double tm_cost(uint8_t op, const uint8_t *a, const copro_work_t *w) {
     // the 3D world's newer commands (copro_world2.inc): the world's costs for their faces, runs,
     // dots and texels; a plane's row or a sky layer's sample as a sky sample; the grid's walks and
     // the flow by their cells (estimates until the card's bench has them)
-    if (op == CMD_W_SKYTEX) {                   // (no Z: a texel looked up and written in runs, like GFX_FILL's)
-        const double us = 10.0 + 0.60 * w_tm_evals + 0.020 * w->texels + 1.0 * w->spans + 0.00515 * sdots;
+    if (op == CMD_W_SKYTEX) {                   // (COAST FLYER's replay, 2026-12-25: a sample's atan2f and root 2.95 us)
+        const double us = 10.0 + 2.95 * w_tm_evals + 0.020 * w->texels + 1.0 * w->spans + (fd_bpp == 16 ? 0.425 : 0.00515) * sdots;
         w_tm_tris = w_tm_faces = w_tm_evals = 0;
         return us;
     }
@@ -463,6 +483,28 @@ static double tm_cost(uint8_t op, const uint8_t *a, const copro_work_t *w) {
         w_tm_tris = w_tm_faces = w_tm_evals = 0;
         return us;
     }
+    // the ground and its scenery: the world's costs for triangles, runs, dots and texels; a corner
+    // of a ring 0.6 us (two PSRAM reads, its turn to the camera), a cell's two colours 6 us
+    // (its heights and kinds from PSRAM). From COAST FLYER's replay (2026-12-25, within 5%): a run 3.2 us
+    // more than the world's (the scenery's small faces 5.6: their Z rows come from PSRAM each time); in BD16 a blended
+    // dot 0.485 us and 0.335 where its colour is worked out (each dot, or one of two)
+    if (op == CMD_WT_DRAW || op == CMD_WS_DRAW) {
+        const double us = 10.0 + (op == CMD_WT_DRAW ? 0.6 * w_tm_verts : 0.4 * 32) + 1.06 * (4.94 * w_tm_faces + 2.5 * w->spans + 0.0708 * sdots + 0.0881 * w->texels)
+                        + (op == CMD_WT_DRAW ? 3.2 : 5.6) * w->spans
+                        + (fd_bpp == 16 ? 45.0 : 6.0) * w_tm_evals      // (a cell of the colour map: 16 texels)
+                        + (fd_bpp != 16 ? 0.0 : op == CMD_WS_DRAW ? 0.04 * sdots : 0.485 * sdots + 0.242 * w->texels);
+#if !(defined(UB_DEVICE) && UB_DEVICE)
+        { static int dbg = -1; if (dbg < 0) { const char *e = getenv("CPCSE_WT_DBG"); dbg = e ? atoi(e) : 0; }
+          if (dbg > 0) { dbg--; printf("[wt] op %02X: %.0f us: %u faces %u triangles %u runs %.0f dots %u texels %u corners %u cells made\n", op, us, w_tm_faces, w_tm_tris, (unsigned)w->spans, sdots, (unsigned)w->texels, w_tm_verts, w_tm_evals); } }
+#endif
+        w_tm_tris = w_tm_faces = w_tm_evals = w_tm_verts = 0;
+        return us;
+    }
+    if (op == CMD_WT_EYE || op == CMD_W_ORIGIN) return 12.0;
+    if (op == CMD_WT_NEED) return 25.0;
+    if (op == CMD_WT_HEIGHT) return 6.0;
+    if (op == CMD_WS_NEED) return 10.0 + 1.0 * (ws_n < 256 ? ws_n : 256);
+    if (op == CMD_WS_HIT) { const double us = 15.0 + 3.7 * w_tm_faces; w_tm_faces = 0; return us; }
     if (op == CMD_W_TINT) return 20.0 + 0.012 * w->reads + 0.00515 * sdots;
     if (op == CMD_W_GRID) return 20.0 + 0.05 * w->mem;
     if (op == CMD_TEX_MIP) return 10.0 + 0.04 * w->mem;
@@ -473,7 +515,7 @@ static double tm_cost(uint8_t op, const uint8_t *a, const copro_work_t *w) {
     if (op == CMD_W_PCAMERA) return 26.5;          // (SPEEDWAY's replay: a place on a path and the camera)
     if (op == CMD_ZBUF_CLEAR && w->mem == 0) return 9.7;   // (the lazy clear: its rows emptied)
     double scale = 1.0;
-    if (op == CMD_GTEXT && a[9] >= 3) scale = 1.45;   // (big text: SPEEDWAY's replay, size 3)
+    if (op == CMD_GTEXT && (a[9] & 15) >= 3) scale = 1.45;   // (big text: SPEEDWAY's replay, size 3)
     for (unsigned i = 0; i < sizeof copro_costs / sizeof copro_costs[0]; i++)
         if (copro_costs[i].op == op) {
             const copro_cost_t *c = &copro_costs[i];
@@ -489,6 +531,14 @@ static void tm_charge(uint8_t op, const uint8_t *a, const copro_work_t *before) 
     w.dots = copro_work.dots - before->dots; w.reads = copro_work.reads - before->reads; w.spans = copro_work.spans - before->spans;
     w.mem = copro_work.mem - before->mem; w.texels = copro_work.texels - before->texels;
     w.canvas = copro_work.canvas - before->canvas; w.pdots = copro_work.pdots - before->pdots;
+#if !(defined(UB_DEVICE) && UB_DEVICE)
+    {   // CPCSE_UB_WORK=file: the 3D commands' work, a line each, to fit their times to the card's "replay"
+        static FILE *wf; static int on = -1;
+        if (on < 0) { const char *e = getenv("CPCSE_UB_WORK"); wf = e && *e ? fopen(e, "w") : 0; on = wf != 0; }
+        if (on && op >= 0x88) fprintf(wf, "%lld %02X faces %u tris %u evals %u verts %u runs %.0f dots %.0f texels %.0f pdots %.0f\n", tm_start_at / 4, op, (unsigned)w_tm_faces,
+                          (unsigned)w_tm_tris, (unsigned)w_tm_evals, (unsigned)w_tm_verts, (double)w.spans, (double)w.dots + w.reads - w.pdots, (double)w.texels, (double)w.pdots);
+    }
+#endif
     const double us = tm_cost(op, a, &w) * (TM_BENCH_MHZ / TM_CARD_MHZ) * (1.0 - TM_DVI_SHARE_BENCH) / (1.0 - tm_dvi_share());
     copro_op_us[op] += us;
     tm_until = tm_start_at + (long long)(us * 4.0);
@@ -959,10 +1009,45 @@ static void UB_NOLIB UB_HOT(fill_run)(uint8_t *d, uint8_t v, size_t n) {
     d = (uint8_t *)q;
     while (n--) *d++ = v;
 }
+// BD16 (16 bits a dot, G5 R5 B5): a dot's low byte is in VRAM0 and its high byte in VRAM1, so a run is
+// one run in each. c8_on: the colours the commands give are BD8 numbers, turned to BD16 here (and back, read): a
+// program made for 256 colours keeps its numbers. By W_OPTIONS b1 (c8_opt), or because |GFX's mode was changed to
+// BD16 by the card's setting 8 (c8_set; hc_mode at DRAW_RESET)
+static bool c8_on, c8_opt, c8_set;
+static inline unsigned c8_16(unsigned c) {
+    const unsigned g = c >> 5 & 7, r = c >> 2 & 7, b = c & 3;
+    return (g << 2 | g >> 1) << 10 | (r << 2 | r >> 1) << 5 | (b << 3 | b << 1 | b >> 1);
+}
+static inline unsigned c16_8(unsigned c) { return (c >> 12 & 7) << 5 | (c >> 7 & 7) << 2 | (c >> 3 & 3); }    // (c8_16's own back exactly)
+static void UB_HOT(put_strided)(uint8_t *dst, const uint8_t *src, int step, int n);
+static __attribute__((noinline)) void fd_span16(int y, int x0, int x1, unsigned c) {
+    const uint32_t l = (uint32_t)(y & fd_hm) * (uint32_t)fd_lb + (uint32_t)x0 * 2u;
+    fill_run(fd_at(l), (uint8_t)c, (size_t)(x1 - x0 + 1));
+    fill_run(fd_at(l + 1), (uint8_t)(c >> 8), (size_t)(x1 - x0 + 1));
+}
+static void fd_run16(int y, int x0, int x1, const uint16_t *col) {
+    if (x0 > x1) return;
+    copro_work.dots += (uint32_t)(x1 - x0 + 1);
+    copro_work.spans++;
+    const uint32_t l = (uint32_t)(y & fd_hm) * (uint32_t)fd_lb + (uint32_t)x0 * 2u;
+    put_strided(fd_at(l), (const uint8_t *)col, 2, x1 - x0 + 1);
+    put_strided(fd_at(l + 1), (const uint8_t *)col + 1, 2, x1 - x0 + 1);
+}
+static __attribute__((noinline)) void fd_run8_16(int y, int x0, int x1, const uint8_t *col) {   // BD8 numbers
+    uint16_t t[64];
+    const uint32_t runs = copro_work.spans;
+    for (int x = x0; x <= x1; x += 64) {
+        const int n = x1 - x + 1 < 64 ? x1 - x + 1 : 64;
+        for (int i = 0; i < n; i++) t[i] = (uint16_t)c8_16(col[x - x0 + i]);
+        fd_run16(y, x, x + n - 1, t);
+    }
+    copro_work.spans = runs + 1;
+}
 static void UB_NOLIB UB_HOT(fd_span)(int y, int x0, int x1, unsigned c) {
     if (x0 > x1) return;
     copro_work.dots += (uint32_t)(x1 - x0 + 1);
     copro_work.spans++;
+    if (fd_bpp == 16) { fd_span16(y, x0, x1, c8_on ? c8_16(c) : c); return; }
     if (fd_bpp != 8) { for (int x = x0; x <= x1; x++) fd_put(x, y, c); return; }
     if (fd8 && x1 - x0 < 24) {                  // short, in SRAM (fd8): a byte at a time
         const uint32_t yy = (uint32_t)(y & fd_hm) * fd8_row;
@@ -995,6 +1080,7 @@ static void UB_HOT(fd_run8)(int y, int x0, int x1, const uint8_t *col) {
         copro_work.dots += (uint32_t)(x1 - x0 + 1);
         return;
     }
+    if (fd_bpp == 16) { fd_run8_16(y, x0, x1, col); return; }
     copro_work.dots += (uint32_t)(x1 - x0 + 1);
     copro_work.spans++;
     if (fd8 && x1 - x0 < 24) {                  // short, in SRAM (fd8): a byte at a time
@@ -1009,11 +1095,13 @@ static void UB_HOT(fd_run8)(int y, int x0, int x1, const uint8_t *col) {
     if (xe <= x1) put_strided(fd_at(row + (uint32_t)xe), col + (xe - x0), 2, (x1 - xe) / 2 + 1);
     if (xo <= x1) put_strided(fd_at(row + (uint32_t)xo), col + (xo - x0), 2, (x1 - xo) / 2 + 1);
 }
-static inline void wput(int x, int y, unsigned c) {
+static inline void wput_raw(int x, int y, unsigned c) {     // (raw: the mode's own dot value)
     copro_work.dots++;
     if (fd_vram) fd_put(x, y, c); else v9990_put_dot(x, y, c);
 }
-static inline unsigned wget(int x, int y) { copro_work.reads++; return fd_vram ? fd_get(x, y) : v9990_get_dot(x, y); }
+static inline unsigned wget_raw(int x, int y) { copro_work.reads++; return fd_vram ? fd_get(x, y) : v9990_get_dot(x, y); }
+static inline void wput(int x, int y, unsigned c) { wput_raw(x, y, c8_on && fd_bpp == 16 ? c8_16(c) : c); }
+static inline unsigned wget(int x, int y) { const unsigned c = wget_raw(x, y); return c8_on && fd_bpp == 16 ? c16_8(c) : c; }
 // (vpx0 vpy0 vpw vph: the viewport, resolved for this command. In ub_hs)
 // the viewport and the image, as one rectangle (resolve_viewport): x - clip_x < clip_w, ...
 // (clip_x clip_y clip_w clip_h, imgw imgh: in ub_hs)
@@ -1807,14 +1895,14 @@ typedef struct { unsigned fg, bg; bool clear; int mode; } text_style_t;
 // One character: each of its 8x8 dots, each scale x scale, set (fg) or not (bg, unless clear),
 // on the V9990 or the canvas. In SRAM, the glyph's 8 bytes read once (fonts 1-7 are in PSRAM),
 // each dot a direct call: no function pointer, no stub.
-static void UB_HOT(glyph)(const uint8_t *font, uint8_t ch, int x, int y, int scale, bool v9990, const text_style_t *st) {
+static void UB_HOT(glyph)(const uint8_t *font, uint8_t ch, int x, int y, int scale, int wide, bool v9990, const text_style_t *st) {
     uint8_t g[8];
     for (int r = 0; r < 8; r++) g[r] = font[ch * 8 + r];
     const unsigned fg = st->fg, bg = st->bg;
     const bool clear = st->clear;
     const int mode = st->mode;
     for (int r = 0; r < 8; r++)
-        for (int c = 0; c < 8; c++) {
+        for (int c = 0; c < wide; c++) {
             const bool on = g[r] & (0x80 >> c);
             if (!on && clear) continue;
             const unsigned col = on ? fg : bg;
@@ -1826,17 +1914,20 @@ static void UB_HOT(glyph)(const uint8_t *font, uint8_t ch, int x, int y, int sca
         }
 }
 
-// a string; 13 starts a new line under the first character
+// a string; 13 starts a new line under the first character. scale b4-6: how many dots nearer than 8 the
+// characters are (each only that wide too): a narrow font, FONT_WRITE's, set closer
 static void text(int x, int y, int scale, int font, uint32_t len, bool v9990, const text_style_t *st) {
     const uint8_t *f = font_data(font);
+    const int wide = 8 - (scale >> 4 & 7);
+    scale &= 15;
     if (scale < 1) scale = 1;
     if (scale > 8) scale = 8;
     const int x0 = x;
     for (uint32_t i = 0; i < len; i++) {
         const uint8_t ch = a8();
         if (ch == 13) { x = x0; y += 8 * scale; continue; }
-        glyph(f, ch, x, y, scale, v9990, st);
-        x += 8 * scale;
+        glyph(f, ch, x, y, scale, wide, v9990, st);
+        x += wide * scale;
     }
 }
 
@@ -1850,10 +1941,14 @@ static void font_save(int n) {
 }
 
 // The card's settings (CMD_CONFIG) kept in flash: "UBH1", output, shape, what starts, the logo,
-// HDMI sound, the jingle (&FF, as in a record from before there were those: the usual)
+// HDMI sound, the jingle, |GFX's colours (&FF, as in a record from before there were those: the usual)
 #include "sound.h"
 #define SET_STORE (8u * 4096u)                  // (after the fonts' eight)
+static bool hc_mode;                            // setting 8: |GFX in 32768 colours
 void copro_settings_load(void) {                // power-on (the card: main.c, before the DVI starts)
+#if !(defined(UB_DEVICE) && UB_DEVICE)
+    { const char *e = getenv("CPCSE_UB_COLOURS"); if (e) { hc_mode = *e == '1'; return; } }   // (the emulator's tests: setting 8 alone)
+#endif
     const uint8_t *r = hal_store_read(SET_STORE);
     if (!r || memcmp(r, "UBH1", 4) != 0) return;
     cpcvid_output = r[4] < DVI_OUTPUTS ? r[4] : 0;
@@ -1863,6 +1958,7 @@ void copro_settings_load(void) {                // power-on (the card: main.c, b
     if (!splash_wanted) splash_on = false;
     sound_hdmi = r[8] != 0;                     // (&FF: on)
     sound_jingle_on = r[9] != 0;
+    hc_mode = r[10] == 1;                       // (&FF: off)
 }
 bool copro_setting_set(int item, uint8_t v) {
     switch (item) {
@@ -1873,6 +1969,7 @@ bool copro_setting_set(int item, uint8_t v) {
     case 5: if (v != 50 && v != 60) return false; cpcvid_output = (uint8_t)dvi_at_rate(cpcvid_output, v); return true;
     case 6: if (v > 1) return false; sound_hdmi = v != 0; return true;
     case 7: if (v > 1) return false; sound_jingle_on = v != 0; return true;
+    case 8: if (v > 1) return false; hc_mode = v != 0; return true;
     default: return false;
     }
 }
@@ -1885,11 +1982,12 @@ int copro_setting_get(int item) {
     case 5: return dvi_rate(cpcvid_output);
     case 6: return sound_hdmi;
     case 7: return sound_jingle_on;
+    case 8: return hc_mode;
     case 4: {
         const uint8_t *r = hal_store_read(SET_STORE);
-        if (!r || memcmp(r, "UBH1", 4) != 0) return !cpcvid_output && !cpcvid_shape && !cpcvid_start && splash_wanted && sound_hdmi && sound_jingle_on;
+        if (!r || memcmp(r, "UBH1", 4) != 0) return !cpcvid_output && !cpcvid_shape && !cpcvid_start && splash_wanted && sound_hdmi && sound_jingle_on && !hc_mode;
         return r[4] == cpcvid_output && r[5] == cpcvid_shape && (r[6] < 3 ? r[6] : 0) == cpcvid_start && (r[7] != 0) == splash_wanted
-            && (r[8] != 0) == sound_hdmi && (r[9] != 0) == sound_jingle_on;
+            && (r[8] != 0) == sound_hdmi && (r[9] != 0) == sound_jingle_on && (r[10] == 1) == hc_mode;
     }
     default: return -1;
     }
@@ -1899,7 +1997,7 @@ bool copro_settings_save(void) {
     memset(rec, 0xFF, 4096);
     memcpy(rec, "UBH1", 4);
     rec[4] = cpcvid_output; rec[5] = cpcvid_shape; rec[6] = cpcvid_start; rec[7] = splash_wanted;
-    rec[8] = sound_hdmi; rec[9] = sound_jingle_on;
+    rec[8] = sound_hdmi; rec[9] = sound_jingle_on; rec[10] = hc_mode;
     return hal_store_write(SET_STORE, rec, 4096);
 }
 
@@ -2043,7 +2141,7 @@ bool copro_idle(void) { return cmdq_r == cmdq_w && !executing; }
 void copro_mem_changed(void) { texv_hi = 0; texc_slot = -1; if (tx_base == texv) tx_base = 0; }
 // the texture copy's 16K, lent out (between commands: the next command copies again if it needs it)
 uint8_t *copro_scratch(void) { scope_off(); copro_mem_changed(); return texv; }
-static const uint8_t *texs_fast(int slot) {
+static const uint8_t *UB_NEAR(5, texs_fast)(int slot) {
     const uint8_t *t = texs_data(slot);
     if (!t || texs_wl[slot] == 255) return t;
     const uint32_t n = 1u << texs_wl[slot] << texs_hl[slot];
@@ -2061,6 +2159,12 @@ static const uint8_t *texs_fast(int slot) {
 }
 static int log2_size(int v) { for (int k = 0; k <= 7; k++) if (v == 1 << k) return k; return -1; }
 
+static struct {
+    float ex, ey, ez;                           // the eye
+    float r[3], u[3], f[3];                     // right, up, forward
+    float focal, cx, cy, near_, fog0, fog1;
+    unsigned haze;
+} wcam = { 0, 0, 0, { 0, -1, 0 }, { 0, 0, 1 }, { 1, 0, 0 }, 128, 128, 106, 4, 1e9f, 2e9f, 0 };
 typedef struct { float x, y, w, u, v; } pvtx_t;   // screen x y, depth w (> 0), texels u v
 static bool tp_sub;                             // the 3D world's: exact every 16 dots, straight between
 static int tp_key = -1;                         // (with tp_sub) a texel of this value is see-through
@@ -2149,6 +2253,226 @@ static void __attribute__((noinline)) UB_HOT(w_span)(int y, int x0, int x1, floa
     zc_store();
 }
 
+// The same span in BD16: its colours (a texture's texels, a plain colour, or the ground's colour map)
+// as 5 bits each of G R B, lit by w16_k (0-32) and hazed dot by dot. Three fields in one word (E16), so one
+// multiply does all three.
+static const uint16_t *w16_map;                 // (copro_terrain.inc) a level's colour map, 64 x 64, blended between its texels
+static int w16_k = 32;
+#define E16_MASK 0x03E07C1Fu
+#define E16(c) (((uint32_t)(c) | (uint32_t)(c) << 16) & E16_MASK)
+#define W16_LIGHT 0x03807416u                   // red 28, green 29, blue 22: what the ground's light grains go to
+#define E16_1 0x00200401u                       // 1/32 of a step in each field
+// the map's fine detail: noise with a value each quarter of a texel, blended between, strong close by and gone
+// where a dot covers more than one of its values (w16_far: that depth, squared, as 1 over it)
+static float w16_far;
+// the ring's edge: from 20 texels from the eye (w16_eu, w16_ev: its texel, x 65536, as us and vs are) the colour goes
+// over to the next level's map (w16_map2: half as many texels, its place there w16_ku, w16_kv), all of it from 28
+static const uint16_t *w16_map2;
+static int w16_eu, w16_ev, w16_ku, w16_kv;
+static const int8_t w16_grain[32][32] = {
+    { 60, 49, -27, -124, -112, 104, -42, -102, -19, 103, 69, -90, 54, 115, 10, -11, 99, -94, -98, 115, 58, -62, 50, 12, 15, 46, 80, 114, -14, -76, 52, -8 },
+    { -58, -28, 110, 48, -82, 98, -85, -67, -12, -32, -7, -7, 70, 80, -25, -1, 75, 29, -32, -116, -99, -78, 73, -111, 25, -87, 114, -92, 95, -82, 46, -9 },
+    { 76, -56, -110, 66, -74, 68, -123, -14, 40, 79, -110, 68, -115, 54, 75, 96, -40, 10, -27, 82, -49, -51, -101, 31, -17, 116, 65, 70, -49, 91, -72, 76 },
+    { 22, 31, 30, -24, -26, 91, 23, 102, -32, -93, 22, -23, -91, -3, 16, 23, 84, -57, 8, 104, 53, 100, 88, 125, 12, 54, 105, 46, 5, 41, 72, -89 },
+    { 114, -75, 46, 75, -118, 65, 118, 9, 59, 117, 81, 46, 17, -76, 21, 41, -30, -25, 19, 54, 58, 22, -26, -13, 119, 92, -17, 25, 52, -34, -126, -93 },
+    { -66, 106, -64, -81, 45, 41, -91, -1, 73, 57, -4, 83, 27, -66, -41, 83, 96, -7, -58, -19, 21, -94, 41, 57, -33, -76, -55, 82, -117, -108, 72, -48 },
+    { -93, -108, 39, 109, 21, -3, 48, -50, -2, 116, -95, -71, 108, -2, -107, -36, 117, -77, -106, -114, 27, 27, -31, -55, -60, 74, 113, 112, -84, 48, -56, -6 },
+    { 65, 74, 99, -122, -39, -126, -81, -92, 3, -126, 99, -52, 83, -62, -105, -101, 64, -89, 96, -82, -43, -122, 16, 65, -118, -50, -93, 113, 108, 89, -2, -57 },
+    { -37, 120, 118, -111, 53, 44, 103, -90, -46, 54, -96, 88, -24, -97, -21, 23, 30, -9, -45, 28, 11, 0, 99, -84, 2, -3, -105, 116, 33, 27, -93, -40 },
+    { 108, 37, -51, -38, 41, -117, -46, -91, 25, 78, 125, 53, -109, 10, 19, -100, 77, -25, 61, 89, -2, 35, 50, -77, 31, -60, 17, 51, 17, -58, 123, -46 },
+    { -49, -63, 24, -76, -78, 118, -75, -3, 28, 39, -71, -93, -66, -34, 103, -63, 96, 58, 100, 79, 58, -83, 43, -65, -103, 87, -77, -32, 70, -107, 35, 119 },
+    { -66, -70, -115, 68, 80, -58, 56, 87, -45, -94, 69, 125, 3, 92, -52, 16, 53, 55, -95, 108, 96, -102, -83, 120, -92, 84, -115, 10, 109, 29, -123, 98 },
+    { 80, 110, 70, 116, -104, -16, -25, 13, 19, -112, 41, -72, 109, 35, 69, 125, -66, 29, -14, 122, 50, -87, -31, 105, 110, 116, 3, 101, 29, 90, -13, 29 },
+    { -56, 10, 87, -117, 29, -104, -64, -35, 75, -32, 45, 36, 20, 114, 99, 95, -96, 18, -12, -105, 50, -50, -67, -3, -53, -124, 33, -126, 79, 50, -98, 108 },
+    { -104, 22, -56, -42, -70, 1, 72, -68, 121, 96, 63, -100, -36, -111, -32, -12, -74, 106, 38, 43, -46, -15, -43, -88, -74, 41, 92, -28, 77, -26, -74, -46 },
+    { 68, -49, 27, -36, 86, -33, 91, 116, 87, 14, -83, 108, 65, 14, -32, 63, 64, 36, -64, 2, 111, 16, 62, 48, -95, -61, 30, -64, 106, -30, -79, 35 },
+    { -11, -79, -21, 75, -72, -47, -62, -102, 15, -20, 100, -58, 43, 111, 126, -33, -28, 75, -31, -67, -54, 47, -9, -38, 54, 28, 38, 48, 104, -51, 76, 21 },
+    { 44, 109, -64, 93, 15, 16, -84, -44, -103, -77, -30, -37, -1, -122, -99, -56, -108, 31, -11, -5, -57, -49, -44, -96, -44, -5, 44, -102, -58, 76, 20, -75 },
+    { 15, 91, 54, -91, -2, -62, -92, 98, -65, 22, 85, -82, 2, 70, -65, 43, -89, 81, 40, -32, -44, 24, -74, -112, -97, 22, -10, -111, 100, -96, -103, 109 },
+    { -58, -110, -63, -122, 126, 19, -62, 11, 101, 118, 15, -48, -64, -56, 54, 0, -53, 58, -49, 40, 118, 10, 63, -64, 124, 76, 38, -44, 103, 51, 21, 1 },
+    { 77, -60, -62, -92, -42, 113, 52, 101, -115, 124, -109, -29, 36, 56, -9, -55, 45, 11, 43, -20, 123, 105, -56, -5, 106, -66, -33, 69, -101, -104, -111, 2 },
+    { -24, 6, -117, 117, 117, 64, -96, -8, -28, 21, -47, -110, 92, 115, 32, 88, -18, 28, 112, -62, 105, -40, -11, -83, 58, -57, 17, 15, 52, -37, -16, -37 },
+    { 84, -5, -18, -73, 44, -81, -12, 96, 65, 29, -115, 43, 24, -71, -13, -4, 108, 7, 111, 102, -50, 19, 64, -3, -32, 103, 89, -99, 25, -52, -114, -117 },
+    { 15, 60, -9, -95, 62, 7, -102, 65, -106, -74, -62, -55, 124, 13, 10, 53, -75, 84, -94, 94, 58, -70, 50, 40, 8, 31, -39, -53, 13, -127, 43, 29 },
+    { 118, -102, -50, -112, 125, -58, -30, 44, 111, -42, -3, -64, -90, -59, 8, -18, 4, 26, 62, 115, -39, 36, 63, -58, -76, 94, -54, 33, -46, 116, -65, 54 },
+    { -17, 24, 8, -51, 24, 60, 49, -81, -118, 8, -10, -32, 125, 126, 63, 46, -29, 12, -100, 31, 57, 16, -52, 12, -21, 89, 63, -90, -72, -90, -43, 28 },
+    { 126, -82, -20, 122, -52, 33, 35, 76, 105, -53, 78, 73, 106, -84, 1, -73, 120, 74, -21, -92, 46, -45, -48, 123, 28, -63, 44, -97, 7, 105, 72, -84 },
+    { 93, -103, 66, -33, -14, -69, -21, -14, 119, 117, 22, 88, -66, -11, 99, 50, -73, -112, -116, 126, -59, 104, -31, 70, 79, -57, 66, -49, -77, 50, 83, -107 },
+    { -86, -59, 35, -115, -36, -126, -98, -17, 126, 78, 7, 7, 124, -88, -29, 120, -117, -79, -126, -1, 12, 22, -38, 80, 17, 17, 56, 64, 105, -82, -80, 4 },
+    { -48, 124, -30, -111, 108, -65, -66, 112, -126, -60, -126, 100, 116, 17, -118, -127, 108, 72, -20, 9, -70, -12, 83, 106, 100, -103, 85, 70, 81, -108, -109, -37 },
+    { -6, -23, 85, 96, 66, -15, -25, -67, -92, 51, -125, -35, -118, -94, 104, 45, -102, 23, -39, -37, 113, -20, 9, -28, -44, 49, -35, -42, 108, -57, -3, -64 },
+    { -92, 52, -30, 15, 113, 105, 16, -2, 98, -37, -114, -15, 83, 119, -110, 46, 60, 90, 23, 32, 0, -92, 2, 43, 87, 47, -85, -52, 79, 111, -68, -18 },
+};
+static const uint8_t w16_dith[4][4] = { { 0, 16, 4, 20 }, { 24, 8, 28, 12 }, { 6, 22, 2, 18 }, { 30, 14, 26, 10 } };
+static const uint32_t e16_c8[256] = {      // E16(c8_16(c)): the 256 colours spread out, ready to blend
+    0x00000000, 0x0000000A, 0x00000015, 0x0000001F, 0x00800000, 0x0080000A, 0x00800015, 0x0080001F,
+    0x01200000, 0x0120000A, 0x01200015, 0x0120001F, 0x01A00000, 0x01A0000A, 0x01A00015, 0x01A0001F,
+    0x02400000, 0x0240000A, 0x02400015, 0x0240001F, 0x02C00000, 0x02C0000A, 0x02C00015, 0x02C0001F,
+    0x03600000, 0x0360000A, 0x03600015, 0x0360001F, 0x03E00000, 0x03E0000A, 0x03E00015, 0x03E0001F,
+    0x00001000, 0x0000100A, 0x00001015, 0x0000101F, 0x00801000, 0x0080100A, 0x00801015, 0x0080101F,
+    0x01201000, 0x0120100A, 0x01201015, 0x0120101F, 0x01A01000, 0x01A0100A, 0x01A01015, 0x01A0101F,
+    0x02401000, 0x0240100A, 0x02401015, 0x0240101F, 0x02C01000, 0x02C0100A, 0x02C01015, 0x02C0101F,
+    0x03601000, 0x0360100A, 0x03601015, 0x0360101F, 0x03E01000, 0x03E0100A, 0x03E01015, 0x03E0101F,
+    0x00002400, 0x0000240A, 0x00002415, 0x0000241F, 0x00802400, 0x0080240A, 0x00802415, 0x0080241F,
+    0x01202400, 0x0120240A, 0x01202415, 0x0120241F, 0x01A02400, 0x01A0240A, 0x01A02415, 0x01A0241F,
+    0x02402400, 0x0240240A, 0x02402415, 0x0240241F, 0x02C02400, 0x02C0240A, 0x02C02415, 0x02C0241F,
+    0x03602400, 0x0360240A, 0x03602415, 0x0360241F, 0x03E02400, 0x03E0240A, 0x03E02415, 0x03E0241F,
+    0x00003400, 0x0000340A, 0x00003415, 0x0000341F, 0x00803400, 0x0080340A, 0x00803415, 0x0080341F,
+    0x01203400, 0x0120340A, 0x01203415, 0x0120341F, 0x01A03400, 0x01A0340A, 0x01A03415, 0x01A0341F,
+    0x02403400, 0x0240340A, 0x02403415, 0x0240341F, 0x02C03400, 0x02C0340A, 0x02C03415, 0x02C0341F,
+    0x03603400, 0x0360340A, 0x03603415, 0x0360341F, 0x03E03400, 0x03E0340A, 0x03E03415, 0x03E0341F,
+    0x00004800, 0x0000480A, 0x00004815, 0x0000481F, 0x00804800, 0x0080480A, 0x00804815, 0x0080481F,
+    0x01204800, 0x0120480A, 0x01204815, 0x0120481F, 0x01A04800, 0x01A0480A, 0x01A04815, 0x01A0481F,
+    0x02404800, 0x0240480A, 0x02404815, 0x0240481F, 0x02C04800, 0x02C0480A, 0x02C04815, 0x02C0481F,
+    0x03604800, 0x0360480A, 0x03604815, 0x0360481F, 0x03E04800, 0x03E0480A, 0x03E04815, 0x03E0481F,
+    0x00005800, 0x0000580A, 0x00005815, 0x0000581F, 0x00805800, 0x0080580A, 0x00805815, 0x0080581F,
+    0x01205800, 0x0120580A, 0x01205815, 0x0120581F, 0x01A05800, 0x01A0580A, 0x01A05815, 0x01A0581F,
+    0x02405800, 0x0240580A, 0x02405815, 0x0240581F, 0x02C05800, 0x02C0580A, 0x02C05815, 0x02C0581F,
+    0x03605800, 0x0360580A, 0x03605815, 0x0360581F, 0x03E05800, 0x03E0580A, 0x03E05815, 0x03E0581F,
+    0x00006C00, 0x00006C0A, 0x00006C15, 0x00006C1F, 0x00806C00, 0x00806C0A, 0x00806C15, 0x00806C1F,
+    0x01206C00, 0x01206C0A, 0x01206C15, 0x01206C1F, 0x01A06C00, 0x01A06C0A, 0x01A06C15, 0x01A06C1F,
+    0x02406C00, 0x02406C0A, 0x02406C15, 0x02406C1F, 0x02C06C00, 0x02C06C0A, 0x02C06C15, 0x02C06C1F,
+    0x03606C00, 0x03606C0A, 0x03606C15, 0x03606C1F, 0x03E06C00, 0x03E06C0A, 0x03E06C15, 0x03E06C1F,
+    0x00007C00, 0x00007C0A, 0x00007C15, 0x00007C1F, 0x00807C00, 0x00807C0A, 0x00807C15, 0x00807C1F,
+    0x01207C00, 0x01207C0A, 0x01207C15, 0x01207C1F, 0x01A07C00, 0x01A07C0A, 0x01A07C15, 0x01A07C1F,
+    0x02407C00, 0x02407C0A, 0x02407C15, 0x02407C1F, 0x02C07C00, 0x02C07C0A, 0x02C07C15, 0x02C07C1F,
+    0x03607C00, 0x03607C0A, 0x03607C15, 0x03607C1F, 0x03E07C00, 0x03E07C0A, 0x03E07C15, 0x03E07C1F,
+};
+// One span's state, and its dots up to xe (at most 16): built once for each kind of span, so nothing is asked a dot
+enum { S16_FLAT, S16_TEX, S16_MAP };
+static bool w16_half;                          // the ground's colour once for two dots (WT_DRAW b1)
+typedef struct { int us, vs, dus, dvs, f, df, gr, rs, first, last, ya, yb, k, key, wl, hm, wm; float zs, dzs;
+                 const uint8_t *tex, *lut, *dith; uint32_t haze, flat, texels; } s16_t;
+static void s16_run(s16_t *s, int xe, const uint16_t *run) {
+    fd_run16(s->ya, s->rs, xe, run + s->rs);
+    if (s->yb >= 0) fd_run16(s->yb, s->rs, xe, run + s->rs);
+    if (s->rs < s->first) s->first = s->rs;
+    s->last = xe; s->rs = -1;
+}
+static inline __attribute__((always_inline)) void s16_dots(const int kind, const bool edge, s16_t *s, int x, int xe, uint16_t *run, uint16_t *zb) {
+    int us = s->us, vs = s->vs, f = s->f;
+    float zs = s->zs;
+    const int dus = s->dus, dvs = s->dvs, df = s->df, gr = s->gr, k = s->k, key = s->key, wl = s->wl, hm = s->hm, wm = s->wm;
+    const float dzs = s->dzs;
+    const uint8_t *const tex = s->tex, *const lut = s->lut, *const dith = s->dith;
+    const uint32_t haze = s->haze, flat = s->flat;
+    const uint16_t *const map = w16_map;
+    const bool half = w16_half;
+    int px = -9;                                // (half: the dot pe is the colour of)
+    uint32_t pe = 0;
+    for (; x < xe; x++, us += dus, vs += dvs, zs += dzs, f += df) {
+        const unsigned z = (unsigned)(int)zs;
+        uint32_t e;
+        if (z >= zb[x]) { if (s->rs >= 0) s16_run(s, x - 1, run); continue; }
+        const uint32_t d = dith[x & 3];
+        const uint32_t fq = (uint32_t)f >> 16;
+        if (kind == S16_MAP && (x & 1) && px == x - 1) e = pe;
+        else if (kind == S16_MAP) {
+            int gn = 0, um = us, vm = vs;
+            if (gr) {                       // the detail; it also moves the place in the map, so an edge there is ragged, not a smear
+                const int gu = us >> 9 & 31, gv = vs >> 9 & 31, g3 = gu * gv >> 5, a0 = us >> 14 & 31, a1 = (a0 + 1) & 31;
+                const int8_t *const n0 = w16_grain[vs >> 14 & 31], *const n1 = w16_grain[((vs >> 14) + 1) & 31];
+                gn = (n0[a0] * (32 - gu - gv + g3) + n0[a1] * (gu - g3) + n1[a0] * (gv - g3) + n1[a1] * g3) * gr;
+                um += gn >> 2; vm -= gn >> 2;
+            }
+            const uint32_t fu = (uint32_t)um >> 11 & 31, fv = (uint32_t)vm >> 11 & 31, u = (uint32_t)um >> 16 & 63, v = (uint32_t)vm >> 16 & 63;
+            const uint32_t u1 = (u + 1) & 63, w3 = fu * fv >> 5;
+            const uint16_t *const a = map + v * 64, *const b = map + ((v + 1) & 63) * 64;
+            e = E16(a[u]) * (32 - fu - fv + w3) + E16(a[u1]) * (fu - w3) + E16(b[u]) * (fv - w3) + E16(b[u1]) * w3;
+            if (edge) {
+                const int da = us > w16_eu ? us - w16_eu : w16_eu - us, db = vs > w16_ev ? vs - w16_ev : w16_ev - vs;
+                int o = ((da > db ? da : db) - (20 << 16)) >> 14;
+                if (o > 0) {
+                    if (o > 32) o = 32;
+                    const uint32_t p = (uint32_t)((um >> 1) + w16_ku), r = (uint32_t)((vm >> 1) + w16_kv);
+                    const uint32_t gu = p >> 11 & 31, gv = r >> 11 & 31, p0 = p >> 16 & 63, p1 = (p0 + 1) & 63, g3 = gu * gv >> 5;
+                    const uint16_t *const m = w16_map2 + (r >> 16 & 63) * 64, *const n = w16_map2 + (((r >> 16) + 1) & 63) * 64;
+                    const uint32_t e2 = E16(m[p0]) * (32 - gu - gv + g3) + E16(m[p1]) * (gu - g3) + E16(n[p0]) * (gv - g3) + E16(n[p1]) * g3;
+                    e = (e >> 5 & E16_MASK) * (uint32_t)(32 - o) + (e2 >> 5 & E16_MASK) * (uint32_t)o;
+                }
+            }
+            // brighter and darker: a lot on land, a little on water (more blue than red)
+            if (gn) {                       // (a part of the way to black or to a light colour: no field can run over)
+                const int g = (e & 0x3FFu) > (e >> 21 & 0x3FFu) ? gn >> 16 : gn >> 15;
+                e = (e >> 5 & E16_MASK) * (uint32_t)(32 - (g < 0 ? -g : g)) + (g > 0 ? (uint32_t)g * W16_LIGHT : 0);
+            }
+            if (half) { px = x; pe = e; }
+            s->texels++;
+        } else if (kind == S16_TEX) {
+            const unsigned col = tex[(((vs >> 16) & hm) << wl) | ((us >> 16) & wm)];
+            if ((int)col == key) { if (s->rs >= 0) s16_run(s, x - 1, run); continue; }
+            e = e16_c8[lut ? lut[col] : col];
+            if (k != 32) e = (e * (uint32_t)k + (fq ? 0 : d * E16_1)) >> 5 & E16_MASK;
+            s->texels++;
+        } else e = flat;
+        if (kind == S16_MAP) e = (fq ? e : e + d * E16_1) >> 5 & E16_MASK;
+        if (fq) e = (e * (32 - fq) + haze * fq + d * E16_1) >> 5 & E16_MASK;
+        zb[x] = (uint16_t)z;
+        run[x] = (uint16_t)(e | e >> 16);
+        if (s->rs < 0) s->rs = x;
+    }
+}
+static void UB_NEAR(0, w_span16)(int y, int x0, int x1, float ic, float uc, float vc, float di, float du, float dv,
+                                               const uint8_t *tex, int wl, int hm, int wm, const uint8_t *lut, unsigned colour) {
+    uint16_t *const run = (uint16_t *)(void *)span_run - x0;
+    uint16_t *const zb = zc - zc_lo;
+    const int key = tp_key, k = w16_k;
+    const uint16_t *const map = tex ? 0 : w16_map;
+    const uint8_t *const dith = w16_dith[y & 3];
+    const bool fog = wsf_ftab != 0, edge = map && w16_map2;
+    const uint32_t haze = e16_c8[wcam.haze & 255], flat = e16_c8[colour & 255] * (uint32_t)k >> 5 & E16_MASK;
+    const float fk = wsf_k * (32.f * 65536.f / 7.999f), f0 = wsf_f0;
+    const int ya = pg_cur >= 0 ? y + PAGE_LINES * pg_cur : y;
+    const int yb = pg_cur < 0 && pg_double ? y + PAGE_LINES : -1;
+    s16_t s = { .rs = -1, .first = 1 << 30, .last = -1, .ya = ya, .yb = yb, .k = k, .key = key, .wl = wl, .hm = hm, .wm = wm,
+                .tex = tex, .lut = lut, .dith = dith, .haze = haze, .flat = flat };
+    float ica = ic > 1e-9f ? ic : 1e-9f;
+    float wa = 1.0f / ica, za = 65535.0f / (1.0f + 16.0f * ica);
+    if (za > 65534.0f) za = 65534.0f;
+    int fa = 0;
+#define W_FOG(w) ({ const float q = ((w) * 8.0f - f0) * fk; q <= 0.f ? 0 : q >= 2097152.f ? 2097152 : (int)q; })
+    if (fog) fa = W_FOG(wa);
+    for (int x = x0; x <= x1; ) {
+        const int n = x1 - x + 1 < 16 ? x1 - x + 1 : 16;
+        const float ic2 = ic + di * n, uc2 = uc + du * n, vc2 = vc + dv * n;
+        const float icb = ic2 > 1e-9f ? ic2 : 1e-9f;
+        const float wb = 1.0f / icb;
+        float zb2 = 65535.0f / (1.0f + 16.0f * icb);
+        if (zb2 > 65534.0f) zb2 = 65534.0f;
+        const float rn = n == 16 ? 0.0625f : 1.0f / n;
+        const float dzs = (zb2 - za) * rn;
+        const int xe = x + n;
+        int f = fa, df = 0, fb = 0;             // the haze, 0-32 x 65536
+        if (fog) { fb = W_FOG(wb); df = (fb - fa) / n; }
+        int gr = 0;                             // how strong the detail is here, 0-64
+        if (map) { const float q = 1.5f - wa * wa * w16_far * .5f; gr = q <= 0.f ? 0 : q >= 1.f ? 64 : (int)(q * 64.f); }
+        const float ua = uc * wa, va = vc * wa;
+        int us = (int)((ua + 256.f) * 65536.f), vs = (int)((va + 256.f) * 65536.f);     // (+256: never below 0)
+        const int dus = (int)((uc2 * wb - ua) * rn * 65536.f), dvs = (int)((vc2 * wb - va) * rn * 65536.f);
+        s.us = us; s.vs = vs; s.dus = dus; s.dvs = dvs; s.f = f; s.df = df; s.gr = gr; s.zs = za; s.dzs = dzs;
+        if (map) {
+            // (the ring's edge: near it at one end at least, or nowhere between)
+            bool eg = false;
+            if (edge) for (int i = 0; i < 2; i++) {
+                const int du1 = us + dus * (i ? n - 1 : 0) - w16_eu, dv1 = vs + dvs * (i ? n - 1 : 0) - w16_ev;
+                eg |= du1 > 20 << 16 || du1 < -(20 << 16) || dv1 > 20 << 16 || dv1 < -(20 << 16);
+            }
+            if (eg) s16_dots(S16_MAP, true, &s, x, xe, run, zb); else s16_dots(S16_MAP, false, &s, x, xe, run, zb);
+        } else if (tex) s16_dots(S16_TEX, false, &s, x, xe, run, zb);
+        else s16_dots(S16_FLAT, false, &s, x, xe, run, zb);
+        x = xe;
+        ic = ic2; uc = uc2; vc = vc2; wa = wb; za = zb2; fa = fb;
+    }
+    if (s.rs >= 0) s16_run(&s, x1, run);
+#undef W_FOG
+    copro_work.texels += s.texels;
+    if (s.last >= 0) {
+        if (s.first - zc_lo < zc_d0) zc_d0 = s.first - zc_lo;
+        if (s.last - zc_lo > zc_d1) zc_d1 = s.last - zc_lo;
+    }
+    zc_store();
+}
+
 // One triangle into the V9990 image (the viewport; the page as pix() picks it): slot's
 // texture (lut: each texel's dot value through it, or none), or colour when slot < 0.
 // Dots whose centres are inside (top-left rule), so triangles sharing an edge meet exactly.
@@ -2232,6 +2556,10 @@ static void UB_HOT(tri_persp)(pvtx_t p0, pvtx_t p1, pvtx_t p2, int slot, bool zt
             }
             if (pg_cur >= 0) fd_run8(y + PAGE_LINES * pg_cur, x0, x1, run);
             else { fd_run8(y, x0, x1, run); if (pg_double) fd_run8(y + PAGE_LINES, x0, x1, run); }
+            continue;
+        }
+        if (tp_sub && ztest && fd_vram && fd_bpp == 16 && x1 - x0 < 512 && zc_load(y, x0, x1 + 1)) {
+            w_span16(y, x0, x1, ic, uc, vc, di, du, dv, tex, wl, hm, wm, lut, colour);
             continue;
         }
         if (tp_sub && ztest && fd_vram && fd_bpp == 8 && x1 - x0 < 1024 && zc_load(y, x0, x1 + 1)) {
@@ -2516,13 +2844,8 @@ static void model_draw(int id, int target, uint8_t ax, uint8_t ay, uint8_t az, i
 #define W_SCRATCH 0x620000u                     // card memory: W_SKY's colours, W_MODELS' colour sets
                                                 // (SRAM is short: the heap needs what is left)
 enum { WF_SHADE = 1, WF_FOG = 2, WF_TWO = 4 };
-static struct {
-    float ex, ey, ez;                           // the eye
-    float r[3], u[3], f[3];                     // right, up, forward
-    float focal, cx, cy, near_, fog0, fog1;
-    unsigned haze;
-} wcam = { 0, 0, 0, { 0, -1, 0 }, { 0, 0, 1 }, { 1, 0, 0 }, 128, 128, 106, 4, 1e9f, 2e9f, 0 };
 static const float w_sun[3] = { -0.4506f, 0.3505f, 0.8211f };   // towards the sun (length 1)
+static float tp_far = 1.0f;                     // w_poly's depths x this (copro_terrain.inc)
 typedef struct { float x, y, z, u, v; } wv_t;   // a corner in camera space, texels u v
 // SRAM work area for W_DRAW and W_MODEL (never both at once). W_DRAW: faces read 16 at a time
 // (one run of words, not a PSRAM transfer a byte) and a window of 256 vertices read in one run,
@@ -2540,13 +2863,13 @@ static union {
     struct { float wpv[64][3]; wv_t cvv[64]; } m;
 } w_work __attribute__((aligned(4)));
 
-static unsigned mix_bd8(unsigned c, unsigned h, float f) {   // c towards h by f (0-1)
+static unsigned UB_NEAR(4, mix_bd8)(unsigned c, unsigned h, float f) {   // c towards h by f (0-1)
     const int g = (int)((c >> 5) & 7), r = (int)((c >> 2) & 7), b = (int)(c & 3);
     const int hg = (int)((h >> 5) & 7), hr = (int)((h >> 2) & 7), hb = (int)(h & 3);
     return (unsigned)((int)lroundf(g + (hg - g) * f) << 5 | (int)lroundf(r + (hr - r) * f) << 2 | (int)lroundf(b + (hb - b) * f));
 }
 // a texture's dots lit by k and hazed by f, kept for the next faces alike (2 kept)
-static const uint8_t *w_lut(float k, float f) {
+static const uint8_t *UB_NEAR(2, w_lut)(float k, float f) {
     static uint8_t lut[2][256];
     static int key[2] = { -1, -1 }, next;
     const int kq = (int)lroundf(k * 15.f), fq = (int)lroundf(f * 7.f), kk = kq << 4 | fq;
@@ -2574,7 +2897,7 @@ static inline void w_view(float x, float y, float z, wv_t *o) {   // world -> ca
     o->z = dx * wcam.f[0] + dy * wcam.f[1] + dz * wcam.f[2];
 }
 // a polygon of n corners (camera space): clipped at the near plane, projected, drawn as a fan
-static void w_poly(const wv_t *in, int n, int slot, const uint8_t *lut, unsigned colour) {
+static void UB_NEAR(1, w_poly)(const wv_t *in, int n, int slot, const uint8_t *lut, unsigned colour) {
     wv_t cc[8];
     const wv_t *c = cc;
     int m = 0;
@@ -2600,7 +2923,7 @@ static void w_poly(const wv_t *in, int n, int slot, const uint8_t *lut, unsigned
     for (int i = 0; i < m; i++) {
         const float k = wcam.focal / c[i].z;
         p[i].x = wcam.cx + c[i].x * k; p[i].y = wcam.cy - c[i].y * k;
-        p[i].w = c[i].z * 0.125f; p[i].u = c[i].u * ms; p[i].v = c[i].v * ms;
+        p[i].w = c[i].z * 0.125f * tp_far; p[i].u = c[i].u * ms; p[i].v = c[i].v * ms;
         if (p[i].x < x0) x0 = p[i].x;
         if (p[i].x > x1) x1 = p[i].x;
         if (p[i].y < y0) y0 = p[i].y;
@@ -2614,7 +2937,7 @@ static void w_poly(const wv_t *in, int n, int slot, const uint8_t *lut, unsigned
 // lit (k) and hazed (f) for a face with world normal n (not of length 1) and depth z
 enum { WF_LEVEL = 8, WF_KEY = 16 };              // W_FACES flags b3: the colour byte is the face's light
                                                 // (255 full); b4: the colour byte is a see-through texel
-static void w_light(const float *n, float z, int flags, float *k, float *f) {
+static void UB_NEAR(3, w_light)(const float *n, float z, int flags, float *k, float *f) {
     *k = 1.f; *f = 0.f;
     if (flags & WF_SHADE) {
         const float len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
@@ -2627,7 +2950,7 @@ static void w_light(const float *n, float z, int flags, float *k, float *f) {
         *f = t < 0 ? 0 : t > 1 ? 1 : t;
     }
 }
-static void w_face(const float (*wp)[3], const wv_t *cv, int n, unsigned colour, int slot, int flags) {
+static void UB_NEAR(6, w_face)(const float (*wp)[3], const wv_t *cv, int n, unsigned colour, int slot, int flags) {
     const float ux = wp[1][0] - wp[0][0], uy = wp[1][1] - wp[0][1], uz = wp[1][2] - wp[0][2];
     const float vx = wp[2][0] - wp[0][0], vy = wp[2][1] - wp[0][1], vz = wp[2][2] - wp[0][2];
     const float nrm[3] = { uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx };
@@ -2681,8 +3004,11 @@ static void w_face(const float (*wp)[3], const wv_t *cv, int n, unsigned colour,
             }
         }
         if (flags & WF_KEY) { tp_key = colour; if (tp_mip && texm_key_of(slot) != (int)colour) tp_mip = 0; }
-        w_poly(cv, n, slot, w_lut(k, f), 0);
+        if (fd_bpp == 16) { w16_k = (int)(k * 32.f + .5f); w_poly(cv, n, slot, f > 0 ? w_lut(1.f, f) : 0, 0); w16_k = 32; }
+        else w_poly(cv, n, slot, w_lut(k, f), 0);
         tp_key = -1; tp_mip = 0;
+    } else if (fd_bpp == 16 && f <= 0) {
+        w16_k = (int)(k * 32.f + .5f); w_poly(cv, n, -1, 0, colour); w16_k = 32;
     } else w_poly(cv, n, -1, 0, wsf_ftab ? shade_bd8(colour, k) : mix_bd8(shade_bd8(colour, k), wcam.haze, f));
 }
 static int w_page(void) { return pg_double ? pg_draw : 0; }
@@ -2722,7 +3048,7 @@ static bool w_vertex(unsigned id, float *w, wv_t *c) {
 }
 // one face (its 15 bytes as stored): the vertex window moved to take it in, its corners turned,
 // its slot this frame (TEX_ANIM) and its texels' slide (TEX_SCROLL), drawn
-static void w_draw_fc(const uint8_t *fc) {
+static void UB_NEAR(7, w_draw_fc)(const uint8_t *fc) {
     w_tm_faces++;
     const unsigned id[4] = { fc[0] | fc[1] << 8, fc[2] | fc[3] << 8, fc[4] | fc[5] << 8, fc[6] | fc[7] << 8 };
     if (id[0] == 0xFFFF) return;
@@ -2749,7 +3075,7 @@ static void w_draw_fc(const uint8_t *fc) {
     if (n == 3) { cv[2].u = fc[11] + su; }      // a triangle: u0 v0, u1 v0, u0 v1
     w_face((const float (*)[3])wp, cv, n, fc[8], slot, fc[10]);
 }
-static void w_draw(unsigned first, unsigned count) {
+static void UB_NEAR(8, w_draw)(unsigned first, unsigned count) {
     pg_cur = w_page();
     wvw_lo = -1;                                // (the camera or the vertices may have changed)
     unsigned last = first + count;
@@ -2775,7 +3101,7 @@ static void w_face_one(unsigned fi) {
 // solid model id at x y z, turned by yaw (about z), pitch (about y), roll (about x), 0-255 a
 // turn, scale/256 units a model unit
 static const uint8_t *w_rec;                    // W_MODELS: the colour set the model is drawn in (0: its own)
-static void w_model(int id, float x, float y, float z, uint8_t yaw, uint8_t pitch, uint8_t roll, float scale, int flags) {
+static void UB_NEAR(9, w_model)(int id, float x, float y, float z, uint8_t yaw, uint8_t pitch, uint8_t roll, float scale, int flags) {
     uint8_t *m = model_mem(id);
     if (!m || !m[MD_NV] || !m[MD_NF]) return;
     const float sa = sin_table[yaw] / 255.f, ca = sin_table[(yaw + 64) & 0xFF] / 255.f;
@@ -3031,9 +3357,54 @@ static void UB_HOT(w_sky_split)(int lo, int bl, int hi, int bh, unsigned ch) {
     if (bm != bl) w_sky_split(lo, bl, mid, bm, cm);
     if (bm != bh) w_sky_split(mid, bm, hi, bh, ch);
 }
+// In BD16: the same colours, each at the middle of its band and blended to the next one, dithered at the last bit
+static void w_sky16(int ns, int ng, float ks, float kg, const uint8_t *cols) {
+    uint16_t *const run = (uint16_t *)(void *)span_run - vpx0;
+    const int xe = vpx0 + vpw;
+    for (int y = vpy0; y < vpy0 + vph; y++) {
+        const float yc = (wcam.cy - (y + 0.5f)) / wcam.focal;
+        const uint8_t *const dith = w16_dith[y & 3];
+        int a[3] = { 0, 0, 0 }, b[3];
+        for (int x = vpx0 - 16; x < xe; ) {
+            const int n = x < vpx0 ? 16 : xe - x < 16 ? xe - x : 16, x1 = x + n;
+            const float xc = (x1 - wcam.cx) / wcam.focal;
+            const float e = (xc * wcam.r[2] + yc * wcam.u[2] + wcam.f[2]) / sqrtf(xc * xc + yc * yc + 1.f);
+            const bool up = e >= 0;
+            const uint8_t *const c = up ? cols : cols + ns;
+            const int m = (up ? ns : ng) - 1;
+            float q = (up ? e * ks : -e * kg) - 0.5f;
+            q = q < 0 ? 0 : q > (float)m ? (float)m : q;
+            const int i = (int)q, j = i < m ? i + 1 : m, t = (int)((q - (float)i) * 256.f);
+            const unsigned c0 = c8_16(c[i]), c1 = c8_16(c[j]);
+            b[0] = (int)((c0 >> 10) * (256 - t) + (c1 >> 10) * t) << 8;
+            b[1] = (int)((c0 >> 5 & 31) * (256 - t) + (c1 >> 5 & 31) * t) << 8;
+            b[2] = (int)((c0 & 31) * (256 - t) + (c1 & 31) * t) << 8;
+            w_tm_evals++;
+            if (x >= vpx0) {
+                const int dg = (b[0] - a[0]) / n, dr = (b[1] - a[1]) / n, db = (b[2] - a[2]) / n;
+                int g = a[0], r = a[1], bl = a[2];
+                if (!(dg | dr | db) && !((g | r | bl) & 0xFFFF)) {      // (one colour, exact: no dither to do)
+                    const uint16_t c = (uint16_t)(g >> 16 << 10 | r >> 16 << 5 | bl >> 16);
+                    for (int p = x; p < x1; p++) run[p] = c;
+                } else for (int p = x; p < x1; p++, g += dg, r += dr, bl += db) {
+                    const int d = dith[p & 3] << 11;
+                    run[p] = (uint16_t)((g + d) >> 16 << 10 | (r + d) >> 16 << 5 | (bl + d) >> 16);
+                }
+            }
+            memcpy(a, b, sizeof a);
+            x = x1;
+        }
+        fd_run16(y + PAGE_LINES * pg_cur, vpx0, xe - 1, run + vpx0);
+    }
+    pg_cur = -1;
+}
 static void w_sky(int ns, int ng, int sstep, int gstep, const uint8_t *cols) {
     if (ns < 1 || ng < 1) return;
     pg_cur = w_page();
+    if (fd_vram && fd_bpp == 16 && vpx0 >= 0 && vpw <= 512 && vpx0 + vpw <= imgw && vpy0 >= 0 && vpy0 + vph <= imgh) {
+        w_sky16(ns, ng, sstep > 0 ? 1024.f / sstep : 0, gstep > 0 ? 1024.f / gstep : 0, cols);
+        return;
+    }
     wsk.rz = wcam.r[2]; wsk.uz = wcam.u[2]; wsk.fz = wcam.f[2];
     wsk.ks = sstep > 0 ? 1024.f / sstep : 0; wsk.kg = gstep > 0 ? 1024.f / gstep : 0;
     wsk.ns = ns; wsk.ng = ng; wsk.cols = cols;
@@ -3055,6 +3426,22 @@ static void w_sky(int ns, int ng, int sstep, int gstep, const uint8_t *cols) {
 }
 
 #include "copro_world2.inc"
+static void w_camera_rest(void) {               // W_CAMERA's operands after the eye
+    const float k = 6.28318531f / 65536.f;
+    const float a = a16() * k, p = a16() * k, q = a16() * k;
+    wcam.focal = a16(); wcam.near_ = a16(); wcam.fog0 = a16(); wcam.fog1 = a16(); wcam.haze = a8();
+    if (wcam.focal < 1) wcam.focal = 1;
+    if (wcam.near_ < 1) wcam.near_ = 1;
+    const float ca = cosf(a), sa = sinf(a), cp = cosf(p), sp = sinf(p), cq = cosf(q), sq = sinf(q);
+    const float f0[3] = { ca * cp, sa * cp, sp }, r0[3] = { sa, -ca, 0 }, u0[3] = { -ca * sp, -sa * sp, cp };
+    for (int i = 0; i < 3; i++) {
+        wcam.f[i] = f0[i];
+        wcam.r[i] = r0[i] * cq + u0[i] * sq;
+        wcam.u[i] = u0[i] * cq - r0[i] * sq;
+    }
+    wcam.cx = vpx0 + vpw * 0.5f; wcam.cy = vpy0 + vph * 0.5f;
+}
+#include "copro_terrain.inc"
 #include "copro_rt.inc"
 #include "copro_scope.inc"
 
@@ -3293,7 +3680,7 @@ static void mandel_row(void) {
 }
 #undef FRACTAL_LOOP
 
-static void ext_reset(void) { spr_reset(); model_reset(); texs_reset(); m_row = -1; w2_reset(); rt_reset(); cpcbus_cancel(); }
+static void ext_reset(void) { spr_reset(); model_reset(); texs_reset(); m_row = -1; w2_reset(); wt_reset(); rt_reset(); cpcbus_cancel(); }
 
 // ---------------------------------------------------------------- the USB console (core 0)
 void copro_debug(copro_debug_t *d) {
@@ -4143,7 +4530,9 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
     }
     case CMD_GFX_GET: {
         const int x = s16(), y = s16();
-        out_int(x >= 0 && y >= 0 && x < v9990_image_width() && y < v9990_image_height() ? (int64_t)v9990_get_dot(x, y) : 0, 2, false);
+        unsigned c = x >= 0 && y >= 0 && x < v9990_image_width() && y < v9990_image_height() ? v9990_get_dot(x, y) : 0;
+        if (c8_on && v9990_bits_per_dot() == 16) c = c16_8(c);
+        out_int(c, 2, false);
         break;
     }
 
@@ -4517,7 +4906,7 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         } else
             for (int y = 0; y < PAGE_LINES; y++)
                 for (int x = 0; x < cw; x++)
-                    wput(x, y + PAGE_LINES * to, wget(x, y + PAGE_LINES * from));
+                    wput_raw(x, y + PAGE_LINES * to, wget_raw(x, y + PAGE_LINES * from));
         if (!on) apply_scroll(0);
         v9990_unlock();
         pg_double = on; pg_draw = on ? 1 : 0;
@@ -4548,7 +4937,17 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         flip_frame = v9990_display_frame();
         flip_field = v9990_field();
         break;
-    case CMD_DRAW_RESET:
+    case CMD_DRAW_RESET: {
+        // |GFX has just set B1 at 8 bits a dot: with setting 8 on, at 16 (R#6 CLRM, R#13), and commands' colours stay
+        // BD8 numbers. R#27 (P1's priorities: nothing here) marks it, so that |GFX,16, which begins with a chip
+        // reset, is told from it, and |CANVAS keeps it
+        v9990_lock();
+        if (hc_mode && v9990_get_reg(6) == 0x82 && (v9990_get_reg(13) & 0xC0) == 0x40) {
+            v9990_set_reg(6, 0x83); v9990_set_reg(13, 0); v9990_set_reg(27, 0x0F);
+        }
+        c8_set = v9990_get_reg(6) == 0x83 && v9990_get_reg(27) == 0x0F;
+        c8_on = c8_opt || c8_set;
+        v9990_unlock();
         for (int i = 0; i < OBJ_MAX; i++) { obj[i].id = 255; obj[i].drawn[0] = obj[i].drawn[1] = false; obj[i].vx = obj[i].vy = 0; }
         for (int i = 0; i < 16; i++) spr_map[i] = (uint8_t)i;
         for (int i = 0; i < MODEL_MAX; i++) { uint8_t *m = model_mem(i); if (m) model_forget(m); }
@@ -4561,6 +4960,7 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         m_row = -1;
         scope_off();
         break;
+    }
 
     // ---- 3D models
     case CMD_MODEL_DEF: {
@@ -4676,19 +5076,7 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
     }
     case CMD_W_CAMERA: {
         wcam.ex = s16(); wcam.ey = s16(); wcam.ez = s16();
-        const float k = 6.28318531f / 65536.f;
-        const float a = a16() * k, p = a16() * k, q = a16() * k;
-        wcam.focal = a16(); wcam.near_ = a16(); wcam.fog0 = a16(); wcam.fog1 = a16(); wcam.haze = a8();
-        if (wcam.focal < 1) wcam.focal = 1;
-        if (wcam.near_ < 1) wcam.near_ = 1;
-        const float ca = cosf(a), sa = sinf(a), cp = cosf(p), sp = sinf(p), cq = cosf(q), sq = sinf(q);
-        const float f0[3] = { ca * cp, sa * cp, sp }, r0[3] = { sa, -ca, 0 }, u0[3] = { -ca * sp, -sa * sp, cp };
-        for (int i = 0; i < 3; i++) {
-            wcam.f[i] = f0[i];
-            wcam.r[i] = r0[i] * cq + u0[i] * sq;
-            wcam.u[i] = u0[i] * cq - r0[i] * sq;
-        }
-        wcam.cx = vpx0 + vpw * 0.5f; wcam.cy = vpy0 + vph * 0.5f;
+        w_camera_rest();
 #if !(defined(UB_DEVICE) && UB_DEVICE)
         { static int dbg = -1; if (dbg < 0) { const char *e = getenv("CPCSE_W_DBG"); dbg = e ? atoi(e) : 0; }
           if (dbg > 0) { dbg--; printf("[w] eye %.0f %.0f %.0f  f %.2f %.2f %.2f  u %.2f %.2f %.2f  focal %.0f near %.0f fog %.0f-%.0f vp %d %d %d %d pg %d/%d\n",
@@ -4845,6 +5233,9 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
 #endif
         break;
     }
+    // ---- a world brought in as the eye moves (copro_terrain.inc)
+    case CMD_WT_DEF: case CMD_WT_TILE: case CMD_WT_EYE: case CMD_WT_DRAW: case CMD_WT_NEED: case CMD_WT_HEIGHT: case CMD_WT_PALETTE:
+    case CMD_W_ORIGIN: case CMD_WS_DEF: case CMD_WS_NEED: case CMD_WS_PUT: case CMD_WS_DRAW: case CMD_WS_HIT: wt_command(op); break;
     // ---- the 3D world, more (copro_world2.inc)
     case CMD_TEX_MIP: { const uint8_t slot = a8(), key = a8(); tex_mip(slot, key == 255 ? -1 : key); break; }
     case CMD_TEX_ANIM: { const uint8_t slot = a8(), n = a8(), fps = a8(); if (slot < TEXS_MAX) { tan_n[slot] = n; tan_fps[slot] = fps; } break; }
@@ -4920,7 +5311,7 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         break;
     }
     case CMD_W_SKYTEX: w_frame_slots(); w_skytex(); break;
-    case CMD_W_OPTIONS: wsf_on = (a8() & 1) != 0; break;
+    case CMD_W_OPTIONS: { const int o = a8(); wsf_on = (o & 1) != 0; c8_opt = (o & 2) != 0; c8_on = c8_opt || c8_set; break; }
     case CMD_W_TINT: { const uint8_t c = a8(), amt = a8(); w_tint(c, amt); break; }
     case CMD_W_DECAL: {
         const int x = s16(), y = s16(), z = s16(); const int8_t nx = (int8_t)a8(), ny = (int8_t)a8(), nz = (int8_t)a8();
@@ -5299,7 +5690,7 @@ static void UB_HOT(execute)(uint8_t op, uint32_t len) {
     // DRAW_MODE: 2D drawing into the hidden page only, and not clipped to the 3D viewport
     // (the world's own commands keep theirs)
     const bool w3d = op == CMD_ZBUF_CLEAR || (op >= 0x40 && op <= 0x48) || (op >= 0xCF && op <= 0xDF) || (op >= 0xE2 && op <= 0xE7)
-                  || op >= 0xED || op == CMD_SET_VIEWPORT;
+                  || op >= 0xED || op == CMD_SET_VIEWPORT || op == CMD_W_ORIGIN || (op >= CMD_WT_DEF && op <= CMD_WS_NEED) || (op >= CMD_WS_PUT && op <= CMD_WT_PALETTE);
     const bool hid = (d2_mode & 1) && pg_double && pg_cur < 0 && !w3d;
     if (hid) pg_cur = pg_draw;
     if ((d2_mode & 2) && !w3d) { vpx0 = 0; vpy0 = 0; vpw = imgw; vph = imgh; clip_x = 0; clip_y = 0; clip_w = (unsigned)imgw; clip_h = (unsigned)imgh; }

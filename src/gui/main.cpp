@@ -708,6 +708,10 @@ int main(int argc, char** argv) {
                         std::printf("[mouse] v9990 shot %s (%s)\n", tok.c_str() + 1, ok ? "ok" : "not displaying");
                         break;
                     }
+                    case 'x': if (host.emu && host.emu->memory) {   // x<file>: the first 64K of RAM, put at the file's end (a program followed)
+                        const Bytes& ram = host.emu->memory->ram;
+                        if (std::FILE* f = std::fopen(tok.c_str() + 1, "ab")) { std::fwrite(ram.data(), 1, std::min<size_t>(ram.size(), 65536), f); std::fclose(f); }
+                    } break;
                     default: break;
                 }
                 if (e == std::string::npos) break;

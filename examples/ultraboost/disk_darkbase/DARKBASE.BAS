@@ -1,0 +1,5 @@
+10 ' DARK BASE, a 3D shooter in machine code (cpc/asm/darkbase.asm): the art and the levels (DBART1.BIN to DBART5.BIN), the sounds (DBSND.BIN, once) to the card, then the game at &4000
+20 MEMORY &3FFF:MODE 1:PRINT "DARK BASE: LOADING":FOR I=1 TO 5:A$="DBART"+CHR$(48+I)+".BIN":|MCRUN,@A$:NEXT
+30 OUT &FFC6,5:OUT &FFC7,3:OUT &FF7E,3:OUT &FF7F,32:OUT &FF7E,4:OUT &FF7F,0:OUT &FF7E,5:OUT &FF7F,&7C:OUT &FF7E,6
+40 S=0:FOR I=1 TO 4:S=S*2+INP(&FF7F):NEXT:IF S<>1023 THEN A$="DBSND.BIN":|MCRUN,@A$
+50 A$="DARKBASE.BIN":|MCRUN,@A$:|GFX,0:CLEAR:MODE 2:PRINT "RUN";CHR$(34);"DARKBASE";CHR$(34);" plays again"

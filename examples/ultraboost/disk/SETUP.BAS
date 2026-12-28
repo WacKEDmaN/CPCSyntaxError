@@ -1,15 +1,15 @@
 10 ' The card's settings: HDMI resolution, picture shape, what shows at the start, the logo, HDMI sound, the jingle. S keeps them in the card
-20 DEFINT A-Z:DIM V(5),M(5),N$(5),T$(5,7),S(5):|INKS:MODE 1
-30 RESTORE 900:FOR I=0 TO 5:READ S(I),N$(I),M(I):FOR J=0 TO M(I):READ T$(I,J):NEXT:NEXT
-40 X=0:FOR I=0 TO 5:|CFGGET,S(I),@X:V(I)=X:NEXT
+20 DEFINT A-Z:DIM V(6),M(6),N$(6),T$(6,7),S(6):|INKS:MODE 1
+30 RESTORE 900:FOR I=0 TO 6:READ S(I),N$(I),M(I):FOR J=0 TO M(I):READ T$(I,J):NEXT:NEXT
+40 X=0:FOR I=0 TO 6:|CFGGET,S(I),@X:V(I)=X:NEXT
 50 |GFX:GOSUB 700:H=MIN(V(2),1):|SCREEN,H:C=0
 60 PEN 1:PRINT "ULTRABOOST SETTINGS":PEN 3:PRINT STRING$(40,"-");:PEN 1
 70 LOCATE 1,18:PRINT "Up, down    choose a setting":PRINT "Left, right change it":PRINT "S           keep them in the card":PRINT "T           HDMI: test picture / CPC":PRINT "Q           the menu"
 100 GOSUB 600
 110 K$=INKEY$:IF K$="" THEN 110 ELSE GOSUB 500
-120 IF K=240 THEN C=(C+5) MOD 6:GOTO 100
-130 IF K=241 THEN C=(C+1) MOD 6:GOTO 100
-140 IF K=242 OR K=243 THEN D=(K-242)*2-1:IF C=0 THEN 300 ELSE V(C)=(V(C)+D+M(C)+1) MOD (M(C)+1):|CFG,S(C),V(C):GOTO 100
+120 IF K=240 THEN C=(C+6) MOD 7:GOTO 100
+130 IF K=241 THEN C=(C+1) MOD 7:GOTO 100
+140 IF K=242 OR K=243 THEN D=(K-242)*2-1:IF C=0 THEN 300 ELSE V(C)=(V(C)+D+M(C)+1) MOD (M(C)+1):|CFG,S(C),V(C):IF S(C)=8 THEN |GFX:GOSUB 700:|SCREEN,H:GOTO 100 ELSE 100
 150 IF K=83 THEN |CFGSAVE:GOTO 100
 160 IF K=84 THEN H=1-H:|SCREEN,H:GOTO 100
 170 IF K=81 THEN |GFX,0:CLEAR:RUN"DISC"
@@ -26,7 +26,7 @@
 510 K=ASC(UPPER$(K$)):IF K>7 AND K<12 THEN K=VAL(MID$("242243241240",(K-8)*3+1,3))
 520 RETURN
 600 ' the settings, the one chosen in reverse
-610 FOR I=0 TO 5:LOCATE 1,4+I*2:PEN 1:PRINT N$(I);:LOCATE 15,4+I*2:IF I=C THEN PEN 0:PAPER 1
+610 FOR I=0 TO 6:LOCATE 1,3+I*2:PEN 1:PRINT N$(I);:LOCATE 15,3+I*2:IF I=C THEN PEN 0:PAPER 1
 620 PRINT " ";T$(I,V(I));SPACE$(23-LEN(T$(I,V(I))));:PAPER 0:PEN 1:NEXT
 630 X=0:|CFGGET,4,@X:LOCATE 1,16:IF X THEN PRINT "All kept in the card.        "; ELSE PEN 3:PRINT "Changed: press S to keep it. ";:PEN 1
 640 RETURN
@@ -43,3 +43,4 @@
 
 940 DATA 6,"HDMI sound",1,"off (plain DVI)","on: CPC PlayCity OPL4"
 950 DATA 7,"Start jingle",1,"off","on"
+960 DATA 8,"Colours",1,"256, the fastest","32768, smooth 3D"

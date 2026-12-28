@@ -234,11 +234,11 @@ static void rt_band(void) {
         const int yy = rt_y0 + y + j;
         if (fd_bpp == 16) {                     // two bytes a dot: one at a time
             const uint16_t *r16 = (const uint16_t *)run;
-            for (int x = 0; x < rt_w; x++) { wput(rt_x0 + x, yy, r16[x]); if (pg_double) wput(rt_x0 + x, yy + PAGE_LINES, r16[x]); }
+            for (int x = 0; x < rt_w; x++) { wput_raw(rt_x0 + x, yy, r16[x]); if (pg_double) wput_raw(rt_x0 + x, yy + PAGE_LINES, r16[x]); }
         } else if (fd_vram && fd_bpp == 8) {
             fd_run8(yy, rt_x0, rt_x0 + rt_w - 1, run);
             if (pg_double) fd_run8(yy + PAGE_LINES, rt_x0, rt_x0 + rt_w - 1, run);
-        } else for (int x = 0; x < rt_w; x++) { wput(rt_x0 + x, yy, run[x]); if (pg_double) wput(rt_x0 + x, yy + PAGE_LINES, run[x]); }
+        } else for (int x = 0; x < rt_w; x++) { wput_raw(rt_x0 + x, yy, run[x]); if (pg_double) wput_raw(rt_x0 + x, yy + PAGE_LINES, run[x]); }
     }
 rt_done:
     rt_tests += rt_band_tests;

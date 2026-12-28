@@ -168,7 +168,7 @@ UB_EXTERN_C_BEGIN
 // one in the card's flash (loaded again at power-on). An empty font draws as font 0.
 #define CMD_FONT_WRITE      0x90    // font(1) first(1) count(1, 0 = 256) then count x 8 bytes
 #define CMD_FONT_SAVE       0x91    // font(1): to flash
-#define CMD_GTEXT           0x92    // x y fg bg(&FFFF = clear) (2 each) font scale len (1 each) chars
+#define CMD_GTEXT           0x92    // x y fg bg(&FFFF = clear) (2 each) font scale len (1 each) chars; scale b0-3 1-8, b4-6 the characters that many dots closer than 8
 #define CMD_CTEXT           0x93    // mode x(2) y(2) ink bg(255 = clear) font scale len chars
 // Sprites: up to 64 shapes of up to 64x64 dots, a byte a dot (a V9990 dot value, or a CPC ink)
 #define CMD_SPR_DEF         0x98    // id w h key(1 each): new shape, all see-through
@@ -438,7 +438,7 @@ UB_EXTERN_C_BEGIN
                                     // floor or ceiling, textured, Z-tested
 #define CMD_W_SKYLAYER      0xE4    // n slot flags(1 each) turn hor vscale drift(2 each) par key(1 each)
 #define CMD_W_SKYTEX        0xE5    // the sky's layers that are on, behind everything
-#define CMD_W_OPTIONS       0xE6    // flags: b0 the haze worked out every 16 dots, not once a face
+#define CMD_W_OPTIONS       0xE6    // flags: b0 the haze worked out every 16 dots, not once a face; b1 BD16: the colours in commands are BD8 numbers
 #define CMD_W_TINT          0xE7    // colour amount(1 each): the viewport towards the colour
 #define CMD_W_DECAL         0xED    // x y z (2 each) nx ny nz (1 each, signed) hs(2) slot key: a mark on a wall
 #define CMD_W_GRID          0xEE    // first count (2 each): those faces filed by map cell
@@ -461,6 +461,21 @@ UB_EXTERN_C_BEGIN
 #define CMD_WG_DEF          0x5D    // g(1) first n (2 each): those vertices a group, as they are now
 #define CMD_WG_GO           0x5E    // g(1) dx dy dz speed (2 each): the group slides to that offset
 #define CMD_WG_GET          0x5F    // g -> moving(1) dx dy dz (2 each)
+// A world too large for the card (copro_terrain.inc): its ground in tiles and its scenery in blocks,
+// brought by the CPC as the eye moves. xyz here: 32 bits
+#define CMD_WT_DEF          0x88    // levels detail(1 each) cell(2) heights x 2^-n(1) w h(2 each, tiles of the finest level)
+#define CMD_WT_TILE         0x89    // level(1; b7: all 0, no data) tx ty(2 each) address(3): a tile, 10240 bytes there
+#define CMD_WT_EYE          0x8A    // x y z (4 each, x 256), then as W_CAMERA from its yaw on
+#define CMD_WT_DRAW         0x8B    // flags(1): the ground; b0 blended (BD16 only); b1 its colour once for two dots, quicker
+#define CMD_W_ORIGIN        0xE0    // x y z (4 each, x 256) n(1): until the next WT_EYE the W_ places are from there, in 1/2^n units
+#define CMD_WT_NEED         0x8C    // -> level(1, 255: none) tx ty(2 each): the tile to bring next
+#define CMD_WT_HEIGHT       0x8D    // x y (4 each, x 256) -> the ground's height (4, x 16) and kind(1)
+#define CMD_WT_PALETTE      0x97    // address(3): 16 kinds x 8 lights x 4 grains, a colour each; then 16 x r g b grain (b7: built on)
+#define CMD_WS_DEF          0x8E    // address(3) n(2): the table of blocks, 16 bytes each
+#define CMD_WS_NEED         0x8F    // -> the block to bring next (2, 65535: none)
+#define CMD_WS_PUT          0x94    // block(2) address(3): it is there: vertices faces(2 each), then them
+#define CMD_WS_DRAW         0x95    // the blocks in range
+#define CMD_WS_HIT          0x96    // dx dy dz (2 each, x 16) -> 1: a face between the eye and there
 // The raytracer (copro_rt.inc): a scene of spheres over a chequered floor, drawn as a job a row
 // at a time while the CPC goes on (RT_STATUS is answered between rows)
 #define CMD_RT_STOP         0x17    // the job stopped

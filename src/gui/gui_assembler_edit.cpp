@@ -67,7 +67,14 @@ bool asmKeyword(const std::string& w) {
         "if", "ifdef", "ifndef", "ifnot", "else", "elseif", "endif", "end", "repeat", "rend", "rept", "endr", "until", "while", "wend",
         "endm", "mend", "endmacro", "struct", "endstruct", "ends", "bank", "bankset", "limit", "protect", "nolist", "list", "let", "brk",
         "charset", "buildsna", "buildcpr", "buildrom", "relocate_start", "relocate_end", "relocate_table", "switch", "case", "default",
-        "break", "endswitch", "module", "endmodule", "nocode", "code", "fail", "stop", "breakpoint", "ticker", "undef", "ld", "macro" };
+        "break", "endswitch", "module", "endmodule", "nocode", "code", "fail", "stop", "breakpoint", "ticker", "undef", "macro",
+        // ...and the rest of RASM 3.4.0's own table
+        "amsdos", "api_send", "buildobj", "buildtape", "buildzx", "ciphermem", "comz", "confine", "cprinit",
+        "delayed_print", "edsk", "elseifnot", "endrelocate", "enoexport", "enum", "errrd", "external", "hexbin",
+        "hfe", "ifnused", "ifused", "localisation", "lz4", "lz48", "lz49", "lzapu", "lzclose", "lzexo", "lzsa1",
+        "lzsa2", "lzt", "lzx0", "lzx0b", "lzx7", "namebank", "namerom", "noexport", "procedure", "rebank",
+        "redefine_brk", "relocate", "rombank", "setcpc", "setcrtc", "snapinit", "snaset", "startingindex", "sum16",
+        "summem", "timestamp", "utf8remap", "xormem" };
     const std::string l = lower(w);
     for (const char* k : words) if (l == k) return true;
     return false;

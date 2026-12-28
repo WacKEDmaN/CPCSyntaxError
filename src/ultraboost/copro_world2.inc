@@ -266,6 +266,47 @@ static void UB_HOT(sky_run)(int y, int x0, int x1, float u, float du, float v, f
     }
     if (rs >= 0) fd_run8(ya, rs, x1, run + rs);
 }
+// b3, in BD16: blended between the texels; where some of the four are see-through, that much of the picture behind shows
+static __attribute__((noinline)) void sky_run16(int y, int x0, int x1, float u, float du, float v, float dv, const uint8_t *t, int wl, int hl, int key, bool clampv) {
+    uint16_t *const run = (uint16_t *)(void *)span_run - x0;
+    const int wm = (1 << wl) - 1, h = 1 << hl, ya = y + PAGE_LINES * pg_cur;
+    int us = (int)((u - 0.5f) * 1024.f), vs = (int)((v - 0.5f + 64.f) * 1024.f);
+    const int dus = (int)(du * 1024.f), dvs = (int)(dv * 1024.f);
+    const uint8_t *const dith = w16_dith[y & 3];
+    int rs = -1, pu = -0x40000000, pv = 0, all = 0;
+    bool same = false, on[4] = { false, false, false, false };
+    uint32_t q[4] = { 0, 0, 0, 0 };
+    for (int x = x0; x <= x1; x++, us += dus, vs += dvs) {
+        const int cu = us >> 10, cv = vs >> 10;
+        if (cu != pu || cv != pv) {             // the four texels, kept while the dots stay between them
+            pu = cu; pv = cv;
+            int v0 = cv - 64, v1 = v0 + 1;
+            if (clampv) { v0 = v0 < 0 ? 0 : v0 > h - 1 ? h - 1 : v0; v1 = v1 < 0 ? 0 : v1 > h - 1 ? h - 1 : v1; }
+            const int a = cu & wm, b = (a + 1) & wm;
+            for (int n = 0; n < 4; n++) {
+                const int r = n & 2 ? v1 : v0, c = r < 0 || r >= h ? -1 : t[(r << wl) | (n & 1 ? b : a)];
+                on[n] = c >= 0 && c != key; q[n] = on[n] ? e16_c8[c] : 0;
+            }
+            all = on[0] + on[1] + on[2] + on[3];
+            same = all == 4 && q[0] == q[1] && q[0] == q[2] && q[0] == q[3];
+        }
+        if (!all) { if (rs >= 0) { fd_run16(ya, rs, x - 1, run + rs); rs = -1; } continue; }
+        uint32_t e, in = 32;
+        if (same) e = q[0] * 32u;
+        else {
+            const uint32_t fu = (uint32_t)us >> 5 & 31, fv = (uint32_t)vs >> 5 & 31, w3 = fu * fv >> 5;
+            const uint32_t w0 = 32 - fu - fv + w3, w1 = fu - w3, w2 = fv - w3;
+            e = q[0] * w0 + q[1] * w1 + q[2] * w2 + q[3] * w3;
+            if (all != 4) in = (on[0] ? w0 : 0) + (on[1] ? w1 : 0) + (on[2] ? w2 : 0) + (on[3] ? w3 : 0);
+        }
+        if (!in) { if (rs >= 0) { fd_run16(ya, rs, x - 1, run + rs); rs = -1; } continue; }
+        if (in < 32) { e += E16(fd_get(x, ya)) * (32 - in); copro_work.reads++; }
+        e = (e + dith[x & 3] * E16_1) >> 5 & E16_MASK;
+        run[x] = (uint16_t)(e | e >> 16);
+        if (rs < 0) rs = x;
+    }
+    if (rs >= 0) fd_run16(ya, rs, x1, run + rs);
+}
 static void w_skytex(void) {
     pg_cur = w_page();
     const double t = (double)w_now_us() * 1e-6;
@@ -314,7 +355,8 @@ static void w_skytex(void) {
                 while (u1 - ua > half) u1 -= L->turn;
                 while (u1 - ua < -half) u1 += L->turn;
                 const float n1 = (float)(xe - x);
-                sky_run(y, x, xe - 1, ua + 65536.f, (u1 - ua) / n1, va, (ve[1] - va) / n1, tx, wl, hl, key, (L->flags & 4) != 0, run);
+                if ((L->flags & 8) && fd_vram && fd_bpp == 16) sky_run16(y, x, xe - 1, ua + 65536.f, (u1 - ua) / n1, va, (ve[1] - va) / n1, tx, wl, hl, key, (L->flags & 4) != 0);
+                else sky_run(y, x, xe - 1, ua + 65536.f, (u1 - ua) / n1, va, (ve[1] - va) / n1, tx, wl, hl, key, (L->flags & 4) != 0, run);
                 copro_work.texels += (uint32_t)(xe - x);
                 ua = u1; va = ve[1];
                 x = xe;
@@ -328,6 +370,21 @@ static void w_skytex(void) {
 // the viewport of the page being drawn towards colour c by a / 255
 static void w_tint(unsigned c, int a) {
     if (a <= 0 || !fd_vram) return;
+    if (fd_bpp == 16) {
+        const uint32_t k = (uint32_t)(a * 32 + 128) >> 8, to = E16(c8_16(c)) * k;
+        uint16_t *const t = (uint16_t *)(void *)span_run;
+        const int pw = vpw < 512 ? vpw : 512;
+        for (int y = vpy0; y < vpy0 + vph; y++) {
+            const int yy = y + PAGE_LINES * w_page();
+            for (int x = 0; x < pw; x++) {
+                const uint32_t e = (E16(fd_get(vpx0 + x, yy)) * (32 - k) + to + w16_dith[y & 3][x & 3] * E16_1) >> 5 & E16_MASK;
+                t[x] = (uint16_t)(e | e >> 16);
+            }
+            copro_work.reads += (uint32_t)pw;
+            fd_run16(yy, vpx0, vpx0 + pw - 1, t);
+        }
+        return;
+    }
     uint8_t lut[256];
     for (int i = 0; i < 256; i++) lut[i] = (uint8_t)mix_bd8((unsigned)i, c, a / 255.f);
     const int pg = w_page();
@@ -741,7 +798,7 @@ static void w2_reset(void) {
     memset(tan_n, 0, sizeof tan_n); memset(tan_fps, 0, sizeof tan_fps);
     memset(tsc_du, 0, sizeof tsc_du); memset(tsc_dv, 0, sizeof tsc_dv);
     for (int s = 0; s < TEXS_MAX; s++) { w_slot_now[s] = (uint8_t)s; w_su[s] = w_sv[s] = 0; texm_key[s] = -1; }
-    wsf_on = false; wsf_ftab = 0;
+    wsf_on = false; wsf_ftab = 0; c8_opt = false; c8_on = c8_set;
     memset(skyl, 0, sizeof skyl);
     decal_next = decal_used = 0;
     map_w = map_h = 0; map_tx = -1;

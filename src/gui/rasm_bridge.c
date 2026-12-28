@@ -44,10 +44,7 @@ int rasm_bridge_assemble(const char* source, int length, int syntax,
     switch (syntax) {
         case RASM_SYNTAX_RASM:  param.noampersand = 1; break;                   /* -amper */
         case RASM_SYNTAX_MAXAM: param.rough = 0.0f; param.noampersand = 1; break;   /* -m -amper: Maxam's left-to-right expressions */
-        case RASM_SYNTAX_AS80:  param.as80 = 1; break;       /* -ass */
-        case RASM_SYNTAX_UZ80:  param.as80 = 2; break;       /* -uz */
         case RASM_SYNTAX_DAMS:  param.dams = 1; break;       /* -dams */
-        case RASM_SYNTAX_PASMO: param.pasmo = 1; break;      /* -pasmo */
         case RASM_SYNTAX_WINAPE: param.rough = 0.0f; param.noampersand = 1; break;   /* -m -amper (rasm reads WinAPE's own directives in every mode) */
         default: break;
     }

@@ -34,9 +34,27 @@ const std::unordered_set<std::string>& directives() {
         "lzapu", "lzx7", "lzx0", "lzsa1", "lzsa2", "lzclose", "ticker", "undef", "breakpoint", "range",
         "section", "name", "setcpc", "setcrtc", "amsdos", "hexbin", "skip", "cpcsnapshot", "binclude",
         "export", "proc", "endp",
+        // ...and the rest of RASM 3.4.0's own table
+        "api_send", "buildobj", "buildzx", "ciphermem", "comz", "confine", "cprinit", "delayed_print", "edsk",
+        "elseifnot", "endrelocate", "errrd", "external", "hfe", "localisation", "lzt", "lzx0b", "namebank",
+        "namerom", "procedure", "rebank", "redefine_brk", "relocate", "rombank", "snapinit", "startingindex",
+        "sum16", "summem", "timestamp", "utf8remap", "xormem",
         // WinAPE's own
         "byte", "word", "rmem", "close", "pause", "title", "dump", "brk", "end", "checksum",
         "relocate_start", "relocate_end", "relocate_table",
+    };
+    return s;
+}
+
+// RASM's functions in an expression (its table, 3.4.0): known by the "(" after the name, for
+// "hi", "lo", "clamp" and the others are good names for labels too.
+const std::unordered_set<std::string>& functions() {
+    static const std::unordered_set<std::string> s = {
+        "sin", "cos", "int", "abs", "ln", "log10", "sqrt", "floor", "asin", "acos", "atan", "exp", "lo", "hi",
+        "psgvalue", "rnd", "frac", "ceil", "getr", "getv", "getg", "getb", "setr", "setv", "setg", "setb",
+        "soft2hard_ink", "s2h_ink", "hard2soft_ink", "h2s_ink", "peek", "pow2", "pow", "fmod", "atan2", "hypot",
+        "ldexp", "fdim", "fstep", "fmax", "fmin", "clamp", "lerp", "isgreater", "isless", "fremain", "getnop",
+        "gettick", "duration", "filesize", "getsize", "is_register", "filebyte", "countnops",
     };
     return s;
 }
@@ -146,6 +164,8 @@ std::vector<AsmSpan> highlightAsmLine(const std::string& line, bool& inBlockComm
             } else if (word == "af" && e < n && line[(size_t)e] == '\'') {
                 kind = AsmToken::Register;                    // af'
                 e++;
+            } else if (e < n && line[(size_t)e] == '(' && functions().count(word)) {
+                kind = AsmToken::Directive;
             } else if (registers().count(word) || (conditions && isCondition(word))) {
                 kind = AsmToken::Register;
             } else if (directives().count(word)) {

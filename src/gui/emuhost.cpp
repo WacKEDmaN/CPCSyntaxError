@@ -1618,15 +1618,17 @@ bool EmuHost::launchPicoGx(const std::string& relative) {
     const Bytes data = readFile(file.u8string(), ok);
     if (!ok || data.empty()) { status = "PicoGX: could not read " + name; return false; }
     std::vector<Bytes> pages;
+    int blockBanks = PicoGX::BLOCK_PAGES;
     if (ext == ".cro") {
         if (!loadCartridgeData(data, file.u8string())) return false;
         pages = emu->memory->cartridge;
     } else {
-        try { pages = picoGxPages(data); } catch (const std::exception& ex) { status = std::string("PicoGX: ") + name + ": " + ex.what(); return false; }
+        try { pages = picoGxPages(data, &blockBanks); } catch (const std::exception& ex) { status = std::string("PicoGX: ") + name + ": " + ex.what(); return false; }
         Cartridge cart;
         cart.format = "PicoGX";
         cart.banks.assign(PicoGX::BLOCK_PAGES, Bytes{});
-        std::copy_n(pages.begin(), std::min(pages.size(), cart.banks.size()), cart.banks.begin());
+        for (size_t i = 0; i < cart.banks.size(); i++)          // the first block, as PicoGX::blockPages
+            if (i < pages.size()) cart.banks[i] = pages[i];
         for (const Bytes& b : cart.banks) if (!b.empty()) cart.bankCount++;
         picoGxLaunching = true;
         const bool installed = installCartridge(cart, file.u8string(), "PicoGX: " + name, "");
@@ -1635,11 +1637,11 @@ bool EmuHost::launchPicoGx(const std::string& relative) {
     }
     if (!picoGx) picoGx = std::make_unique<PicoGX>();
     const std::string save = (std::filesystem::u8path(picoGxSd) / "saves" / (file.stem().u8string() + ".SAV")).u8string();
-    picoGx->launch(pages, save);
+    picoGx->launch(pages, save, blockBanks);
     picoGx->mapBlock = [this](const std::vector<Bytes>& banks) { if (emu && emu->memory) emu->memory->loadCartridge(banks); };
     emu->memory->picoGx = picoGx.get();
     picoGxLast = relative;
-    status = "PicoGX: launched " + name + (picoGx->large() ? " (" + std::to_string(pages.size() * 16) + " KB, 512 KB blocks)" : "");
+    status = "PicoGX: launched " + name + (picoGx->large() ? " (" + std::to_string(pages.size() * 16) + " KB, " + std::to_string(blockBanks * 16) + " KB blocks)" : "");
     return true;
 }
 

@@ -58,7 +58,8 @@ public:
     // The cartridge the Pico holds: every 16 KB page of the file, more than 32 for a large one.
     // Pages it does not have are empty.
     std::vector<Bytes> pages;
-    int block = 0;                    // the 512 KB block on the bus (0-2)
+    int block = 0;                    // the block on the bus (0-2 for blocks of 512 KB)
+    int blockBanks = BLOCK_PAGES;     // its pages: 32, or less for an XPR of smaller blocks (firmware 1.2.3)
     Mode mode = NORMAL;
     Bytes save = Bytes(SAVE_SIZE, 0);
     int writePos = 0;
@@ -70,10 +71,12 @@ public:
     std::function<void(const std::vector<Bytes>&)> mapBlock;
 
     // A new cartridge: its pages and its save file. The save is read if the file exists.
-    void launch(const std::vector<Bytes>& cartridgePages, const std::string& saveFile);
-    // The 32 pages of a block (empty pages past the end of the file).
+    void launch(const std::vector<Bytes>& cartridgePages, const std::string& saveFile, int banksPerBlock = BLOCK_PAGES);
+    // The 32 pages of the slot with a block in it (empty pages past the end of the file;
+    // after a smaller block come the file's next pages, as in GXMemory::selectXprBlock).
     std::vector<Bytes> blockPages(int which) const;
-    bool large() const { return (int)pages.size() > BLOCK_PAGES; }
+    bool large() const { return (int)pages.size() > blockBanks; }
+    int blockCount() const { return ((int)pages.size() + blockBanks - 1) / blockBanks; }
 
     // A cartridge read by the CPU on page `page` (A14-A18) at `offset` (A0-A13), whose ROM
     // byte is `value`. Answers the byte the bus carries.
@@ -120,6 +123,6 @@ private:
 
 // Splits a PicoGX cartridge file into 16 KB pages: a CPR's cbNN chunks (any NN, so more
 // than 32 for a large cartridge) or a raw .BIN image of 16 KB pages. Throws with a reason.
-std::vector<Bytes> picoGxPages(const Bytes& file);
+std::vector<Bytes> picoGxPages(const Bytes& file, int* blockBanks = nullptr);   // (blockBanks: an XPR's NBBK)
 
 } // namespace cpcse

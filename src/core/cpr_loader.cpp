@@ -334,15 +334,16 @@ Cartridge croCartridge(const CroGroup& group) {
 
 // XPR, the extended CPR. The layout is RASM's own writer (third_party/rasm/rasm.c, BUILDCPR
 // EXTENDED): "RIFF", its length, the form "CXME"; an "NBBK" chunk of 2 bytes, high byte first
-// (the banks in one 512 KB block: RASM writes 32, and the PicoGX 1.2.2 takes 32 only); then a
-// chunk a 16 KB bank, named 'C', 'X' and the bank number in two bytes, high byte first; other
-// chunks (REMU: symbols for ACE) are passed over. The 512 KB blocks past the first are chosen
-// as a PicoGX chooses them (picogx.h: a read of bank 0 at &3FFC-&3FFF).
+// (the banks in one block: RASM writes 32, "feel free to change the NBBK definition to benefit
+// any mapping (like slots of 8 ROM only)", its README; the PicoGX 1.2.3 takes smaller ones,
+// "folding less than 512kb blocks"); then a chunk a 16 KB bank, named 'C', 'X' and the bank
+// number in two bytes, high byte first; other chunks (REMU: symbols for ACE) are passed over.
+// The program picks the block with a read of bank 0 at &3FFF - block (GXMemory::xprBanks).
 bool isXpr(const Bytes& bytes) {
     return bytes.size() >= 12 && ascii(bytes, 0, 4) == "RIFF" && ascii(bytes, 8, 4) == "CXME";
 }
 
-std::vector<Bytes> xprPages(const Bytes& bytes, size_t maxPages) {
+std::vector<Bytes> xprPages(const Bytes& bytes, size_t maxPages, int* blockBanks) {
     if (!isXpr(bytes)) throw std::runtime_error("Not an XPR file (RIFF form \"CXME\").");
     const size_t end = std::min<size_t>(bytes.size(), 8 + (size_t)readU32LE(bytes, 4));
     std::vector<Bytes> pages;
@@ -354,7 +355,8 @@ std::vector<Bytes> xprPages(const Bytes& bytes, size_t maxPages) {
         if (c.id == "NBBK") {
             if (c.length != 2) throw std::runtime_error("The XPR's NBBK chunk is not 2 bytes.");
             const unsigned perBlock = (unsigned)bytes[c.start] << 8 | bytes[c.start + 1];
-            if (perBlock != 32) throw std::runtime_error("The XPR has NBBK " + std::to_string(perBlock) + "; only 32 (banks of a 512 KB block) is known.");
+            // 1 to 32; another value counts as 32 (the PicoGX 1.2.3: "NBBK ignored, keeping default fold")
+            if (blockBanks) *blockBanks = perBlock >= 1 && perBlock <= 32 ? (int)perBlock : 32;
             nbbk = true;
         } else if (c.id.size() == 4 && c.id[0] == 'C' && c.id[1] == 'X') {
             const size_t bank = (size_t)(uint8_t)c.id[2] << 8 | (uint8_t)c.id[3];
@@ -378,13 +380,13 @@ std::vector<Bytes> xprPages(const Bytes& bytes, size_t maxPages) {
 Cartridge parseCartridge(const Bytes& input) {
     const Bytes& bytes = input;
     if (isXpr(bytes)) {
-        // The whole XPR range: up to 256 banks (4 MB). More than 32: the slot keeps every bank
-        // and the program picks the 512 KB block (GXMemory::xprBanks).
-        std::vector<Bytes> pages = xprPages(bytes, 256);
+        // The whole XPR range: up to 256 banks (4 MB). More than one block: the slot keeps every
+        // bank and the program picks the block (GXMemory::xprBanks).
         Cartridge cart;
+        std::vector<Bytes> pages = xprPages(bytes, 256, &cart.blockBanks);
         cart.format = "XPR";
         cart.bankCount = (int)pages.size();
-        if (pages.size() <= (size_t)BANK_COUNT) {
+        if (pages.size() <= (size_t)BANK_COUNT && cart.blockBanks == BANK_COUNT) {
             cart.banks.assign(BANK_COUNT, Bytes{});
             for (size_t i = 0; i < pages.size(); i++) cart.banks[i] = std::move(pages[i]);
         } else cart.banks = std::move(pages);
@@ -408,7 +410,8 @@ Cartridge parseCartridge(const Bytes& input) {
         for (int bank = 0; bank < total; bank += 1) {
             banks[bank] = Bytes(bytes.begin() + bank * BANK_SIZE, bytes.begin() + (bank + 1) * BANK_SIZE);
         }
-        return { "RAW", banks, total };
+        Cartridge raw; raw.format = "RAW"; raw.banks = std::move(banks); raw.bankCount = total;
+        return raw;
     }
 
     int offset = 12;
@@ -422,7 +425,10 @@ Cartridge parseCartridge(const Bytes& input) {
         }
         if (isCbId(id)) {
             int bank = std::stoi(id.substr(2), nullptr, 10);
-            if (bank < BANK_COUNT) {
+            // More than 32: RASM's BUILDCPR LEGACY, a CPR of up to 1.5 MB (cb00 to cb95) in three
+            // 512 KB blocks, picked as an XPR's: &3FFF, &3FFE, &3FFD ("extended CPR", ACE and PicoGX).
+            if (bank < 96) {
+                if (bank >= (int)banks.size()) banks.resize((size_t)bank + 1);
                 Bytes content(BANK_SIZE, 0);
                 int copy = std::min(length, BANK_SIZE);
                 for (int k = 0; k < copy; k++) content[k] = bytes[offset + k];
@@ -433,7 +439,8 @@ Cartridge parseCartridge(const Bytes& input) {
     }
     int bankCount = 0; for (auto& b : banks) if (!b.empty()) bankCount++;
     if (bankCount == 0) throw std::runtime_error("The CPR contains no cbNN cartridge banks.");
-    return { "CPR", banks, bankCount };
+    Cartridge cart; cart.format = "CPR"; cart.banks = std::move(banks); cart.bankCount = bankCount;
+    return cart;
 }
 
 } // namespace cpcse

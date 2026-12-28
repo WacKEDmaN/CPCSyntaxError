@@ -18,7 +18,7 @@ files named here.
 | Disc drive recordings (`sounds/drive_*.wav`), "Amiga 600 floppy drive sounds" | cut and levelled | asie (opengameart.org) | CC0 1.0 | `sounds/CREDITS.txt` |
 | Key press recordings (`sounds/key_press*.wav`), "Single Key Press Sounds" | trimmed and levelled | eklee, qubodup (opengameart.org / freesound.org) | **CC Attribution 3.0** | `sounds/CREDITS.txt` |
 | ymfm (OPL family: the YMF278B / OPL4) | upstream 81aec25 | Aaron Giles | BSD 3-Clause | `third_party/ymfm/LICENSE` |
-| RASM | 3.3 (upstream 75f4e908) | Edouard BERGE | MIT | `third_party/rasm/LICENSE` |
+| RASM | 3.4.0 (upstream 849a89c), and one addition of ours | Edouard BERGE | MIT | `third_party/rasm/LICENSE` |
 | apultra (RASM cruncher) | as shipped with RASM | Emmanuel Marty | zlib | header of `third_party/rasm/apultra-master/src/*.h` |
 | LZSA (RASM cruncher) | as shipped with RASM | Emmanuel Marty | zlib | header of `third_party/rasm/lzsa-master/src/*.h` |
 | salvador (RASM cruncher) | as shipped with RASM | Emmanuel Marty | zlib | header of `third_party/rasm/salvador/src/*.h` |
@@ -57,4 +57,11 @@ along with the others.
   of their copyrighted material but retain that copyright; the game Burning Rubber on
   the cartridge remains the copyright of its owners. None of these are covered by
   CPCSyntaxError's MIT licence.
+- **The land of COAST FLYER** (`examples/ultraboost/disk_flight`, `examples/ultraboost/asm/flight_data.inc`):
+  runways, roads, buildings and places (c) OpenStreetMap contributors, under the Open
+  Database License (openstreetmap.org/copyright); this data stays under that licence.
+  Kinds of land: (c) ESA WorldCover project 2021 / contains modified Copernicus Sentinel
+  data (2021) processed by the ESA WorldCover consortium, CC BY 4.0, changed by us to a
+  coarser grid. Heights: the Mapzen / Tilezen terrain tiles (SRTM and others). The race
+  tracks of SPEEDWAY are from OpenStreetMap too. `docs/ultraboost/README.md` has the details.
 - No other software is included.
