@@ -146,6 +146,7 @@ int PicoGX::onRead(int page, int offset, int value, CroSwitchState* cro, bool cr
     // Bank 0 as the mode presents it. A read that is part of the contact sequence is a read
     // like any other here; a write mode's bytes from the closing sequence are taken back
     // when its stop arrives (writeMark).
+    const int beforeRead = writePos;
     if (bank0 && mode == SAVE_READ) answer = save[(size_t)(offset & 0x3fff)];
     else if (bank0 && mode == SAVE_WRITE && writePos < SAVE_SIZE) {
         recent[recentNext] = { writePos, save[(size_t)writePos] };   // for the stop to take back
@@ -167,7 +168,8 @@ int PicoGX::onRead(int page, int offset, int value, CroSwitchState* cro, bool cr
         else if (cro && mode == NORMAL && (number == 0x10 || number == 0x11)) cro->command(number);
         else if (bank0) command(number);
     } else if (address == CONTACT1) {
-        writeMark = mode == SAVE_WRITE ? writePos - (bank0 ? 1 : 0) : 0;
+        // At capacity CONTACT1 wrote nothing, so STOP must keep the final data byte.
+        writeMark = mode == SAVE_WRITE ? beforeRead : 0;
     }
 
     // A large cartridge: bank 0's last addresses choose the block: &3FFF the first, &3FFE the
