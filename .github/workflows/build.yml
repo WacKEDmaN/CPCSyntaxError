@@ -223,10 +223,12 @@ jobs:
           path: ${{ env.PKG }}
           retention-days: 14
 
+  # The macOS package has its own step: GitHub can take an hour or more to find a free Mac, and
+  # the other packages must not wait for it.
   release:
     name: Attach to the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux, flatpak, macos]
+    needs: [windows, linux, flatpak]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -235,6 +237,25 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Leave the macOS package to its own step
+        run: rm -f dist/*macos*
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+
+  release-macos:
+    name: Attach the macOS package to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos
+          path: dist
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
