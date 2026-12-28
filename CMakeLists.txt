@@ -15,6 +15,9 @@ project(CPCSyntaxError C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# C17 for the C files. GCC 15 and later take C23 when nothing is said, and there fmul and fdiv
+# (the Ultraboost's fixed-point functions) are names of <math.h>.
+set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
