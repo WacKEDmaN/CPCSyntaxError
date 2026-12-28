@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -47,14 +48,43 @@ std::vector<Bytes> PicoGX::blockPages(int which) const {
     return out;
 }
 
+// Stage beside the destination so a failed write or rename leaves the old save intact.
+// Exclusive creation also keeps concurrent instances from sharing a staging file.
+static bool replaceSave(const std::filesystem::path& path, const Bytes& data) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (path.has_parent_path()) fs::create_directories(path.parent_path(), ec);
+    if (ec || data.size() != PicoGX::SAVE_SIZE) return false;
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        fs::path temp = path;
+        temp += ".tmp" + std::to_string(attempt);
+#ifdef _WIN32
+        auto* file = _wfopen(temp.c_str(), L"wbx");
+#else
+        auto* file = std::fopen(temp.c_str(), "wbx");
+#endif
+        if (!file) {
+            if (errno == EEXIST) continue;
+            return false;
+        }
+        const bool written = std::fwrite(data.data(), 1, data.size(), file) == data.size();
+        const bool closed = std::fclose(file) == 0;   // includes flushing buffered writes
+        if (written && closed) {
+            fs::rename(temp, path, ec);
+            if (!ec) return true;
+        }
+        fs::remove(temp, ec);
+        return false;
+    }
+    return false;
+}
+
 void PicoGX::writeSaveFile() {
     if (savePath.empty()) return;
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::u8path(savePath).parent_path(), ec);
-    std::ofstream f(std::filesystem::u8path(savePath), std::ios::binary | std::ios::trunc);
-    if (f && f.write((const char*)save.data(), SAVE_SIZE)) {
+    const auto path = std::filesystem::u8path(savePath);
+    if (replaceSave(path, save)) {
         savesWritten++;
-        lastEvent = "save written to " + std::filesystem::u8path(savePath).filename().u8string();
+        lastEvent = "save written to " + path.filename().u8string();
     } else lastEvent = "could not write " + savePath;
 }
 
