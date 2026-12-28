@@ -9,6 +9,9 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.31.0:** the emulator **updates itself** from GitHub on Windows and Linux. You can switch the
+> check off. This version is the last one that you must download by hand.
+
 > **New in 0.30.0:** the **CPC Dandanator! Mini**, a cartridge with 512 KB of flash memory. Drop its
 > `.rom` file on the window and it starts.
 
@@ -464,6 +467,14 @@ Select the expansions in the **Expansions** menu or in the Settings window.
 - **Themes** (Window → Settings → Colours and themes): a colour for each part of the interface (all of
   Dear ImGui's colours and the program's own), five themes included, and your own themes as
   `.cpctheme` files.
+- **Updates**: once a day at most, at the start, the program asks GitHub for the latest release. It sends
+  nothing about you or your machine. When there is a newer version, a window shows what is new and can
+  download it. It is installed when you restart or close the emulator.
+  - To switch it off: **Window → Settings → Updates → Look for a new version at the start**.
+    **Help → Look for updates...** checks at any time.
+  - Settings, saved states and your own files stay. The files that an update replaces go to
+    `update/previous-<version>`.
+  - On macOS, in the Flatpak and in a source folder, it opens the page of the release instead.
 - **The command palette** (Ctrl+Shift+P): type part of a command's name and press Enter.
 - **Copy the screen** to the clipboard (Ctrl+Shift+C, or the File menu).
 - **Help → Keyboard shortcuts** lists every key of the program. You can change the keys there and

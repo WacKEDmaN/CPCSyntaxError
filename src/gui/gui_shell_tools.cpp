@@ -145,6 +145,7 @@ std::vector<GuiShell::PaletteCommand> GuiShell::paletteCommands() {
     }
     add("Window: all settings", "", [this] { openAllSettings(); });
     add("Help: keyboard shortcuts", "", [this] { showShortcuts = true; });
+    add("Help: look for updates", "", [this] { checkForUpdates(); });
     add("Help: about CPCSyntaxError", "", [this] { showAbout = true; });
     for (PaletteCommand& pc : c)                  // a key the user gave a command
         if (auto it = commandChords.find(pc.name); it != commandChords.end() && it->second) pc.keys = ImGui::GetKeyChordName(it->second);

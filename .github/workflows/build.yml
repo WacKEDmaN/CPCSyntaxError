@@ -93,11 +93,12 @@ jobs:
             "CPCSyntaxError for Linux (x86_64)." \
             "" \
             "It needs SDL2 and OpenGL from your distribution, for example:" \
-            "  Debian/Ubuntu: sudo apt install libsdl2-2.0-0 libgl1" \
-            "  Fedora:        sudo dnf install SDL2 mesa-libGL" \
+            "  Debian/Ubuntu: sudo apt install libsdl2-2.0-0 libgl1 libopengl0 curl" \
+            "  Fedora:        sudo dnf install SDL2 mesa-libGL libglvnd-opengl curl" \
             "  Arch:          sudo pacman -S sdl2" \
             "" \
             "Run ./cpcse from this folder. It finds roms/ and sounds/ beside it." \
+            "It uses curl and tar for its updates." \
             "cpcse.png is the program icon, for a desktop shortcut (Icon=)." > "pkg/$name/README-LINUX.txt"
           tar -C pkg -czf "$name.tar.gz" "$name"
           echo "PKG=$name.tar.gz" >> "$GITHUB_ENV"

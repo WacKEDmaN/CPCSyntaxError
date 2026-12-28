@@ -21,6 +21,7 @@
 #include "gui_logic.h"
 #include "gui_expansion.h"
 #include "devserver.h"
+#include "updater.h"
 #include "version.h"
 
 // DejaVu Sans Mono (Bitstream Vera licence: third_party/dejavu/LICENSE.txt)
@@ -88,7 +89,10 @@ GuiShell::GuiShell(EmuHost& h) : host(h), debugger(h) {
         { "Expansions", "win_set_expansions", false, false },
         { "External debugging", "win_set_dev", false, false },
         { "Colours and themes", "win_set_theme", false, false },
+        { "Updates", "win_set_updates", false, false },
     };
+    updater = std::make_unique<Updater>();
+    updater->current = CPCSE_VERSION;
     assembler = std::make_unique<AssemblerWindow>(host, debugger, browser, saver);
     assembler->showInDisassembly = [this](int a) { showInDisassembly(a); };
     cWindow = std::make_unique<AssemblerWindow>(host, debugger, browser, saver, AssemblerWindow::Language::C);
@@ -174,6 +178,7 @@ void GuiShell::loadSettings(const std::map<std::string, std::string>& ini) {
     str("csl_script", cslScript); str("csl_out", cslOut); str("csl_diskdir", cslDiskDir);
     str("lastdrop", lastDropPath); str("lastdrop_to", lastDropTarget);
     auto ci = ini.find("csl_crtc"); if (ci != ini.end()) cslCrtc = std::atoi(ci->second.c_str());
+    updater->loadSettings(ini);
     assembler->loadSettings(ini);
     cWindow->loadSettings(ini);
     basicWindow->loadSettings(ini);
@@ -185,6 +190,7 @@ void GuiShell::saveSettings(std::ostream& out) const {
     out << "layout_version=" << LAYOUT_VERSION << "\n";
     for (const auto& p : panels) out << p.iniKey << "=" << (p.open ? 1 : 0) << "\n";
     out << "statusbar=" << (showStatusBar ? 1 : 0) << "\n";
+    updater->saveSettings(out);
     out << "fullscreenpicture=" << (fullscreenPictureOnly ? 1 : 0) << "\n";
     out << "lastdrop=" << lastDropPath << "\nlastdrop_to=" << lastDropTarget << "\n";
     out << "timing_nops=" << (timingNops ? 1 : 0) << "\n";
@@ -381,6 +387,7 @@ void GuiShell::draw(const ShellFrameInfo& info) {
     // ...and so does the expansion port's probe
     else if (host.emu && host.emu->busProbe.enabled) { host.emu->busProbe.enabled = false; host.emu->busProbe.breakOn = 0; }
     windowAbout();
+    windowUpdate();
     if (showImGuiDemo) ImGui::ShowDemoWindow(&showImGuiDemo);
 
     browser.draw();
@@ -1340,6 +1347,7 @@ void GuiShell::menuHelp() {
     if (!ImGui::BeginMenu("Help")) return;
     ImGui::MenuItem("Keyboard shortcuts", nullptr, &showShortcuts);
     if (ImGui::MenuItem("Command palette", "Ctrl+Shift+P")) paletteOpen = true;
+    if (ImGui::MenuItem("Look for updates...")) checkForUpdates();
     ImGui::MenuItem("About CPCSyntaxError", nullptr, &showAbout);
     ImGui::MenuItem("Dear ImGui demo", nullptr, &showImGuiDemo);
     ImGui::EndMenu();
@@ -1708,7 +1716,8 @@ void GuiShell::windowMedia() {
 void GuiShell::windowSettings() {
     static void (GuiShell::* const sections[])(bool) = {
         &GuiShell::sectionVideo, &GuiShell::sectionAudio, &GuiShell::sectionInput,
-        &GuiShell::sectionExpansions, &GuiShell::sectionDevelopment, &GuiShell::sectionTheme };
+        &GuiShell::sectionExpansions, &GuiShell::sectionDevelopment, &GuiShell::sectionTheme,
+        &GuiShell::sectionUpdates };
     static_assert(sizeof(sections) / sizeof(sections[0]) == sizeof(SETTINGS_WINDOWS) / sizeof(SETTINGS_WINDOWS[0]),
                   "one section per settings window");
     for (size_t i = 0; i < sizeof(sections) / sizeof(sections[0]); i++) {

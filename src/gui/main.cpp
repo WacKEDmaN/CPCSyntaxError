@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -50,6 +51,7 @@
 #include "core/ultraboost.h"
 #include "core/machine_sounds.h"
 #include "gui_shell.h"
+#include "updater.h"
 #include "gui_widgets.h"
 #include "../core/monitor_model.h"
 #include "../core/monitor_renderer.h"
@@ -1053,6 +1055,13 @@ int main(int argc, char** argv) {
     shell.themeDir = homeDir() + "themes";       // the GUI's theme files (.cpctheme)
     shell.loadSettings(ini);
     shell.applyStyle();                         // after the settings: the saved interface size
+    if (char* base = SDL_GetBasePath()) {       // the program's own folder (not CPCSE_HOME: that is the settings')
+        std::string own = base;
+        SDL_free(base);
+        while (own.size() > 3 && (own.back() == '/' || own.back() == '\\')) own.pop_back();
+        shell.updater->folder = std::filesystem::u8path(own);
+        shell.updater->startCheck((long long)std::time(nullptr));
+    }
 
     // Apply persisted settings (before any boot, so applySettings picks them up).
     if (ini.count("romdir")) host.setRomDir(ini["romdir"]);
@@ -1784,6 +1793,12 @@ int main(int argc, char** argv) {
     SDL_GL_DeleteContext(gl);
     SDL_DestroyWindow(window);
     host.pads.close();
+    // A new version that is ready goes in now: the settings and the discs are saved.
+    std::string whyNot;
+    if (!shell.updater->finish(whyNot))
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "CPCSyntaxError",
+                                 ("The update was not installed: " + whyNot + ".\nYou still have the version that you had.").c_str(), nullptr);
     SDL_Quit();
+    if (shell.updater->restart && !shell.updater->startAgain()) return 1;
     return 0;
 }

@@ -152,7 +152,7 @@ elseif(UNIX)
   target_link_libraries(cpcse-core PUBLIC ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-  target_link_libraries(cpcse-core PUBLIC ws2_32 sapi ole32 uuid winmm)   # winmm: the host MIDI out (host_midi)
+  target_link_libraries(cpcse-core PUBLIC ws2_32 winhttp sapi ole32 uuid winmm)   # winmm: the host MIDI out (host_midi)
 endif()
 
 # --------------------------------------------------------------- SDL2
@@ -267,6 +267,8 @@ add_executable(cpcse
   src/gui/gui_debug_tools.cpp
   src/gui/disasm_export.cpp
   src/gui/gui_shell_tools.cpp
+  src/gui/gui_update.cpp
+  src/gui/updater.cpp
   src/gui/gui_shell_theme.cpp
   src/gui/gui_theme.cpp
   src/gui/gui_picogx.cpp

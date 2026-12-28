@@ -113,6 +113,8 @@ public:
     // ...and one after which draws MULTIPLY what is under them (the CRT effect's slot mask).
 
     bool quitRequested = false;
+    std::unique_ptr<class Updater> updater; // new versions from GitHub (main starts the check)
+    bool showUpdate = false;                   // its window (gui_update.cpp)
     bool mouseCaptureRequested = false;        // a click on a picture asks main to grab the mouse
     bool screenHovered = false;               // the mouse is over the emulated picture (Symbiface mouse)
     // Keys go to the CPC unless a debugger or assembler window has the focus.
@@ -162,6 +164,7 @@ private:
     std::unique_ptr<ExpansionPortWindow> expansionPort;
     std::unique_ptr<DevServer> dev;
     void sectionDevelopment(bool asMenu);   // Settings > External debugging (gui_panels.cpp)
+    void sectionUpdates(bool asMenu);       // Settings > Updates (gui_update.cpp)
     void sectionTheme(bool asMenu);         // Settings > Colours and themes (gui_shell_theme.cpp)
     // debugger tools (gui_debug_tools.cpp): watches, memory search, export as RASM source
     struct Watch { std::string expr; int type = 0; int last = -1; double changedAt = -10.0; };
@@ -302,10 +305,13 @@ private:
     void openAllSettings();
     // The settings sections' windows, in windowSettings()'s order.
     static constexpr const char* SETTINGS_WINDOWS[] = {
-        "Video settings", "Audio settings", "Input settings", "Expansions", "External debugging", "Colours and themes" };
+        "Video settings", "Audio settings", "Input settings", "Expansions", "External debugging", "Colours and themes", "Updates" };
     // A window to bring to the front as soon as it exists (it may be opened this frame).
     const char* focusWindowNextFrame = nullptr;
     void windowAbout();
+    void windowUpdate();                    // gui_update.cpp
+    void updateControls();
+    void checkForUpdates();
     void sectionRoms(bool asMenu);
     // the quick save slots: a grid of their pictures (the Snapshot window), or menu items
     void quickSlots(bool asMenu, bool save);
