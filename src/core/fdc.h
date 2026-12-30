@@ -110,6 +110,15 @@ public:
     // has given the end of the seek.
     struct Seek { bool busy = false, flag = false, recal = false; long long startAt = 0, doneAt = 0; int steps = 0, moved = 0, direction = 0, st0 = 0; };
     std::array<Seek, 2> seeks{};
+    // A seek not sensed yet follows the ID register. A READ or WRITE that ends at the end of
+    // the cylinder (EN: no TC on the CPC) leaves that register on the next cylinder, C + 1, and
+    // a drive whose SEEK or RECALIBRATE SENSE INTERRUPT STATUS has not yet given goes on
+    // seeking: once the result has been read, the head steps there by itself. The Benediction
+    // Coding Party 4 invitro loads its tracks this way, after one SEEK (roudoudou: "the FDC is
+    // changing track by itself"). AMSDOS senses every seek, so it never sees this. Deduced from
+    // that loader and the data sheet's C + 1 at the end of a cylinder; not read in the microcode.
+    int stepAfterResultUnit = -1, stepAfterResultTarget = 0;
+    void startSeek(int unit, bool recal, int target);
     std::array<bool, 2> wasReady{ false, false };
     std::array<long long, 2> insertedAt{ -(1LL << 40), -(1LL << 40) };   // a disc turns from when it went in
     long long lastPoll = 0;
