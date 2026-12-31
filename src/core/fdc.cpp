@@ -157,7 +157,7 @@ void UPD765A::reset() {
     // the heads stay where they are: a reset does not move them
     sectorIndex = 0; activeDriveIndex = 0; interrupts = { -1, -1 };
     stepRateMs = 12; headLoadMs = 4; headUnloadMs = 32; headLoadedUntil = -1;
-    seeks = {}; wasReady = { false, false };
+    seeks = {}; wasReady = { false, false }; stepAfterResultUnit = -1;
     pcn = { tracks[0], tracks[1] }; commandBusyUntil = -1;
     regC = regH = regR = regN = 0;
 }
@@ -254,6 +254,28 @@ void UPD765A::advanceCycles(int cycles) {
     }
 }
 
+// RECALIBRATE / SEEK: the head steps a track every SRT, the drive busy until the end has been
+// sensed. SEEK steps by the chip's own count (PCN); RECALIBRATE until the drive's track 0
+// sensor, 77 steps at most (EC). A drive not ready: no step, the end at once.
+void UPD765A::startSeek(int unit, bool recal, int target) {
+    const int driveIndex = unit & 1;
+    if (recal) target = 0;
+    Seek& s = seeks[(size_t)driveIndex];
+    s = Seek{};
+    s.flag = true; s.recal = recal; s.st0 = ST0_SE | (unit & 7);
+    const int away = recal ? -tracks[(size_t)driveIndex] : target - pcn[(size_t)driveIndex];
+    s.steps = std::abs(away); s.direction = away < 0 ? -1 : 1;
+    if (recal && s.steps > 77) { s.steps = 77; s.st0 |= ST0_AT | 0x10; }   // EC
+    if (recal) pcn[(size_t)driveIndex] = 0;
+    if (!ready(driveIndex)) { interrupts[(size_t)driveIndex] = s.st0 | ST0_AT | ST0_NR; return; }
+    interrupts[(size_t)driveIndex] = -1;
+    s.busy = true; s.startAt = now;
+    s.doneAt = quickSpinUp ? now : now + (long long)s.steps * stepRateMs * 1000;   // instant: there at once
+    if (traceFdc()) std::fprintf(stderr, "FDC            seek drive %d from %d to %d: %d steps, done at %lld\n",
+                                 driveIndex, tracks[(size_t)driveIndex], target, s.steps, s.doneAt);
+    machineSounds.steps(s.steps);
+}
+
 // The head's steps so far, one every SRT, and the end of the seek.
 void UPD765A::stepSeek(int d) {
     Seek& s = seeks[(size_t)d];
@@ -300,7 +322,15 @@ int UPD765A::read(int port) {
     }
     if (phase == RESULT) {
         int value = result.empty() ? 0xff : result.front(); if (!result.empty()) result.pop_front();
-        if (result.empty()) { phase = IDLE; headLoadedUntil = now + (long long)headUnloadMs * 1000; }
+        if (result.empty()) {
+            phase = IDLE; headLoadedUntil = now + (long long)headUnloadMs * 1000;
+            if (stepAfterResultUnit >= 0) {
+                // a seek not sensed yet follows the ID register to the next cylinder (fdc.h)
+                const int unit = stepAfterResultUnit;
+                stepAfterResultUnit = -1;
+                startSeek(unit, false, stepAfterResultTarget);
+            }
+        }
         return value;
     }
     // A read while a parameter is waited for is a transfer like any other: the chip takes &FF
@@ -502,6 +532,13 @@ void UPD765A::sectorCommand(int opcode) {
             if (resultTime >= 0) resultTime -= shift;
         }
     }
+    // The end of the cylinder with a seek on this drive not sensed yet: once the result has
+    // been read, the head goes on to C + 1 (fdc.h).
+    stepAfterResultUnit = -1;
+    if ((o.st1 & ST1_EN) && !(o.st1 & ST1_ND) && seeks[(size_t)d.driveIndex].flag && !seeks[(size_t)d.driveIndex].busy) {
+        stepAfterResultUnit = seeks[(size_t)d.driveIndex].st0 & 3;
+        stepAfterResultTarget = (o.c + 1) & 0xff;
+    }
     outcome = o;
     resultAt = resultTime;
     if (moved.empty()) { resultLater(o, resultTime); return; }
@@ -638,30 +675,12 @@ void UPD765A::execute() {
         return;
     }
     if (opcode == 0x07 || opcode == 0x0f) {
-        // RECALIBRATE / SEEK: the head steps a track every SRT, the drive busy until the end has
-        // been sensed. SEEK steps by the chip's own count (PCN); RECALIBRATE until the drive's
-        // track 0 sensor, 77 steps at most (EC). A drive not ready: no step, the end at once.
-        const int unit = paramOr(0, 0), driveIndex = unit & 1;
-        const bool recal = opcode == 0x07;
-        const int target = recal ? 0 : paramOr(1, 0) & 0xff;
-        Seek& s = seeks[(size_t)driveIndex];
-        s = Seek{};
-        s.flag = true; s.recal = recal; s.st0 = ST0_SE | (unit & 7);
-        const int away = recal ? -tracks[(size_t)driveIndex] : target - pcn[(size_t)driveIndex];
-        s.steps = std::abs(away); s.direction = away < 0 ? -1 : 1;
-        if (recal && s.steps > 77) { s.steps = 77; s.st0 |= ST0_AT | 0x10; }   // EC
-        if (recal) pcn[(size_t)driveIndex] = 0;
+        // RECALIBRATE / SEEK (startSeek)
+        startSeek(paramOr(0, 0), opcode == 0x07, paramOr(1, 0) & 0xff);
         // CB is still seen some 35 us after the last byte (recal_nr reads &90 then); the exact
         // time is not measured
         commandBusyUntil = now + 48;
         phase = IDLE;
-        if (!ready(driveIndex)) { interrupts[(size_t)driveIndex] = s.st0 | ST0_AT | ST0_NR; return; }
-        interrupts[(size_t)driveIndex] = -1;
-        s.busy = true; s.startAt = now;
-        s.doneAt = quickSpinUp ? now : now + (long long)s.steps * stepRateMs * 1000;   // instant: there at once
-        if (traceFdc()) std::fprintf(stderr, "FDC            seek drive %d from %d to %d: %d steps, done at %lld\n",
-                                     driveIndex, tracks[(size_t)driveIndex], target, s.steps, s.doneAt);
-        machineSounds.steps(s.steps);
         return;
     }
     if (opcode == 0x04) {
