@@ -4,6 +4,8 @@
 // sample at 48 kHz) and played at that time, 300 us late (SOUND_LAG): so sampled sound (a
 // volume register written thousands of times a second) keeps its timing.
 #include "sound.h"
+#include "film.h"
+#include "prog.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +28,7 @@
 #endif
 
 volatile bool sound_hdmi = true, sound_jingle_on = true;
+uint16_t sound_gain[VOLS] = { 128, 128, 128, 128, 128 };
 volatile bool sound_cpc_mix = true, sound_pc_mix = true;
 int16_t sound_ring[SOUND_RING][2];   // (2.7 ms: the vertical blank, 1.6 ms, sends none)
 volatile uint32_t sound_wr, sound_rd, sound_under;
@@ -340,9 +343,11 @@ static void UB_FAST(make_sample)(int16_t out[2]) {
     s_out = (sound_cpc_mix ? 0 : (int32_t)(a[0] + a[1] + a[2]) * 2) + (sound_pc_mix ? 0 : (int32_t)(r[0] + r[1] + r[2] + l[0] + l[1] + l[2]) * 4 / 3);
 #endif
     if (sound_cpc_mix) { L = (int32_t)(a[0] + a[1] / 2); R = (int32_t)(a[2] + a[1] / 2); }   // the CPC's: A left, B both, C right
+    L = L * sound_gain[VOL_AY] >> 7; R = R * sound_gain[VOL_AY] >> 7;
     if (sound_pc_mix) {                                                                      // PlayCity's
-        R += (int32_t)(r[0] + r[1] + r[2]) * 2 / 3;
-        L += (int32_t)(l[0] + l[1] + l[2]) * 2 / 3;
+        const int32_t g = sound_gain[VOL_PC] * 2 / 3;
+        R += (int32_t)(r[0] + r[1] + r[2]) * g >> 7;
+        L += (int32_t)(l[0] + l[1] + l[2]) * g >> 7;
     }
     if (jingle_ms != 0xFFFFFFFFu || tone_hz) {
         ay_sample(&chip[AY_CARD], c);
@@ -553,6 +558,8 @@ unsigned sound_host_make(uint32_t now, int16_t *out, unsigned max) {
         memset(o4, 0, sizeof o4);
         scope_begin();
         opl4io_block(o4, s_t + 8 * TICKS_PER_SAMPLE);
+        if (film_snd) film_sound(o4);
+        if (prog_snd) prog_sound(o4);
         for (unsigned k = 0; k < 8; k++, n++) {
             int16_t *const s = out + 2 * n;
             const int32_t o[2] = { (int32_t)((float)o4[k][0] * sound_host_opl4), (int32_t)((float)o4[k][1] * sound_host_opl4) };

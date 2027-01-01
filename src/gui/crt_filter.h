@@ -62,6 +62,10 @@ struct ScreenLook {
     // covers, mixed by how long each is on in it, so a colour that flickers every frame keeps
     // the same average (the eye's persistence) and does not drift. Only the window's picture.
     bool frameMix = true;
+    // The colour of each pixel spread over its neighbours, as a colour set shows it
+    // (CpcVideo::applyChromaBandwidth). Off: each pixel has its own ink's colour only, in the
+    // window and in saved pictures. The CPC's screen only.
+    bool colourSpread = true;
     bool crtEffect = false;      // the tube's pattern + bloom overlay
     float crtScanline = 0.5f;
     float crtBloom = 0.2f;

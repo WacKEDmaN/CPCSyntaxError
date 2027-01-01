@@ -46,6 +46,7 @@ bool bus_next_write(bus_write_t *w);    // core 1; every Z80 write, in order; fa
 void bus_irq_init(void (*handler)(void));   // core 1
 void bus_irq_ack(void);                 // (the handler's first line)
 void bus_irq_window(bool open);
+extern uint32_t bus_irq_more;               // other interrupts let in with the bus's (a bit each: v9990_bench.cpp's)
 extern volatile bool bus_irq_use;       // (false: the console's busbench, to compare)
 void bus_poll(void);                    // core 1; call often (pushes a waiting ROM switch)
 
@@ -54,6 +55,7 @@ void bus_poll(void);                    // core 1; call often (pushes a waiting 
 void bus_select_rom(const uint8_t *image);
 
 static inline void bus_set_read(uint8_t port, uint8_t value) { io_read_table[port] = value; }
+static inline uint8_t bus_get_read(uint8_t port) { return (uint8_t)io_read_table[port]; }
 
 // The USB console (firmware only): every state machine's state and FIFOs, the DMA channels,
 // the sticky FIFO error flags (cleared once shown), the record rings' fill

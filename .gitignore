@@ -27,6 +27,13 @@ imgui.ini
 # Your own Dandanator ROM files: other people's games
 /roms/[Dd]andanator/
 
+# The Ultraboost card's flash, as the emulator keeps it (it can hold your own WAD and saved games)
+ultraboost_flash.bin
+ultraboost_prog.bin
+*.wad
+*.WAD
+/examples/ultraboost/symbos/gen/
+
 # Editor / OS noise
 .vscode/
 .idea/

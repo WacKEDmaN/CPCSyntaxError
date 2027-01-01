@@ -1389,6 +1389,28 @@ const V9990Picture* EmuHost::v9990Picture() const {
     return p.width > 0 && p.height > 0 ? &p : nullptr;
 }
 
+void EmuHost::applyDrives() {
+    if (emu && emu->fdc) emu->fdc->configureDrives(driveKind, driveSide, driveSwap, driveReadyOn);
+}
+std::string EmuHost::driveSettings() const {
+    return std::string(DRIVE_TYPES[(size_t)driveKind[0]].id) + "," + DRIVE_TYPES[(size_t)driveKind[1]].id + "," +
+           std::to_string(driveSide[0]) + "," + std::to_string(driveSide[1]) + "," + (driveSwap ? "1" : "0") + "," + (driveReadyOn ? "1" : "0");
+}
+void EmuHost::setDriveSettings(const std::string& text) {
+    std::vector<std::string> f;
+    std::istringstream in(text);
+    for (std::string s; std::getline(in, s, ',');) f.push_back(s);
+    f.resize(6);
+    for (int d = 0; d < 2; d++) {
+        driveKind[(size_t)d] = std::max(0, driveKindFromId(f[(size_t)d]));
+        const std::string& s = f[(size_t)d + 2];
+        driveSide[(size_t)d] = s == "0" ? 0 : s == "1" ? 1 : -1;
+    }
+    driveSwap = f[4] == "1";
+    driveReadyOn = f[5] == "1";
+    applyDrives();
+}
+
 void EmuHost::applyTapeOptions() {
     if (!emu || !emu->tape) return;
     emu->tape->requireMotor = tapeFollowsMotor;
@@ -1397,6 +1419,7 @@ void EmuHost::applyTapeOptions() {
     emu->tape->instantLoad = tapeInstantLoad;
     emu->discInstant = discInstantLoad;          // (the disc's instant loading, set with the tape's)
     if (emu->fdc) emu->fdc->quickSpinUp = discInstantLoad;
+    applyDrives();
     emu->tape->fastLoadBaud = std::clamp(tapeFastBaud, (int)CPCTapeDrive::FAST_BAUD_MIN, (int)CPCTapeDrive::FAST_BAUD_MAX);
 }
 
@@ -3050,8 +3073,7 @@ int EmuHost::runFrame() {
         launchPicoGx(file);
     }
     framesRun++;
-    // the advanced CRT filter's signal stage spreads the colour itself
-    if (video) video->chromaSpread = !(cpcLook.crtFilter.enabled && cpcLook.crtFilter.signal);
+    applyDrives();
     timelineFrameStart();
     if (typedAt < typed.size() && emu->keyboard && !moviePlay_) {   // typeText's queue: a key at a time
         const char c = typed[typedAt];
@@ -3233,6 +3255,8 @@ void EmuHost::setRasterOverlay(bool on) {
 void EmuHost::render() {
     if (!video || !booted()) return;
     pictureChanged = true;
+    // the advanced CRT filter's signal stage spreads the colour itself
+    video->chromaSpread = cpcLook.colourSpread && !(cpcLook.crtFilter.enabled && cpcLook.crtFilter.signal);
     // The beam renderer covers only the classic monitor path; Plus/ASIC keeps the
     // legacy compositor (sprites etc.). beamMode suppresses render() only when the
     // beam is actually driving the frame.
@@ -3512,6 +3536,7 @@ bool EmuHost::saveMachineProfile(const std::string& path, bool withMedia, std::s
     f << "rom_amsdos=" << amsdosRomPath << "\n";
     for (const auto& r : expansionRoms)
         if (!r.path.empty()) f << "xrom_" << r.slot << "=" << r.path << "\n";
+    f << "drives=" << driveSettings() << "\n";
     // its expansions
     f << "m4=" << (m4Enabled ? 1 : 0) << "\n";
     f << "m4folder=" << m4Folder << "\n";
@@ -3646,6 +3671,7 @@ bool EmuHost::loadMachineProfile(const std::string& path, std::string& why, bool
     plusExpansionClassic = flag("plusexpansionclassic", true);
     keyboardRegion = str("region", "uk");
     joystickEnabled = flag("joystick", true);
+    setDriveSettings(str("drives", ""));
     m4Enabled = flag("m4", false);
     m4Folder = str("m4folder", m4Folder);
     m4LimitFlash256 = flag("m4limit256", false);

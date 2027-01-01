@@ -64,6 +64,13 @@ C_W_SPRITEX equ &E2
 C_W_PLANE   equ &E3
 C_W_SKYLAYER equ &E4
 C_W_SKYTEX  equ &E5
+C_W_COLOURS equ &E1
+C_PROG_OPEN equ &7A
+C_PROG_SHOW equ &7B
+C_PROG_KEY equ &7C
+C_PROG_STATUS equ &7D
+C_PROG_CTRL equ &7E
+C_PROG_PUT equ &7F
 C_W_OPTIONS equ &E6
 C_W_TINT    equ &E7
 C_W_DECAL   equ &ED

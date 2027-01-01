@@ -452,6 +452,7 @@ hardware\tools\ubcon.ps1 -List            # the serial ports, and the RP2350 dri
 | `v9990` | the V9990's registers |
 | `busbench` | made-up CPC I/O cycles, each byte written and read back 4 us later: wrong reads (should be 0) and how fast the card answers. Only with no CPC connected |
 | `psram` | tests the top 1 MB of the PSRAM (put back afterwards) |
+| `soak <0-3> <ms> <seed>` | long memory tests, up to 3 s each (run it again and again with another seed): 0 the flash, 1 the PSRAM read, 2 written and read, 3 short pieces of the flash copied to the PSRAM. Uses the last megabyte of card memory and what lies behind the first 8 MB of the flash |
 | `screen n [o]` | what the HDMI output shows: 0 the V9990, 1 the CPC's screen; o: 0 720x576 at 50 Hz, 1 640x480 at 60 Hz, 2 800x600 at 60 Hz, 3 1280x720 at 50 Hz, 4 the same with a short blanking (267 MHz, not 372), 5 1280x720 at 60 Hz, 6 720x576 at 60 Hz, 7 is 4 at 60 Hz; no o: as it is |
 | `aspect s [save]` | the picture's shape: 0 4:3 at the full height, 1 16:9 at the full width, 2 exact dots; `save` keeps it and the output in flash for every start |
 | `cfg [n v]` / `cfg save` | the card's settings (`\|CFG`): 0 output, 1 shape, 2 starts as, 3 the logo, 6 HDMI sound, 7 the jingle; `save` keeps them |
@@ -462,15 +463,28 @@ hardware\tools\ubcon.ps1 -List            # the serial ports, and the RP2350 dri
 | `song <hex address> <length>` / `song stop` / `song` | play a MOD, VGM or VGZ already in card memory (`wr` puts one there), stop it, or how it goes (the OPL4's share of core 1, and whether the YRW801 sample ROM is in the flash) |
 | `opl [0-8]` | the OPL4's cost with made-up loads |
 | `pctest [0-3]` | PlayCity and the PSG written through the bus's own path (the bus need not be wired): 1 a tune, 2 the heaviest load, 3 the tune at 1 MHz; 0 off |
-| `gfxtest n` | the V9990 with a colour picture, 1-6 (`hardware/test_screens/test_screens.png`) |
+| `gfxtest n` | the V9990 with a colour picture, 1-6 (`hardware/test_screens/test_screens.png`); 7, 8, 9 and 5 are SymbOS's four sizes: 384, 512, 768 and 1024 across |
 | `dviwatch` | since the last `dviwatch`: how low the HDMI's queue got (under 3 words: the picture is about to break up) and the pictures' times |
 | `cpctest` | draws a test picture through the CPC screen copy, as a CPC's writes would (inks, mode 1, four bars and a grid), for a bare module; ignores /RESET from then. `cpctest 2`: a full overscan screen (48 x 34 characters) with a red frame on its outermost dots. `cpctest 3` (after `cpctest`): a bar that moves a byte each CPC frame |
 | `cpctime` | how long the CPC picture's lines take to draw, in each mode (and how much of it is reading the copy in PSRAM) |
 | `dvistat` | the HDMI scan-out over a second: pictures a second, the last one's time, restarts after losing step, the interrupt's share of core 0 and the CPC lines drawn in it |
+| `live [0\|1\|2 [rows]]` | the V9990's rows made as they are sent: 0 where the mode needs it, given up if too slow (the default), 1 never given up, 2 in every mode, with a ring of no more than `rows` |
+| `engine [0\|1]` | the firmware's engine: 0 the normal one, 1 SymbOS's (README); without a number: which it is |
+| `place [0\|1]` | 1: the 3D part and the OPL4 swapped out after every command, with rubbish in their place, to show that each command brings back what it needs (slow); 0: as usual. Without a number: what is there, and how long a swap takes |
+| `film` | the film being shown: pictures, times, what was left out |
+| `pict` / `pict <place> <bytes>` | the picture (`PICTURE_*`): its size, times, longest piece of work and a sum of its dots; with numbers: decode a file that lies so many bytes behind the first 8 MB of the flash |
+| `prog` | the card program (README, card programs): pictures and times since the last `prog`, its stack, and where it went wrong if it did |
+| `prog run <what it is told>` / `prog stop` / `prog key <number> <0\|1>` | start it, end it, press and let go a key |
+| `vol` / `vol <ay\|pc\|fm\|wave\|pcm> <0-200>` / `vol save` | how loud each kind of sound is on HDMI, in per cent (settings 9 to 13); `save` keeps them in flash |
+| `prog store <0\|1> <bytes>` | then the bytes as they are: a program (0) or its data (1) into the flash, as `PROG_PUT` |
+| `crc` | a sum of the V9990's memory and one of card memory, to compare two runs |
+| `creset` | the coprocessor and the OPL4 as after the CPC's reset, with nothing on the bus |
 | `dvitest [n]` | a still test picture written once that nothing redraws: 1 bars, steps and fine stripes, 2 plain grey, 0 off. What still flickers or sparkles in it is the signal (wiring, cable, power), not the firmware |
 | `dvidrive m [f]` | the eight HDMI pads' drive (2, 4, 8 or 12 mA) and edges (f 1 = fast), until the next reset; 4 mA slow at start-up |
 | `bench` | times every kind of coprocessor command on the card, with the work each did (the emulator's timing model is fitted from it: `emulator-tests/fit_timing.py`); the last column is the flash cache's misses a call |
 | `load [ms]` | how core 0 shares its time: V9990, coprocessor, DVI lines |
+| `vbench [1\|2]` | the V9990's commands timed against a real one's, each checked; 16-colour desktop first (1: with the picture shown now, 2: and the coprocessor busy with a fractal). Changes the picture |
+| `vreplay <place> <words> [1]` | a recording of a CPC's V9990 accesses in the flash (its data area) played at the CPC's pace: wrong and late bytes, sound short, the VRAM's checksum (1: the coprocessor busy meanwhile) |
 | `dvitime` | one whole B1 picture drawn now (the V9990 set up as `\|GFX` does), and its time |
 | `memspeed` | the memories timed: PSRAM cached and uncached, SRAM, flash |
 | `boot` | restart into BOOTSEL, to flash new firmware |
@@ -528,7 +542,7 @@ the card hears the bus, even before any card port is used.
    PRINT HEX$(INP(&FF5F))             ' 55  = the card's ID
    PRINT INP(&FF57)                   ' 2   = ROM slots
    |UB                                ' the card's ROM answers
-   |COPRO                             ' the coprocessor: version 2.7
+   |COPRO                             ' the coprocessor: version 2.14
    |SCREEN,0:|GFX:|GBOX,20,20,100,60,&FC   ' the V9990 on HDMI, a yellow box
    ```
 

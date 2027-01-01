@@ -298,6 +298,9 @@ private:
     double fullscreenHintUntil = 0.0;
     bool fullscreenWas = false;
     void windowMachine();
+    void driveCombo(int d, const char* id);  // which drive it is
+    void sideCombo(int d, const char* id);   // its side switch
+    void driveSwitches();                    // the A/B switch and READY held on
     void windowMedia();                 // the media windows (MEDIA_WINDOWS), each dockable on its own
     // What is in the machine: a window each, tabbed together by default where "Media" was.
     static constexpr const char* MEDIA_WINDOWS[] = { "Discs", "Tape", "Cartridge", "Snapshot" };
@@ -530,6 +533,7 @@ private:
     void memoryHexContent();
     void chipTabsVideo();
     void chipTabsIo();
+    void discTab();                          // the disc controller and its drives
     float debuggerTopH = -1;
     int memTabRequest = -1;         // 0 Hex, 1 Map: brought to the front, then -1
     bool memMapShown = false;       // the Map tab was drawn (it records only then)

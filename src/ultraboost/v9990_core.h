@@ -25,7 +25,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <optional>
 #include <vector>
 
@@ -75,6 +74,7 @@ inline constexpr int V9990_VRAM_SIZE = 512 * 1024;
 int v9990TransformBx(int address);
 
 // 8.3 (p.17): the display mode, from P#7 MCS and R#6/R#7.
+extern bool rowAsked; extern const uint16_t* rowIs;   // renderLine15's row of 1024 dots left where it was made
 enum class V9990Mode { P1, P2, B0, B1, B2, B3, B4, B5, B6, B7, Standby };
 const char* v9990ModeName(V9990Mode mode);
 
@@ -125,6 +125,7 @@ public:
     bool mcs = false;                        // P#7 MCS: 1 = MCKIN
     int outputControl = 0;                   // P#F: the GFX9000's superimpose control
     bool outputControlWritten = false;       // a program has set P#F since the reset
+    void raise(int flag) { __atomic_fetch_or(&pendingIrq, flag, __ATOMIC_SEQ_CST); }   // (the card: from both cores)
     int pendingIrq = 0;                      // P#6: b2 CE, b1 HI, b0 VI
     int commandStatus = 0;                   // P#5 TR, BD, CE
     int borderX = 0;                         // R#53/54
@@ -168,6 +169,8 @@ public:
     // BMXL and BMLL -- each taking the time openMSX measured for it.
     struct Engine {
         int op = -1;                 // R#52's OP of the command running; -1 = none
+        uint32_t kept[2] = {};      // LMCM: the last four bytes of each half read, and where they are (one access to the card's PSRAM, not four)
+        const uint8_t* keptAt[2] = {};
         double nextUs = 0;           // when its last step ended (the next starts there)
         int x0 = 0, x = 0, y = 0, sx0 = 0, sx = 0, sy = 0;   // the rectangle walk (LMMM's source)
         int col = 0, row = 0, nx = 0, ny = 0;
@@ -179,10 +182,36 @@ public:
         int fetched = 0;             // CMMK: font bytes taken
         int lineStep = 0, lineErr = 0, lineMj = 0, lineMi = 0, searchEnd = 0;
         bool wantsByte = false;      // LMMC / CMMC: TR, waiting for the CPU's byte
-        std::deque<int> out;         // LMCM / POINT: bytes for the CPU (TR while any)
-        std::deque<int> readAhead;   // BMLL: source bytes read ahead of the writes
+        struct Bytes {               // (three at the most: no heap, a command starts in no time)
+            uint8_t v[4], n = 0;
+            bool empty() const { return !n; }
+            int front() const { return v[0]; }
+            void push_back(int b) { v[n++ & 3] = (uint8_t)b; }
+            void pop_front() { v[0] = v[1]; v[1] = v[2]; v[2] = v[3]; n--; }
+            void clear() { n = 0; }
+        };
+        Bytes out;                   // LMCM / POINT: bytes for the CPU (TR while any)
+        Bytes readAhead;             // BMLL: source bytes read ahead of the writes
     };
     Engine engine;
+    // The card: commands run as fast as it can, not in the V9990's time. The bytes of LMMC, CMMC and LMCM are done with the
+    // access itself, the rest by engineWork: about `work` words of VRAM (4 dots at 4 bits) at once; true while one runs
+    bool quick = false;
+#if !(defined(UB_DEVICE) && UB_DEVICE)
+    // The emulator's card: quick, but in the time the real card takes (v9990_timing.h): us for one unit of engineWork's `work`,
+    // asked before each run. 0: no time at all
+    double (*pace)(const V9990&, double& row) = nullptr;           // (row: what each row of it takes besides, us)
+#endif
+    bool engineWork(int work);
+    bool engineBusy() const { return engine.op >= 0 && !engine.wantsByte && engine.out.empty() && !engine.walkDone; }   // (not waiting for the CPU)
+    int portWrite(int id, int value);
+    bool small() const { return (engine.op == 2 || engine.op == 4) && engine.ny * (engine.nx + 16) <= 256; }   // (a letter: done with the write that starts it)
+    int portRead(int id);
+    int statusRest = 0;                      // P#5's other bits (the raster's), as core 0 last found them
+    int statusNow() const { return (commandStatus & 0x91) | statusRest; }
+    int outNext() const { return engine.op == 3 && engine.out.n > 1 ? engine.out.v[1] : -1; }       // LMCM: the byte after it, if it is there already
+    int outNow() const { return (engine.op == 3 || engine.op == 13) && !engine.out.empty() ? engine.out.front() : 0xff; }
+    double stepOf(int op) const { return stepUs(op); }              // a step of it on a real V9990, us
 
     // The raster: where the chip is.
     V9990Raster raster;
@@ -229,6 +258,46 @@ public:
     // the same at 16 bits, G5 R5 B5 as the V9990 has it: every colour kept (v9990_core.cpp)
     bool renderLine15(int visibleLine, uint16_t* dst, int width, const uint8_t* s0 = nullptr, const uint8_t* s1 = nullptr, int sbase = -1);
     int rowBase(int visibleLine, int* lineBytes) const;
+    // The row drawers twice from one source: these in flash, and copies (..E) in the SymbOS engine's SRAM (engine.h).
+    // Each ..T<E> is the source, and calls its own kind of the others
+    bool renderLine15E(int visibleLine, uint16_t* dst, int width, const uint8_t* s0, const uint8_t* s1, int sbase);
+    int rowBaseE(int visibleLine, int* lineBytes) const;
+    template <bool E> bool renderLine15T(int visibleLine, uint16_t* dst, int width, const uint8_t* s0, const uint8_t* s1, int sbase);
+    template <bool E> int rowBaseT(int visibleLine, int* lineBytes) const;
+    // the card's overlay (copro.h, OVERLAY): a picture of its own at 8 or 16 bits a dot, shown where a 4 bit
+    // image has the colour `key` inside x y w h (dots of the display, wherever R#17-20 scroll the image). renderLine15 puts them in, as overlayOrder says.
+    // Two more than there are slots, so that a change is whole: written into one not shown, then overlayNow says which (-1: none)
+    struct Overlay { int16_t x, y, w, h, stride; uint8_t key; bool twice, wide, image; uint8_t rows; const uint8_t* lo; const uint8_t* hi; };   // (small: this object is on the heap, and SRAM is short)
+    // rows > 0: a picture of colour numbers, `stride` dots across and so many rows, made w by h as it is drawn; lo: the dots, a byte each, hi: its
+    // 256 colours (16 bits, b15 0; the same for all such overlays). On the card only the SymbOS engine draws one
+    static uint32_t overlayStep(const Overlay& o) { return ((uint32_t)o.stride << 16) / (uint32_t)o.w; }
+    static constexpr int OVERLAYS = 8;
+    Overlay overlays[OVERLAYS + 2] = {};
+    volatile int8_t overlayNow[OVERLAYS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+    volatile uint8_t overlayMask = 0;                            // the slots on, a bit each
+    volatile uint8_t overlayAlone = 0;                           // the slots without the V9990's cursors over them: none are drawn while one is on
+    volatile uint32_t overlayOrder = 0x37654210;                 // the slots from front (b3-0) to back
+    // the rows of them brought into SRAM for the line being drawn (v9990_port.h: 8, ended by a from of null), or null
+    struct OverlayBytes { const uint8_t *from, *odd, *at; int bytes; };
+    const void* overlayRows = nullptr;
+    // the parts of o's row a line shows (where the image has its key), as words of each half: from, to, at most max of them
+    int overlayRuns(const Overlay& o, const uint8_t* group, const uint8_t* v0, const uint8_t* v1, uint16_t run[][2], int max) const;
+    int overlayRunsE(const Overlay& o, const uint8_t* group, const uint8_t* v0, const uint8_t* v1, uint16_t run[][2], int max) const;
+    // a 4 bit image row, 16 dots at a time: the one colour they are, or 16 (overlayRuns needs it)
+    void overlayGroups(const uint8_t* v0, const uint8_t* v1, uint8_t group[128]) const;
+    void overlayGroupsE(const uint8_t* v0, const uint8_t* v1, uint8_t group[128]) const;
+    template <bool E> void overlayGroupsT(const uint8_t* v0, const uint8_t* v1, uint8_t group[128]) const;
+    template <bool E> int overlayRunsT(const Overlay& o, const uint8_t* group, const uint8_t* v0, const uint8_t* v1, uint16_t run[][2], int max) const;
+    int overlayLine(int visibleLine) const { const int av = registers[16] >> 4, y = visibleLine - raster.topBorder + (av < 8 ? av : av - 16); return (registers[7] & 0x06) == 0x06 ? 2 * y + field : y; }
+    bool overlayAny() const { return overlayMask; }
+    // a 4 bit image row's dots as colours, the overlays in it (..E: the SymbOS engine's copy)
+    void compose(int visibleLine, int imageY, int scrollX, const uint8_t* v0, const uint8_t* v1, uint16_t* row, const uint16_t* lut) const;
+    void composeE(int visibleLine, int imageY, int scrollX, const uint8_t* v0, const uint8_t* v1, uint16_t* row, const uint16_t* lut) const;
+    template <bool E> void composeT(int visibleLine, int imageY, int scrollX, const uint8_t* v0, const uint8_t* v1, uint16_t* row, const uint16_t* lut) const;
+    // the two cursors on a display line, for the fast line drawers: their 32 dots each, the colour (0: the image's,
+    // turned over); cursorPut puts them on an output line
+    struct CursorLine { int x; uint32_t bits; uint32_t colour; bool eor; uint8_t entry; };
+    int cursorLine(int displayY, CursorLine out[2]) const; int lineCursors(int visibleLine, CursorLine out[2], bool index) const;
     // The coprocessor's fast dots: a bit-map mode with all 512K of VRAM (so a dot is one place:
     // logical y * width * bpp / 8 + x * bpp / 8, VRAM0 the even bytes, VRAM1 the odd). Its bits
     // a dot and image size; false: go through putDotPlain / getDot.
@@ -309,11 +378,23 @@ private:
     void startCommand(int opcode);
     void finishCommand();
     void writeCommandData(int value);
+    int dataFast(int value);
     int readCommandData();
     void movePointer(int opcode);
     double stepUs(int op) const;
     void runEngine(double untilUs);
     void engineStep();
+    // A run of dots at once (as the steps would, dot for dot). An image row as words, the left byte on top, wherever its bytes are
+    struct Row { uint8_t *p0, *p1; int step; int wm; bool half0, half1; };
+    bool rowAt(int x, int y, Row& r);
+    int engineRun(int steps);
+    int engineRunRare(int steps);
+    bool walkBy(int dots);
+    static uint32_t rowBits(const Row& r, int x, int bpp);
+    uint32_t keptBits(const Row& r, int x, int bpp);
+    void nextOut();
+    void readAhead();
+    void startRare(int opcode);
     bool walkNext();
     double commandLeftUs() const;
     int dotLogical(int x, int y) const;

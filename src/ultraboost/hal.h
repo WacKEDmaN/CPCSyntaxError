@@ -18,17 +18,25 @@ long long hal_now_cycles(void);
 // The V9990 core is used by both cores on the card: one lock around every use.
 void hal_v9990_lock(void);
 void hal_v9990_unlock(void);
+// core 0, for a moment (under a microsecond): no interrupt while it is held, so core 1 never waits for one to end
+uint32_t hal_v9990_lock_short(void);
+void hal_v9990_unlock_short(uint32_t irqs);
 
 // Card memory (8 MB PSRAM on the card): the coprocessor's Z-buffer, textures, MEM_READ/WRITE.
 // &000000-&07FFFF is the V9990's VRAM.
 uint8_t *hal_card_memory(void);
 uint32_t hal_card_memory_size(void);
+uint8_t *hal_card_private(uint32_t at);                   // the same through the cache, read and written, for a part nothing else looks at (film.c)
+void hal_card_private_end(void);                          // what was written so goes to the chip
+const uint8_t *hal_card_cached(uint32_t at, uint32_t n);   // the same through the chip's cache, only to be read, as it is now: for data read over and over while nothing writes it
 
 // The card's flash store: 1 MB at the end of flash, kept when the power is off. A read
 // gives where the bytes are; a write erases and programs whole 4K sectors (offset and
 // length multiples of 4K; the data in SRAM). Core 0.
 const uint8_t *hal_store_read(uint32_t offset);
 const uint8_t *hal_wave_rom(void);              // the OPL4's sample ROM (Yamaha's YRW801, 2 MB), or 0: none given
+uint8_t *hal_prog_flash(void);                  // the emulator's: the flash from &10000000 on as it is now, 16 MB and 8 bytes (prog.c). 0: none
+void hal_prog_write(uint32_t at, const void *data, uint32_t len);   // a card program's own flash (prog.c): 4K lines, whole 4Ks; data anywhere
 bool hal_store_write(uint32_t offset, const uint8_t *data, uint32_t len);
 
 // A DMA channel for SRAM, core 0; to or from card memory (PSRAM) the CPU does it at once instead: a

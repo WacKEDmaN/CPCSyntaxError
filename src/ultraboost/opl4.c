@@ -7,17 +7,14 @@
 //  - the envelopes move once a block of 8 samples, by what they would have moved in it, the gain going in a
 //    straight line across the block.
 #include "opl4.h"
+#include "sound.h"
 #include "scope.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
 
-#if defined(UB_DEVICE) && UB_DEVICE
-#include "pico.h"
-#define FAST(name) __not_in_flash_func(name)
-#else
-#define FAST(name) name
-#endif
+#include "engine.h"
+#define FAST(name) UB_OPL4(name)                // its own part of SRAM, which can be lent while the chip is silent (engine.h)
 #define N OPL4_BLOCK
 #define OUT_HZ 48000.0f
 #define FM_HZ  (33868800.0f / 684.0f)           // (an AdLib's or a Sound Blaster's: 49716, opl4_fm_rate)
@@ -27,9 +24,9 @@
 
 enum { ATTACK, DECAY, SUSTAIN, RELEASE, REVERB, OFF };
 
-static int16_t sine[1024];                      // +-32767
-static uint16_t exp64[64];                      // 2^(-i/64), Q15
-static uint32_t dec_fm[64], att_fm[64], dec_pcm[64], att_pcm[64];   // the envelope's move a block at each rate: down (Q16), attack's share (Q16)
+static UB_OPL4_DATA int16_t sine[1024];                      // +-32767
+static UB_OPL4_DATA uint16_t exp64[64];                      // 2^(-i/64), Q15
+static UB_OPL4_DATA uint32_t dec_fm[64], att_fm[64], dec_pcm[64], att_pcm[64];   // the envelope's move a block at each rate: down (Q16), attack's share (Q16)
 
 // ---------------------------------------------------------------- FM
 typedef struct {
@@ -42,9 +39,10 @@ typedef struct {
     uint8_t rate[4];
 } op_t;
 typedef struct { int32_t fb0, fb1; uint8_t alg, fb, pan, four; } fch_t;
-static op_t op[36];
-static fch_t fch[18];
-static uint8_t fr[512];
+static UB_OPL4_DATA op_t op[36];
+static UB_OPL4_DATA fch_t fch[18];
+static uint8_t fr[512];                         // (fr and pr, the registers, are always there: what is written while the chip is away)
+static volatile uint32_t away_n;                // how many were
 static uint32_t lfo_am, lfo_pm;                 // samples
 static uint32_t noise = 1;
 static float fm_hz = FM_HZ;
@@ -194,7 +192,7 @@ void FAST(opl4_fm_block)(int32_t out[N][2]) {
         if (c->pan & 1) for (int i = 0; i < N; i++) suml[i] += o[i];
         if (c->pan & 2) for (int i = 0; i < N; i++) sumr[i] += o[i];
     }
-    const int32_t l = mix_scale[mix_l_fm], r = mix_scale[mix_r_fm];
+    const int32_t v = sound_gain[VOL_FM], l = mix_scale[mix_l_fm] * v >> 7, r = mix_scale[mix_r_fm] * v >> 7;
     for (int i = 0; i < N; i++) {
         out[i][0] += (suml[i] > 32767 ? 32767 : suml[i] < -32768 ? -32768 : suml[i]) * l >> 11;
         out[i][1] += (sumr[i] > 32767 ? 32767 : sumr[i] < -32768 ? -32768 : sumr[i]) * r >> 11;
@@ -244,10 +242,11 @@ static void fm_channel(int n) {
     fm_op(2 * n); fm_op(2 * n + 1);
     if (c->four == 1) { fch[n + 3].four = 2; fm_op(2 * n + 6); fm_op(2 * n + 7); }
 }
-void opl4_fm_rate(float hz) { fm_hz = hz ? hz : FM_HZ; for (int n = 0; n < 18; n++) fm_channel(n); }
+void opl4_fm_rate(float hz) { fm_hz = hz ? hz : FM_HZ; if (place_out.opl4) { away_n++; return; } for (int n = 0; n < 18; n++) fm_channel(n); }
 void opl4_fm_write(unsigned reg, uint8_t v) {
     reg &= 0x1FF;
     fr[reg] = v;
+    if (place_out.opl4) { away_n++; place_opl4_want = 1; return; }
     const unsigned r = reg & 0xFF;
     if (reg == 0xBD) for (int i = 12; i < 18; i++) fm_op(i);   // (the drums' keys)
     else if (r == 0x08 || reg == 0x104 || reg == 0x105) for (int n = 0; n < 18; n++) fm_channel(n);
@@ -265,7 +264,7 @@ typedef struct {
     uint16_t tl, panl, panr;
     uint8_t fmt, state, key, rate[5];
 } pch_t;
-static pch_t pch[24];
+static UB_OPL4_DATA pch_t pch[24];
 static uint8_t pr[256];
 // the chip's 4 MB: Yamaha's sample ROM (2 MB) when the card has been given one, then sample RAM
 static const uint8_t *rom;
@@ -318,7 +317,7 @@ void FAST(opl4_pcm_block)(int32_t out[N][2]) {
         for (int i = 0; i < N; i++) { l += dl; r += dr; suml[i] += s[i] * (l >> 8) >> 17; sumr[i] += s[i] * (r >> 8) >> 17; }
         if (scope_live) { const int32_t g = (gl > gr ? gl : gr) >> 8; for (int i = 0; i < N; i++) s[i] = s[i] * g >> 17; scope_tap(SCOPE_PCM + (unsigned)n, s); }
     }
-    const int32_t l = mix_scale[mix_l_pcm], r = mix_scale[mix_r_pcm];
+    const int32_t v = sound_gain[VOL_WAVE], l = mix_scale[mix_l_pcm] * v >> 7, r = mix_scale[mix_r_pcm] * v >> 7;
     for (int i = 0; i < N; i++) { out[i][0] += suml[i] * l >> 11; out[i][1] += sumr[i] * r >> 11; }
 }
 void FAST(opl4_block)(int32_t out[N][2]) { opl4_fm_block(out); opl4_pcm_block(out); }
@@ -343,9 +342,18 @@ static void pcm_set(int n) {
     else if (!key && c->key && c->state != OFF) c->state = RELEASE;
     c->key = key;
 }
+static const uint8_t wave_to[5] = { 0x80, 0x98, 0xB0, 0xC8, 0xE0 };   // the registers a header sets
+static uint32_t wave_head(const uint8_t *q, int n) {
+    const uint32_t w = q[0x08 + n] | (q[0x20 + n] & 1u) << 8, bank = q[2] >> 2 & 7u;
+    return w >= 384 && bank ? 0x80000u * bank + (w - 384) * 12 : 12 * w;
+}
+static void wave_regs(uint8_t *q, int n) {      // (the registers alone)
+    const uint32_t h = wave_head(q, n);
+    const uint8_t *const d = opl4_mem(h);
+    if (d && opl4_mem(h + 11)) for (int i = 0; i < 5; i++) q[wave_to[i] + n] = d[7 + i];
+}
 static void pcm_wave(int n) {                   // a sample chosen: its 12-byte header
-    const uint32_t w = pr[0x08 + n] | (pr[0x20 + n] & 1u) << 8, bank = pr[2] >> 2 & 7u;
-    const uint32_t h = w >= 384 && bank ? 0x80000u * bank + (w - 384) * 12 : 12 * w;
+    const uint32_t h = wave_head(pr, n);
     pch_t *c = &pch[n];
     const uint8_t *d = opl4_mem(h);
     c->env = ATT_MAX;
@@ -357,8 +365,7 @@ static void pcm_wave(int n) {                   // a sample chosen: its 12-byte 
     c->end = 0x10000u - (uint32_t)(d[5] << 8 | d[6]);
     c->end = (c->end > 0xFFFFu ? 0xFFFFu : c->end) << 16;
     if (c->loop >= c->end) c->loop = c->end ? c->end - 65536u : 0;
-    static const uint8_t to[5] = { 0x80, 0x98, 0xB0, 0xC8, 0xE0 };
-    for (int i = 0; i < 5; i++) pr[to[i] + n] = d[7 + i];
+    for (int i = 0; i < 5; i++) pr[wave_to[i] + n] = d[7 + i];
 }
 void opl4_pcm_write(unsigned reg, uint8_t v) {
     reg &= 0xFF;
@@ -367,23 +374,44 @@ void opl4_pcm_write(unsigned reg, uint8_t v) {
     else if (reg == 0xF9) { mix_l_pcm = v & 7; mix_r_pcm = v >> 3 & 7; }
     else if (reg >= 0x08 && reg < 0xF8) {
         const int n = (int)(reg - 8) % 24;
+        if (place_out.opl4) {
+            if (reg < 0x20) wave_regs(pr, n);
+            away_n++; place_opl4_want = 1;
+            return;
+        }
         if (reg < 0x20) pcm_wave(n);
         pcm_set(n);
     }
 }
 
-void opl4_reset(void) {
-    memset(op, 0, sizeof op); memset(fch, 0, sizeof fch); memset(fr, 0, sizeof fr);
-    memset(pch, 0, sizeof pch); memset(pr, 0, sizeof pr);
+static uint8_t *volatile held;                  // the CPC's registers while a card program has the chip: FM's 512, the wave part's 256
+void opl4_bus_write(unsigned what, uint8_t v) {
+    uint8_t *const h = held;
+    if (!h) { if (what >> 9 & 1) opl4_pcm_write(what & 0xFF, v); else opl4_fm_write(what & 0x1FF, v); return; }
+    if (what >> 9 & 1) {
+        const unsigned reg = what & 0xFF;
+        h[512 + reg] = v;
+        if (reg >= 0x08 && reg < 0x20) wave_regs(h + 512, (int)reg - 8);
+    } else h[what & 0x1FF] = v;
+    away_n++;
+}
+static void chip_silent(void) {
+    memset(op, 0, sizeof op); memset(fch, 0, sizeof fch); memset(pch, 0, sizeof pch);
     for (int i = 0; i < 36; i++) { op[i].env = ATT_MAX; op[i].state = RELEASE; }
     for (int i = 0; i < 24; i++) { pch[i].env = ATT_MAX; pch[i].state = OFF; }
+}
+void opl4_reset(void) {
+    held = 0;
+    memset(fr, 0, sizeof fr); memset(pr, 0, sizeof pr);
+    pr[0xF8] = 0x1B;
     fm_hz = FM_HZ;
     mix_l_fm = mix_r_fm = 3; mix_l_pcm = mix_r_pcm = 0;   // (as the chip starts: F8 &1B, F9 &00)
+    if (place_out.opl4) { away_n++; return; }
+    chip_silent();
     for (int i = 0; i < 18; i++) fm_channel(i);
 }
-uint8_t opl4_pcm_read(unsigned reg) { return pr[reg & 0xFF]; }
-void opl4_init(const uint8_t *wave_rom, uint8_t *wave_ram, uint32_t wave_ram_size) {
-    rom = wave_rom; ram = wave_ram; ram_size = wave_ram_size;
+uint8_t opl4_pcm_read(unsigned reg) { const uint8_t *const h = held; return h ? h[512 + (reg & 0xFF)] : pr[reg & 0xFF]; }
+static void tables(void) {
     for (int i = 0; i < 1024; i++) sine[i] = (int16_t)(32767.0f * sinf(((float)i + 0.5f) * 6.2831853f / 1024.0f));
     for (int i = 0; i < 64; i++) exp64[i] = (uint16_t)(32767.0f * exp2f((float)-i / 64.0f));
     for (int r = 0; r < 64; r++) {              // the chip's steps a sample at rate r: (4 + r's low bits) / 8 x 2^(r / 4 - 11), on average
@@ -393,5 +421,57 @@ void opl4_init(const uint8_t *wave_rom, uint8_t *wave_ram, uint32_t wave_ram_siz
         const float left = inc < 16 ? 1.0f - inc / 16.0f : 0;
         att_fm[r] = (uint32_t)(65536.0f * (1.0f - powf(left, nf))); att_pcm[r] = (uint32_t)(65536.0f * (1.0f - powf(left, np)));
     }
+}
+void opl4_init(const uint8_t *wave_rom, uint8_t *wave_ram, uint32_t wave_ram_size) {
+    rom = wave_rom; ram = wave_ram; ram_size = wave_ram_size;
+    tables();
     opl4_reset();
+}
+// Its place given back (engine.c, core 0; the code is there, the data not): the chip as the registers now say. Core 1 may go
+// on writing them meanwhile (fr and pr alone, counted): then once more
+void opl4_back(void) {
+    tables();
+    for (;;) {
+        const uint32_t was = away_n;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        chip_silent();
+        for (int i = 0; i < 18; i++) fm_channel(i);
+        for (int n = 0; n < 24; n++) {
+            uint8_t keep[5];
+            for (int i = 0; i < 5; i++) keep[i] = pr[wave_to[i] + n];
+            pcm_wave(n);                        // (also where no key is down: one may come without a new sample)
+            for (int i = 0; i < 5; i++) pr[wave_to[i] + n] = keep[i];
+            pcm_set(n);
+        }
+        place_opl4_away(false);
+        if (away_n == was) return;
+        place_opl4_away(true);
+    }
+}
+bool opl4_held(void) { return held != 0; }
+void opl4_hold(uint8_t *at) {
+    if (held) return;
+    memcpy(at, fr, sizeof fr); memcpy(at + 512, pr, sizeof pr);
+    opl4_reset();
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    held = at;
+}
+void opl4_give_back(void) {
+    uint8_t *const h = held;
+    if (!h) return;
+    const bool lent = place_out.opl4;
+    if (!lent) place_opl4_away(true);           // (core 1 is not in it, and writes registers only)
+    uint32_t was;
+    do {
+        was = away_n;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        memcpy(fr, h, sizeof fr); memcpy(pr, h + 512, sizeof pr);
+        for (int i = 0; i < 9; i++) { fr[0xB0 + i] &= 0xDF; fr[0x1B0 + i] &= 0xDF; }
+        fr[0xBD] &= 0xE0;
+        for (int i = 0; i < 24; i++) pr[0x68 + i] &= 0x7F;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    } while (away_n != was);
+    held = 0;
+    mix_l_fm = pr[0xF8] & 7; mix_r_fm = pr[0xF8] >> 3 & 7; mix_l_pcm = pr[0xF9] & 7; mix_r_pcm = pr[0xF9] >> 3 & 7;
+    if (lent) away_n++; else opl4_back();
 }

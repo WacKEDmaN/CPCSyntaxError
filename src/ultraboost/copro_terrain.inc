@@ -37,7 +37,7 @@ static struct {
     bool smooth;                                // the colours are maps (WT_DRAW b0)
     uint32_t pal;                               // the palette's place
 } wt;
-static uint8_t wt_pal[16][8][4];                // kind, light, grain -> colour
+static UB_3D_DATA uint8_t wt_pal[16][8][4];                // kind, light, grain -> colour
 static bool wt_have;                            // a palette is in
 
 
@@ -400,7 +400,7 @@ static void wt_draw(int flags) {
 #define WS_F 128u
 static uint32_t ws_tab;                         // where the table is
 static uint16_t ws_n, ws_scan;                  // its blocks; the next one looked at
-static uint16_t ws_at[WS_SLOTS];                // the block in each slot (65535: none)
+static UB_3D_DATA uint16_t ws_at[WS_SLOTS];                // the block in each slot (65535: none)
 static uint8_t ws_nf[WS_SLOTS];
 static uint32_t ws_pend;                        // (the slot kept for the block asked for)
 typedef struct { int32_t x, y; int z, rad, range, form; } ws_t;
@@ -521,7 +521,7 @@ static uint32_t wt_a24(void) { uint32_t v = a8(); v |= (uint32_t)a8() << 8; retu
 static void wt_reset(void) {
     memset(&wt, 0, sizeof wt); memset(wt.key, 255, sizeof wt.key);
     wt_have = false; tp_far = 1.f;
-    ws_n = ws_scan = 0; memset(ws_at, 255, sizeof ws_at);
+    ws_n = ws_scan = 0;
 }
 static void wt_command(uint8_t op) {
     switch (op) {

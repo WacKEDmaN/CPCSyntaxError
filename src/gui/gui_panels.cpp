@@ -196,6 +196,11 @@ void GuiShell::sectionVideo(bool asMenu) {
         ImGui::SetTooltip("Each of the GFX9000's lines the same whole number of screen lines;\nits width follows the monitor's shape.");
     ImGui::Checkbox("Maintain aspect ratio", &look.maintainAspect);
     if (&look == &host.cpcLook) {
+        if (ImGui::Checkbox("Colour spread", &look.colourSpread) && host.paused) host.render();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A colour monitor spreads the colour of each pixel a little over the pixels beside it.\n"
+                              "Off: exact pixels. Each pixel has only the colour of its ink, on the screen,\n"
+                              "in saved screenshots, on the clipboard and in recordings.");
         ImGui::Checkbox("Mix frames to the refresh", &look.frameMix);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("The CPC sends 50 pictures a second. On a display that is not 50, 100, 150 or 200 Hz,\n"

@@ -48,7 +48,7 @@
 360 R%=0:|CCOS,128,@R%:T=R%=-255:N$="|CCOS 128 = -255":GOSUB 9000
 370 R%=0:|CATN,1,0,@R%:T=R%=64:N$="|CATN 1,0 = 64 (90 degrees)":GOSUB 9000
 380 PRINT "  (an Overflow message comes next)":R%=7:|CMUL,300,300,@R%:T=R%=7:N$="|CMUL overflow leaves R% alone":GOSUB 9000
-390 OUT &FF40,1:GOSUB 9300:A=INP(&FF42):B=INP(&FF42):T=A=2 AND B=7:N$="Coprocessor VERSION 2.7 (raw port)":GOSUB 9000
+390 OUT &FF40,1:GOSUB 9300:A=INP(&FF42):B=INP(&FF42):T=A=2 AND B=14:N$="Coprocessor VERSION 2.14 (raw port)":GOSUB 9000
 400 ' -- V9990 and the coprocessor's drawing, read back from VRAM
 410 |GFX:R%=0:|VGET,6,@R%:T=R%=&82:N$="|GFX: V9990 R#6 = &82 (B1, 8 bits)":GOSUB 9000
 411 |VGET,7,@R%:T=R%=0:N$="|GFX: 60 Hz (R#7 NTSC)":GOSUB 9000

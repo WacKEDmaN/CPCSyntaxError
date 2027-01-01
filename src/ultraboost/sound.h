@@ -22,6 +22,10 @@ UB_EXTERN_C_BEGIN
 #define SOUND_RATE 48000u
 #define SOUND_RING 128u                         // stereo samples (a power of two)
 
+// how loud each kind of sound is on HDMI, 128 as made (settings 9 to 13, in per cent there): the CPC's AY, PlayCity's two, the
+// OPL4's FM, its wave part, and what films and card programs play as samples
+enum { VOL_AY, VOL_PC, VOL_FM, VOL_WAVE, VOL_PCM, VOLS };
+extern uint16_t sound_gain[VOLS];
 extern volatile bool sound_hdmi;                // HDMI with sound (setting 6), else plain DVI
 extern volatile bool sound_jingle_on;           // the start-up jingle (setting 7)
 extern int16_t sound_ring[SOUND_RING][2];

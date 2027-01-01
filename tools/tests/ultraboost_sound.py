@@ -126,8 +126,9 @@ both, only = max(level["pc_both"]), max(level["pc_only"])
 check(only > 100 and abs(both - only) < 0.05 * only, "with a PlayCity fitted too, it is heard once, not twice (%d; PlayCity alone %d)" % (both, only))
 check(max(level["music"]) > 100, 'RUN"MUSIC", song 1 plays (level %d left, %d right)' % tuple(level["music"]))
 rate, sides = got["speedway"]
-p, l, r = pitch(sides[0], rate, 91), *level["speedway"]   # (F-number 960 in block 1: 90.7 Hz); the other cars are heard a little to one side
-check(abs(p - 91) <= 2 and l > 100 and abs(l - r) < 0.1 * l, "SPEEDWAY's engine idles on the OPL4: %d Hz (91), level %d left, %d right" % (p, l, r))
+p, l, r = pitch(sides[0], rate, 91), *level["speedway"]   # (F-number 960 in block 1: 90.7 Hz); the other cars are heard a little to one side,
+# and their phase against it is from the moment of the start: 540 to 730, the sides up to 11 % apart
+check(abs(p - 91) <= 2 and l > 100 and abs(l - r) < 0.15 * l, "SPEEDWAY's engine idles on the OPL4: %d Hz (91), level %d left, %d right" % (p, l, r))
 rate, sides = got["speedway_ay"]
 p, l, r = pitch(sides[0], rate, 108), *level["speedway_ay"]   # (period 580 at 1 MHz: 107.8 Hz, on the left)
 check(abs(p - 108) <= 2 and l > 2 * r, "and with S on the AY: %d Hz (108), level %d left, %d right" % (p, l, r))

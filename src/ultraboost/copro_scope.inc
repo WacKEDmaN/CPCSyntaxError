@@ -24,12 +24,15 @@ static sc_t *const sc = (sc_t *)(void *)(texv + SCOPE_BYTES);
 static volatile uint8_t sc_kind;                // 0: off
 static int16_t sc_ax, sc_ay, sc_aw, sc_ah;      // the area asked for (w 0: the viewport)
 static int sc_x, sc_y, sc_w, sc_h;              // this picture's
+static uint8_t sc_sf;                           // the SURFACE it was turned on in (0: the V9990's picture), and
+static uint32_t sc_sf_at;                       // where: it stays there, whatever is drawn elsewhere meanwhile
 static int sc_row = -1;                         // the next line; -1: a picture done
 static int sc_n, sc_cols, sc_rows, sc_head, sc_spec, sc_nb;
 static uint32_t sc_field;
 static uint32_t sc_us;                          // (the console's "scope": the last picture's time)
 
 static void scope_off(void) { if (sc_kind) { sc_kind = 0; sc_row = -1; scope_stop(); } }
+static void scope_leave(uint32_t col) { if (sc_sf && ((sc_sf_at >> 16) & ~1u) == col) scope_off(); }   // (its memory is given back)
 static void scope_on(int kind) {
     if (!sc_kind) {
         (void)copro_scratch();                  // (the texture copy forgotten: its memory is the scope's now)
@@ -39,6 +42,17 @@ static void scope_on(int kind) {
         sc_n = 0;
     }
     sc_kind = (uint8_t)kind; sc_row = -1;
+}
+// CMD_SCOPE. The same again changes nothing: a program may send it as often as it likes, to be sure it is still on
+static bool scope_set(int kind, int x, int y, int w, int h) {
+    if (!kind) { scope_off(); return true; }
+    if (kind > 3 || !fd_vram || fd_bpp < 8) return false;
+    if (sf_mode && w <= 0) { x = vpx0; y = vpy0; w = vpw; h = vph; }    // (the viewport is the next program's, later)
+    if (sc_kind == kind && sc_sf == sf_mode && (!sf_mode || sc_sf_at == sf_at) && sc_ax == x && sc_ay == y && sc_aw == w && sc_ah == h) return true;
+    sc_ax = (int16_t)x; sc_ay = (int16_t)y; sc_aw = (int16_t)w; sc_ah = (int16_t)h;
+    sc_sf = sf_mode; sc_sf_at = sf_at;
+    scope_on(kind);
+    return true;
 }
 
 // ---------------------------------------------------------------- the spectrum
@@ -255,7 +269,8 @@ static void sc_line(int y, uint8_t *run) {      // line y of the area
     }
 }
 // a turn: true, lines were written (or a picture worked out)
-static __attribute__((noinline)) bool scope_turn(void) {   // (in flash: inlined, 5K of it went into SRAM with copro_task)
+static bool scope_lines(void) {   // (in flash: inlined, 5K of it went into SRAM with copro_task)
+    place_3d();
     if (sc_row < 0) {
         const uint32_t f = v9990_field();
         if (f == sc_field) return false;
@@ -271,7 +286,7 @@ static __attribute__((noinline)) bool scope_turn(void) {   // (in flash: inlined
     else for (int k = 0; k < SC_STEP && sc_row < sc_h; k++, sc_row++) {
         uint8_t *const run = span_run;
         sc_line(sc_row, run);
-        for (int p = 0; p < (pg_double ? 2 : 1); p++) {
+        for (int p = 0; p < (pg_double && sc_sf == sf_mode ? 2 : 1); p++) {
             const int yy = sc_y + sc_row + p * PAGE_LINES;
             if (fd_bpp == 8) fd_run8(yy, sc_x, sc_x + sc_w - 1, run);
             else for (int x = 0; x < sc_w; x++) {   // G3 R3 B2 -> G5 R5 B5
@@ -284,5 +299,15 @@ static __attribute__((noinline)) bool scope_turn(void) {   // (in flash: inlined
     if (sc_row >= sc_h) { sc_row = -1; sc_us = us; }
     return true;
 }
+static __attribute__((noinline)) bool scope_turn(void) {
+    if (sc_sf == sf_mode && (!sf_mode || sc_sf_at == sf_at)) return scope_lines();
+    const uint8_t m = sf_mode; const uint32_t at = sf_at;   // another picture is drawn in now: back to the scope's for this turn
+    const bool two = pg_double;
+    sf_mode = sc_sf; sf_at = sc_sf_at; pg_double = false;
+    const bool did = scope_lines();
+    sf_mode = m; sf_at = at; pg_double = two;
+    resolve_viewport();
+    return did;
+}
 uint32_t copro_scope_us(void) { return sc_us; }
-void copro_scope(int kind) { sc_ax = sc_ay = 0; sc_aw = 256; sc_ah = 212; if (kind > 0 && kind < 4) scope_on(kind); else scope_off(); }
+void copro_scope(int kind) { sc_ax = sc_ay = 0; sc_aw = 256; sc_ah = 212; sc_sf = sf_mode; sc_sf_at = sf_at; if (kind > 0 && kind < 4) scope_on(kind); else scope_off(); }

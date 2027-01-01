@@ -70,12 +70,21 @@ target_sources(cpcse-core PRIVATE
   ${CPCSE_ULTRABOOST_FW}/opl4.c
   ${CPCSE_ULTRABOOST_FW}/opl4io.c
   ${CPCSE_ULTRABOOST_FW}/song.c
+  ${CPCSE_ULTRABOOST_FW}/film.c
+  ${CPCSE_ULTRABOOST_FW}/pict.c
+  ${CPCSE_ULTRABOOST_FW}/prog.c
+  ${CPCSE_ULTRABOOST_FW}/m33.c
+  ${CPCSE_ULTRABOOST_FW}/film_hot.c
+  ${CPCSE_ULTRABOOST_FW}/film_hot_e.c
+  ${CPCSE_ULTRABOOST_FW}/engine.c
   ${CPCSE_ULTRABOOST_FW}/cpcbus.c
   ${CPCSE_ULTRABOOST_FW}/splash_art.c
   ${CPCSE_ULTRABOOST_FW}/v9990_core.cpp
   ${CPCSE_ULTRABOOST_FW}/v9990_port.cpp
   ${CPCSE_ULTRABOOST_FW}/cpcvid.c)
 target_include_directories(cpcse-core PUBLIC ${CPCSE_ULTRABOOST_FW})
+# The card programs' processor: a multiplication and an addition are two, each rounded, as on the card
+set_source_files_properties(${CPCSE_ULTRABOOST_FW}/m33.c PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 # The card at its own speed: each coprocessor command takes the time the card's bench measured
 # (copro_timing.h). CPCSE_ULTRABOOST_FAST=1 at run time makes the card instant.
 target_compile_definitions(cpcse-core PUBLIC UB_TIMING_MODEL=1)

@@ -18,6 +18,7 @@
 //   &FF43 R STATUS    b0 BUSY, b1 READY, b2 OVF, b3 DIV0, b6 DATA (results waiting), b7 QFULL
 //   &FF44-&FF46 W     Z-buffer card-memory address (24 bit, LSB first)
 //   &FF47-&FF49 W     texture card-memory address (24 bit, LSB first)
+//   &FF4A R/W         a byte kept for programs that share the card (COPRO_P_LOCK)
 //
 // Results: see COPRO_FMT_*. A 16.16 value is a fixed-point number (value * 65536).
 //
@@ -35,6 +36,8 @@ UB_EXTERN_C_BEGIN
 #define COPRO_P_STATUS   0x3
 #define COPRO_P_ZBUF0    0x4
 #define COPRO_P_TEX0     0x7
+#define COPRO_P_LOCK     0xA    // reads what was last written (0 after a reset), nothing else: programs that take turns
+                                // with the card (SymbOS's) keep there whose turn it is (cpc/symbos/ubsym.inc)
 
 #define COPRO_ST_BUSY    0x01
 #define COPRO_ST_READY   0x02
@@ -55,7 +58,7 @@ UB_EXTERN_C_BEGIN
 // MEM_READ data is bytes, not numbers: always raw.
 
 #define COPRO_VERSION_MAJOR 2
-#define COPRO_VERSION_MINOR 7
+#define COPRO_VERSION_MINOR 14
 
 // System
 #define CMD_NOP             0x00
@@ -197,6 +200,101 @@ UB_EXTERN_C_BEGIN
 #define CMD_FRACTAL_VIEW    0xA7    // cx cy w (4 each, 16.16): the centre and width
 #define CMD_FRACTAL_PALETTE 0xAA    // which(1: 0 V9990, 1 canvas) n(1) inside(1), then n colours for
                                     // the escape counts (cycled)
+#define CMD_FRACTAL_IMAGE   0xBD    // address(3) w h(2 each) aspect(2: a dot's height over its width x 256)
+                                    // iterations(2) format(1): the picture into card memory (FRACTAL_PALETTE
+                                    // 1's colours, all of them): 0 a byte a dot, 1 two dots a byte (the left
+                                    // one high), 2 four dots a byte as the CPC's mode 1. MEM_READ fetches it.
+                                    // 3: FRACTAL_SMOOTH's colours at 16 bits, laid out as SURFACE's (256 dots a line, 512 or 1024: the
+                                    // first it fits in)
+// Drawing off the screen, for a picture that belongs in a window (SymbOS: the V9990 is its desktop)
+#define CMD_SURFACE         0x67    // address(3) mode(1): everything drawn from now on goes into card memory and
+                                    // the V9990 is left alone. 1: 256 dots a line at 8 bits (as |GFX), 2: 256 at 16
+                                    // (as |GFX,16), 3: 512 at 8, 4: 512 at 16, 5: 1024 at 8, 6: 1024 at 16; 256 lines. 0: the V9990 again (so does
+                                    // DRAW_RESET). The even bytes are at the address, the odd ones 256K after it (as
+                                    // in the V9990), 32K to 256K each, twice that with GFX_DBUF. The viewport: all of it
+#define CMD_PACK_COLOURS    0x68    // n(1, 1-16) then n colours (2 each, G5 R5 B5): what IMAGE_PACK's numbers look like
+#define CMD_IMAGE_PACK      0x69    // x y w h(2 each) address(3) format(1, FRACTAL_IMAGE's) dither(1): that part of the
+                                    // drawing into card memory, each dot the nearest of PACK_COLOURS' (dither: how far
+                                    // it may be pushed to mix two of them, 0 none, 64 usual). A 2 or 4 bit drawing's
+                                    // dots go as they are. Format 3: 24 bits a dot, B G R, as a .BMP file has them (up to 340
+                                    // dots wide a time). MEM_READ fetches it
+#define CMD_OVERLAY         0x6A    // slot(1) key(1) flags(1) x y w h(2 each) address(3): a drawing in card memory (laid
+                                    // out as SURFACE's) shown on HDMI over a V9990 picture of 4 bits a dot (SymbOS's
+                                    // desktop), with all its colours, wherever that picture has colour `key` (0-15)
+                                    // inside x y w h (dots of its display): what is in front of a window stays in
+                                    // front. flags b4: x and y are places in the V9990's image, not its display: it scrolls
+                                    // with it. b0: each dot twice across, b1: 16 bits a dot (else 8), b2: 512 dots a
+                                    // line (else 256), b3: the next commands wait until it is on screen (as GFX_FLIP).
+                                    // b5: 1024 dots a line (then not b2), b6: in front of the other slots from now on. Slots 0 to 7; two may
+                                    // have the same key: where both lie over one place the one in front shows (as the
+                                    // window over the other's: send b6 when a window comes to the front). Until b6: 0 in
+                                    // front, then 1 2 4 5 6 7, 3 at the back. key 255: that slot off; slot 255: all of them
+#define CMD_OVERLAY_NEW     0x6B    // -> slot(1), address(3): a slot of 0-2 for a program's window, the program's until
+                                    // OVERLAY_FREE, and 128K of each half of card memory for its drawings (two of 256 x 256
+                                    // at 16 bits: at the address and 64K after it); slot 255: none left. (Slot 3 is the
+                                    // desktop's: a picture behind everything, at &100000)
+#define CMD_OVERLAY_OPEN    0x6E    // mode(1, SURFACE's 1-6) drawings(1: 1 or 2) -> slot(1), address, address(3 each): as
+                                    // OVERLAY_NEW, with room for drawings of any size: a slot of 0-2, 4-7 (put in front of the
+                                    // others) and where its two drawings go (the same twice for one). 255: no slot, or not
+                                    // the room. At the most, two drawings each: 7 slots of 256 x 256 at 16 bits, 4 of 512
+                                    // or 1 of 1024 (and two of 512)
+#define CMD_OVERLAY_FREE    0x6C    // slot(1): given back, and off (255: all)
+#define CMD_OVERLAY_OWNERS  0x6F    // -> 8 bytes, slots 0 to 7: who has it, 255 nobody. Who is what port &FF4A's b6-0 said when
+                                    // OVERLAY_NEW or OVERLAY_OPEN gave it out (programs that take turns write their number there;
+                                    // 0: one that does not). For giving back the slots of a program that is gone. Slot 3: 255
+#define CMD_OVERLAY_GET     0x6D    // -> 1: they show (0: off, another mode, or the output cannot keep up)
+// Films (film.h; cpc/symbos/makefilm makes the files): the program sends the file's bytes, the card decodes the pictures, scales
+// them, shows each at its time and plays the sound. One at a time; the last megabyte of card memory (the OPL4's samples) is its
+#define CMD_FILM_OPEN       0x70    // -> number(1): a new film (one that was open is gone); 0: it cannot. Then FILM_DATA with the file from its start
+#define CMD_FILM_DATA       0x71    // count(2, up to 4000), then that many bytes of the file. Room for them: FILM_STATUS
+#define CMD_FILM_SHOW       0x72    // slot(1) mode(1, SURFACE's 2, 4 or 6) w h (2 each) address address (3 each): where its
+                                    // pictures go: w x h dots of two drawings (the same twice: one, drawn in as it is seen), in turn. slot: the
+                                    // overlay the program shows them with (255 none): it always has the finished one, whatever
+                                    // of the two OVERLAY is told. Addresses below 0x10000, the start
+                                    // of a row: the V9990's own picture, 256 dots across, 16 bits (mode 2), black around the film;
+                                    // the second the same, or 0x10000 more: two pictures, changed by its scroll registers
+#define CMD_FILM_CTRL       0x73    // what(1) value(3): 0 close it; 1 play (from the start it does); 2 pause; 3 the file has been
+                                    // sent to its end; 4 loudness 0-256; 5 go to picture `value`, a key picture: FILM_DATA goes on from its place;
+                                    // 6 its colours: 1 32768, 2 4096 (both dithered), 0 what the file says
+#define CMD_FILM_STATUS     0x74    // -> number(1) state(1: 0 none, 1 no picture yet, 2 filling up, 3 playing, 4 paused, 5 ended, 6 not a
+                                    // film; b7: FILM_SHOW's new size not drawn yet) room(2: x 256 bytes) picture pictures (3 each) width height, shape (x 1000), pictures
+                                    // in 100 s, pictures left out (2 each)
+// Pictures (pict.h): JPEG (progressive too), PNG, GIF (moving ones too), BMP. The program sends the file's bytes, the card decodes
+// them and draws any part at any size. One at a time, in the film's memory: opening one closes the film, and the other way round
+#define CMD_PICTURE_OPEN    0x75    // size(3, the file's; 0: not known, then a GIF does not move) -> number(1): 0 it cannot. Then PICTURE_DATA with the file from its start
+#define CMD_PICTURE_DATA    0x76    // count(2, up to 4000), then that many bytes. Room for them: PICTURE_STATUS
+#define CMD_PICTURE_DRAW    0x77    // mode(1, SURFACE's 2, 4 or 6) address(3) w h, x y w h, x y w h (2 each) colour(2): the
+                                    // drawing's first w x h dots are its (a line as long as the mode's); in it the second x y w h gets
+                                    // the third, a part of the picture (in its dots as they are kept: STATUS), smoothed and dithered to
+                                    // 15 bits; the rest is the colour. Done when STATUS's b7 is 0. Address below 0x10000: the V9990's
+                                    // own picture (mode 2). While there is no picture yet all of it is the colour
+#define CMD_PICTURE_CTRL    0x78    // what(1) value(3): 0 close it; 1 a moving one goes on; 2 it stops; 3 the file has been sent to its end
+#define CMD_PICTURE_STATUS  0x79    // -> 20 bytes: number, state (0 none, 1 no picture yet, 2 coming, 3 all there, 4 the file was
+                                    // cut short, 5 a moving one: DATA to its end all the same, 6 it cannot; b6 stopped, b7 a drawing is being
+                                    // made), room(2, x 256 bytes), width height (the file's, 2 each, the way up it is
+                                    // seen), width height (as it is kept: one too large is made smaller, 2 each), sort (1 JPEG, 2 progressive, 3 PNG, 4 GIF, 5 BMP),
+                                    // changes (counts up when there is more or something else to see: draw it again), per cent
+                                    // there, why it cannot (1 not a picture, 2 a sort it does not know, 3 too large, 4 damaged), pictures shown(2), 0(2)
+// Card programs (card_prog.h): code of its own in the card's flash, apart from the firmware, run by the card beside everything else
+#define CMD_PROG_OPEN       0x7A    // n(1), then n letters it is told -> 1; 0: none there (the one that ran is gone). It asks for engine 1
+#define CMD_PROG_SHOW       0x7B    // where its pictures go, scaled: as FILM_SHOW
+#define CMD_PROG_KEY        0x7C    // key down(1 each): a key pressed (1) or let go (0). The codes are the program's own
+#define CMD_PROG_STATUS     0x7D    // -> state(1: 0 none, 1 starting, 2 running, 3 it has ended, 4 it cannot, or went wrong) what is in the flash(1: b0 a program, b1 data)
+                                    // pictures(4) milliseconds since it was opened(4) 0(2)
+#define CMD_PROG_CTRL       0x7E    // what(1): 0 close it
+#define CMD_PROG_PUT        0x7F    // what(1) n(2), then n bytes: a program, or the data it reads, into the flash (over the one there)
+                                    // -> 1; 0: it cannot. 0 a program (n 4: its size), 1 the data (n 4: its size, up to 11008K): the one
+                                    // running is closed. 2: the next n bytes (up to 4000; every 4096 take some 60 ms, HDMI's picture
+                                    // is held meanwhile; what is there already is not written again). 3 (n 0): that was all -> 1 if
+                                    // every byte is there. Until then the old one is gone and the new one does not count
+// The firmware's engines: what the card has in the part of its fast memory that is not always the same
+#define CMD_ENGINE          0x4E    // which(1) -> wanted(1) now(1) room(1, KB of it left): 0 the normal one (everything the card does),
+                                    // 1 SymbOS's: every V9990 mode's rows are made as they are sent (HDMI's frame buffer
+                                    // is given up), by code in SRAM. 255: only ask. The change takes a few pictures: ask until now
+                                    // is what is wanted. Back to 0 by itself at the CPC's reset and when its own screen is asked for
+                                    // on HDMI (that needs the frame buffer: with it on, 1 is refused, wanted stays 0)
+#define CMD_FRACTAL_SMOOTH  0xBE    // n(1) cycle(2) then n colours (2 each, G5 R5 B5): on the V9990 in BD16,
+                                    // blended from one to the next, once round in `cycle` iterations; n 0: off
 // The canvas, copied to the CPC screen
 #define CMD_CANVAS_DIRTY    0xA8    // buf(1: b0 buffer, b1 compact) -> runs: offset(2) length(2) ..., then 0 0 0 0 (compact: see copro.c)
                                     // buf + 2: the compact list (copro.c canvas_dirty_compact):
@@ -439,6 +537,8 @@ UB_EXTERN_C_BEGIN
 #define CMD_W_SKYLAYER      0xE4    // n slot flags(1 each) turn hor vscale drift(2 each) par key(1 each)
 #define CMD_W_SKYTEX        0xE5    // the sky's layers that are on, behind everything
 #define CMD_W_OPTIONS       0xE6    // flags: b0 the haze worked out every 16 dots, not once a face; b1 BD16: the colours in commands are BD8 numbers
+#define CMD_W_COLOURS       0xE1    // first n(1 each), then n x BD16 colour(2: G5 R5 B5): what the 256 numbers of W_OPTIONS b1 are from now on,
+                                    // in textures and in every command that draws at 16 bits; n 0: the BD8 colours again (also DRAW_RESET). Before TEX_MIP
 #define CMD_W_TINT          0xE7    // colour amount(1 each): the viewport towards the colour
 #define CMD_W_DECAL         0xED    // x y z (2 each) nx ny nz (1 each, signed) hs(2) slot key: a mark on a wall
 #define CMD_W_GRID          0xEE    // first count (2 each): those faces filed by map cell
@@ -488,9 +588,22 @@ UB_EXTERN_C_BEGIN
 #define CMD_RT_STATUS       0x1F    // -> rows done (2: 65535 finished) us(4): the time so far
 #define CMD_RT_TARGET       0x29    // t: 0 the V9990, 1-3 the CPC canvas in mode 0-2, 4-6 both (canvas mode t-4)
 #define CMD_RT_PALETTE      0x2A    // mode, then 16 inks (firmware colour numbers 0-26; mode 1 uses 4, mode 2 2)
+// and scenes written as text, in the way of POV-Ray's language (copro_scene.inc): drawn by RT_DRAW from then on
+#define CMD_RT_SCENE        0x49    // address(3) length(2) clock(2: x 256) -> error(1: 0 none) line(2) place(2) objects(1) lights(1) n(1), n characters: the error in words
+#define CMD_RT_VIEW         0x4A    // aspect(2: a dot's height / its width x 256; 0: 256) yaw pitch (2 each, degrees, about what the camera looks at) zoom(2: x 256) bounces(1: 1-9)
+#define CMD_RT_PART         0x4B    // w h ox oy (2 each): the next RT_DRAW draws its x y w h as the part at ox, oy of a picture w x h dots large (any size)
+// and to edit one: what is where, in a view of it: V = view(1: 0 the camera's, 1 from above (x, z), 2 from in front (x, y), 3 from
+// the right (z, y)) x y w h (2 each: where it is drawn), and of the views 1-3 the middle cu cv (2 each) and dots a unit (2: x 16).
+// Lengths and places in hundredths. RT_VIEW's dots' shape
+#define CMD_RT_PICK         0x4C    // V dx dy (2 each: a dot of it, from its corner) plane(2) -> object(1: 0 on in the text's order, 128 on a light, 255 none), the
+                                    //   place on it x y z (2 each), and the dot's place x y z where the view 0 meets y = plane (the others: plane is what they do not show)
+#define CMD_RT_WIRE         0x4D    // V flags(1: 1 a grid of units, 2 only the picked, 4 lights and the camera) picked(1: as RT_PICK's, 255 none) colour, the picked's, the grid's (2 each): in lines
 
 void copro_reset(void);                         // core 1
+void copro_reset_3d(void);                      // core 0: the 3D part's share of it (engine.c)
+bool copro_idle_3d(void);                       // core 0: may the 3D part be swapped out now?
 bool copro_idle(void);                          // no command queued or running
+uint32_t copro_console_cmd(const uint8_t *c, uint32_t len, uint8_t *out, uint32_t max, uint32_t *n, void (*step)(void));   // the console's "cmd"
 void copro_mem_changed(void);                   // card memory written outside the copro: its SRAM copies dropped
 uint32_t copro_scope_us(void);                  // the scope's last picture: core 0's time
 void copro_scope(int kind);                     // (the console, core 0)
@@ -542,5 +655,6 @@ uint32_t copro_fractal_iters(void);   // iterations done so far (all fractals)  
 // the timing model (UB_TIMING_MODEL, the emulator): the DVI pictures core 0 would have finished
 uint32_t copro_tm_display_frame(void);
 bool copro_tm_active(void);
+bool copro_tm_core0_busy(void);
 
 UB_EXTERN_C_END

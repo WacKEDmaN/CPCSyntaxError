@@ -1514,12 +1514,12 @@ void GX4000::amsdosReadSectorTrap() {
     for (int i = 0; i < (int)sizeof(sign); i++)
         if (i != 1 && (memory->readMapped(0xc666 + i) & 0xff) != sign[i]) return;
     if (cpu->halted || !fdc || !hasFdc || cpu->e > 1) return;
-    const std::shared_ptr<Disk> disk = fdc->drives[(size_t)cpu->e];
-    if (!disk) return;
-    const int track = cpu->d, id = cpu->c;
-    if (track >= (int)disk->trackData.size() || disk->trackData[(size_t)track].empty() || !disk->trackData[(size_t)track][0]) return;
+    const int track = cpu->d, id = cpu->c, drive = fdc->driveOf(cpu->e);
+    if (track > fdc->lastTrack(drive)) return;
+    const std::shared_ptr<Track> on = fdc->trackAt(drive, 0, track);
+    if (!on) return;
     const Sector* found = nullptr;
-    for (const Sector& s : disk->trackData[(size_t)track][0]->sectors) {
+    for (const Sector& s : on->sectors) {
         if (s.r != id) continue;
         if (found) return;                               // the same ID twice: the controller decides
         found = &s;
@@ -1602,6 +1602,7 @@ void GX4000::amsdosTrap() {
     for (int d = 0; d < 2; d++) {
         const std::shared_ptr<Disk> disk = fdc->drives[(size_t)d];
         if (!disk) continue;
+        if (fdc->driveKind[(size_t)d] == DRIVE_NONE || fdc->driveSide[(size_t)d] == 1) return;   // (this reads side 0 only)
         const auto g = dskDetect(*disk);
         if (!g) continue;
         DskFs fs(disk, *g);

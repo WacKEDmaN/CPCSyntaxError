@@ -104,6 +104,13 @@ std::vector<GuiShell::PaletteCommand> GuiShell::paletteCommands() {
         add("Disc: insert into drive " + drive + "...", "", [this, d, drive] { browser.open("Insert disk " + drive, host.romDir, { ".dsk", ".edsk", ".hfe", ".ipf" }, [this, d](const std::string& p) { host.loadDiskFile(p, d); }); });
         add("Disc: eject drive " + drive, "", [this, d] { host.ejectDisk(d); });
     }
+    for (int d = 0; d < 2; d++)
+        for (int k = 0; k < DRIVE_KINDS; k++)
+            add(std::string("Drive ") + (char)('A' + d) + ": " + DRIVE_TYPES[(size_t)k].label, "", [this, d, k] { host.driveKind[(size_t)d] = k; });
+    for (int d = 0; d < 2; d++)
+        add(std::string("Drive ") + (char)('A' + d) + ": the other side of the disc", "", [this, d] { int& s = host.driveSide[(size_t)d]; s = s == 1 ? -1 : 1; });
+    add("Drives: swap A and B", "", [this] { host.driveSwap = !host.driveSwap; });
+    add("Drives: Ready always on (3.5\" PC drive), on or off", "", [this] { host.driveReadyOn = !host.driveReadyOn; });
     add("Disc: turbo loading on or off", "", [this] { host.discTurbo = host.discTurbo > 1 ? 1 : EmuHost::TAPE_TURBO_UNLIMITED; });
     add("Disc: instant loading on or off", "", [this] { host.discInstantLoad = !host.discInstantLoad; host.applyTapeOptions(); });
     add("Tape: insert...", "", [this] { browser.open("Insert tape", host.romDir, { ".cdt", ".tzx", ".tap", ".wav" }, [this](const std::string& p) { host.loadTapeFile(p); }); });

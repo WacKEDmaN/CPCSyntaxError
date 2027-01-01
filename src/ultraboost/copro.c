@@ -8,6 +8,7 @@
 #include "cpcvid.h"
 #include "dvi.h"                         // (DVI_OUTPUTS)
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -20,6 +21,10 @@
 #include "help_text.h"
 #include "splash.h"
 #include "song.h"
+#include "film.h"
+#include "pict.h"
+#include "prog.h"
+#include "engine.h"
 
 // UB_HOT: the innermost drawing loops run from SRAM. The XIP cache is shared by the flash (the
 // code) and the PSRAM (VRAM, the Z-buffer, textures): streaming those pushed the code out of the
@@ -196,6 +201,28 @@ static int fixed_len(uint8_t op) {
     case CMD_GFX_DBUF: return 1;
     case CMD_FRACTAL_ZOOM: return 5;
     case CMD_FRACTAL_DRAW: return 3;
+    case CMD_FRACTAL_IMAGE: return 12;
+    case CMD_SURFACE: return 4;
+    case CMD_PACK_COLOURS: return 1;                    // header (variable)
+    case CMD_IMAGE_PACK: return 13;
+    case CMD_OVERLAY: return 14;
+    case CMD_OVERLAY_NEW: case CMD_OVERLAY_GET: case CMD_OVERLAY_OWNERS: return 0;
+    case CMD_OVERLAY_FREE: case CMD_ENGINE: return 1;
+    case CMD_OVERLAY_OPEN: return 2;
+    case CMD_FILM_OPEN: case CMD_FILM_STATUS: return 0;
+    case CMD_FILM_DATA: return 2;                       // header (variable)
+    case CMD_FILM_SHOW: case CMD_PROG_SHOW: return 12;
+    case CMD_PROG_OPEN: return 1;                       // header (variable)
+    case CMD_PROG_KEY: return 2;
+    case CMD_PROG_STATUS: return 0;
+    case CMD_PROG_CTRL: return 1;
+    case CMD_PROG_PUT: return 3;                        // header (variable)
+    case CMD_FILM_CTRL: case CMD_PICTURE_CTRL: return 4;
+    case CMD_PICTURE_OPEN: return 3;
+    case CMD_PICTURE_DATA: return 2;                    // header (variable)
+    case CMD_PICTURE_DRAW: return 26;
+    case CMD_PICTURE_STATUS: return 0;
+    case CMD_FRACTAL_SMOOTH: return 3;                  // header (variable)
     case CMD_FRACTAL_PALETTE: return 3;                 // header (variable)
     case CMD_MODEL_DRAW: return 16;
     case CMD_MODEL_DEF: return 3;                       // header (variable)
@@ -264,8 +291,14 @@ static int fixed_len(uint8_t op) {
     case CMD_RT_DRAW: return 10;
     case CMD_RT_TARGET: return 1;
     case CMD_RT_PALETTE: return 17;
+    case CMD_RT_SCENE: return 7;
+    case CMD_RT_VIEW: return 9;
+    case CMD_RT_PART: return 8;
+    case CMD_RT_PICK: return 21;
+    case CMD_RT_WIRE: return 23;
     case CMD_TRI_PERSP: return 32;
     case CMD_W_VERTS: case CMD_W_FACES: return 3;       // header (variable)
+    case CMD_W_COLOURS: return 2;                       // header (variable)
     case CMD_W_SKY: return 4;                           // header (variable)
     case CMD_W_CAMERA: return 21;
     case CMD_W_DRAW: return 4;
@@ -294,16 +327,19 @@ static int var_header(int op) {
     case CMD_VMATH: return 4;
     case CMD_MODEL_UV: return 3;
     case CMD_W_VERTS: case CMD_W_FACES: return 3;
+    case CMD_W_COLOURS: return 2;
     case CMD_W_SKY: return 4;
     case CMD_W_PATH: return 4;
     case CMD_MAP_WRITE: return 3;
     case CMD_MAP_DIRS: return 1;
     case CMD_LIST_POKE: return 4;
-    case CMD_FRACTAL_PALETTE: return 3;
+    case CMD_FRACTAL_PALETTE: case CMD_FRACTAL_SMOOTH: return 3;
+    case CMD_PACK_COLOURS: case CMD_PROG_OPEN: return 1;
     case CMD_W_RAY: return 19;
     case CMD_W_PROJECT: case CMD_W_MODELS: case CMD_W_PARTS: case CMD_W_LINES: return 1;
     case CMD_W_RECOLOUR: return 2;
-    case CMD_HELP: return 3;
+    case CMD_HELP: case CMD_PROG_PUT: return 3;
+    case CMD_FILM_DATA: case CMD_PICTURE_DATA: return 2;
     default: return 0;
     }
 }
@@ -311,6 +347,9 @@ static uint32_t vmath_inputs(int fn, int d, uint32_t n);
 static uint32_t var_total(int op, const uint8_t *h) {
     switch (op) {
     case CMD_MEM_WRITE: return 5u + (uint32_t)(h[3] | h[4] << 8);
+    case CMD_FILM_DATA: case CMD_PICTURE_DATA: return 2u + (uint32_t)(h[0] | h[1] << 8);
+    case CMD_PROG_OPEN: return 1u + h[0];
+    case CMD_PROG_PUT: return 3u + (uint32_t)(h[1] | h[2] << 8);
     case CMD_FONT_WRITE: return 3u + (h[2] ? h[2] : 256u) * 8u;
     case CMD_SPR_ROW: return 3u + h[2];
     case CMD_GTEXT: return 11u + h[10];
@@ -326,10 +365,12 @@ static uint32_t var_total(int op, const uint8_t *h) {
     case CMD_W_SKY: return 4u + h[0] + h[1];
     case CMD_W_PATH: return 4u + h[3] * 10u;
     case CMD_FRACTAL_PALETTE: return 3u + h[1];
+    case CMD_FRACTAL_SMOOTH: return 3u + h[0] * 2u;
+    case CMD_PACK_COLOURS: return 1u + h[0] * 2u;
     case CMD_W_RAY: return 19u + h[18] * 8u;
     case CMD_W_PROJECT: return 1u + h[0] * 6u;
     case CMD_W_MODELS: return 1u + h[0] * 14u;
-    case CMD_W_RECOLOUR: return 2u + h[1] * 2u;
+    case CMD_W_RECOLOUR: case CMD_W_COLOURS: return 2u + h[1] * 2u;
     case CMD_HELP: return 3u + h[2];
     case CMD_W_PARTS: return 1u + h[0] * 8u;
     case CMD_W_LINES: return 1u + h[0] * 13u;
@@ -355,19 +396,32 @@ static uint32_t var_total(int op, const uint8_t *h) {
 // measured on the card (the console's "load"): a DVI line drawn from the V9990, with its
 // picture on (|GFX's B1, the fast line drawer: V9990::renderLine332) and off, and a V9990 step
 // between lines
-#define TM_DVI_LINE_ON_US   22.5                // (at 384 MHz, both B1 pages in SRAM: the console's "dvitime")
+#define TM_DVI_LINE_ON_US   21.9                // (at 384 MHz, both B1 pages in SRAM: the console's "dvitime")
 #define TM_DVI_LINE_OFF_US  2.8
-#define TM_V9990_STEP_US    1.92
+#define TM_V9990_STEP_US    1.0
 #define TM_IDLE_START_US    1.0                 // a command's start, the picture still (the main loop)
 // The HDMI scan-out interrupt's share of core 0 (the console's "dvistat"): the V9990's picture at
 // 720x576 (as when the bench ran: its times have it in), 640x480 and 800x600; the CPC's screen,
 // its lines drawn in the interrupt (24-26 us each, 14,400 a second, 17,400 at 800x600), at the
 // same three. Measured on the card (2026-11-29). Every command takes longer by the difference.
-#define TM_DVI_SHARE_BENCH  0.012
+#define TM_DVI_SHARE_BENCH  0.106               // (with the sound's packets in every line: 0.012 without, before them)
 static double tm_dvi_share(void) {
-    static const double cpc[DVI_OUTPUTS] = { 0.387, 0.366, 0.506, 0.571, 0.571, 0.688, 0.477, 0.688 }, v9990[DVI_OUTPUTS] = { 0.012, 0.022, 0.025, 0.087, 0.087, 0.10, 0.02, 0.10 };   // (2026-12-12)
+    static const double cpc[DVI_OUTPUTS] = { 0.387, 0.366, 0.506, 0.571, 0.571, 0.688, 0.477, 0.688 },
+        more_at[DVI_OUTPUTS] = { 0, -0.06, 0.08, 0.131, 0.131, 0.207, 0.05, 0.207 };     // (2026-12-12; the second 2027-01-01, against 720x576's: 6 and 7 by their lines a second)
     const unsigned o = cpcvid_output < DVI_OUTPUTS ? cpcvid_output : 0;
-    return cpcvid_screen ? cpc[o] : v9990[o];
+    if (cpcvid_screen) return cpc[o] + 0.046;                   // (its packets and lines' heads besides: 2027-01-01)
+    // the V9990's pictures by kind, each at 720x576 ("dvistat", 2027-01-01: the interrupt, and the rows made live outside it);
+    // the other outputs by their difference
+    const double more = more_at[o];
+    if (v9990_overlays_on()) return more + 0.31;                // 32768-colour windows on the 16-colour desktop
+    switch (v9990_depth()) {
+    case 0: return more + TM_DVI_SHARE_BENCH;                   // 256 colours
+    case 1: case 2: return more + 0.212;                        // 320 dots at 16 bits; by the palette
+    case 3: if (v9990_bits_per_dot() == 16) return more + 0.33; // 512 dots at 16 bits
+            if (v9990_bits_per_dot() == 8) return more + 0.57;  // YJK, YUV
+    }
+    const int w = v9990_across();                               // SymbOS's: 512 and 768 across; 384 and 1024
+    return more + (w < 500 || w > 1000 ? 0.344 : 0.248);
 }
 // The bench (copro_timing.h) ran at 384 MHz (2026-12-06); the firmware runs at SYS_CLOCK_KHZ
 // (main.c: 384 MHz). The table's times are scaled to that clock.
@@ -376,7 +430,8 @@ static double tm_dvi_share(void) {
 // A fractal row (FRACTAL_DRAW's job), from the card's "fbench" (2026-12-06, the five types at 64
 // and 256 iterations, within 6%): 0.31 us a dot, and an iteration 0.057 us (Mandelbrot, Julia,
 // Tricorn) or 0.081 us (Burning Ship, cubic: more to work out)
-#define TM_FRACTAL_ROW_US(cols, iters, type) (10.0 + 0.3145 * (cols) + ((type) == 2 || (type) == 4 ? 0.0805 : 0.0566) * (iters))
+static const double tm_fractal_us[5][2] = { { 0.47, 0.063 }, { 0.51, 0.0637 }, { 0.43, 0.088 }, { 0.43, 0.061 }, { 0.417, 0.0815 } };     // a dot, an iteration ("fbench", 2027-01-01)
+#define TM_FRACTAL_ROW_US(cols, iters, type) (10.0 + tm_fractal_us[(type) < 5 ? (type) : 0][0] * (cols) + tm_fractal_us[(type) < 5 ? (type) : 0][1] * (iters))
 static int tm_on = -1;                          // -1: not looked at yet
 static double list_us;                          // LIST_RUN: its commands' times, summed
 static long long tm_until;                      // hal_now_cycles (1/4 us): busy until then
@@ -420,6 +475,7 @@ static void tm_dvi(void) {                      // the DVI lines core 0 has had 
 }
 uint32_t copro_tm_display_frame(void) { tm_dvi(); return (uint32_t)(tm_lines / 240.0); }
 bool copro_tm_active(void) { return tm_enabled(); }
+bool copro_tm_core0_busy(void) { return tm_busy(); }          // (v9990_port.cpp: core 1 draws then)
 // a command just run: op, its first operand bytes, the work it did -> the card's time
 static uint16_t ws_n;                           // (copro_terrain.inc: the scenery's blocks)
 static double tm_cost(uint8_t op, const uint8_t *a, const copro_work_t *w) {
@@ -513,6 +569,8 @@ static double tm_cost(uint8_t op, const uint8_t *a, const copro_work_t *w) {
     if (op == CMD_MAP_MOVE || op == CMD_MAP_SIGHT || op == CMD_MAP_RAY) return 8.0;
     if (op == CMD_W_DECAL || op == CMD_WG_DEF) return 10.0 + 0.2 * w->mem;
     if (op == CMD_W_PCAMERA) return 26.5;          // (SPEEDWAY's replay: a place on a path and the camera)
+    if (op == CMD_RT_SCENE) return 100.0 + 1.0 * w->mem;       // (an estimate: loops read their text again)
+    if (op == CMD_IMAGE_PACK) return 20.0 + 0.25 * w->reads;   // (an estimate: not measured on the card yet)
     if (op == CMD_ZBUF_CLEAR && w->mem == 0) return 9.7;   // (the lazy clear: its rows emptied)
     double scale = 1.0;
     if (op == CMD_GTEXT && (a[9] & 15) >= 3) scale = 1.45;   // (big text: SPEEDWAY's replay, size 3)
@@ -583,12 +641,12 @@ static bool tm_due(uint32_t at) {
 }
 // The scope drew a few lines: the next command waits for it, results and STATUS don't (core 1 serves them)
 static bool tm_scope_busy(void) { return tm_enabled() && hal_now_cycles() < tm_scope; }
-static void tm_scope_us(double us) {
+static void tm_turn_us(double us) {             // (HDMI's share in it already: a card program's turn)
     if (!tm_enabled()) return;
-    us *= 1.0 / (1.0 - tm_dvi_share());
     tm_scope = hal_now_cycles() + (long long)(us * 4.0);
     tm_owed_us += us;
 }
+static void tm_scope_us(double us) { if (tm_enabled()) tm_turn_us(us / (1.0 - tm_dvi_share())); }
 // A Mandelbrot row just drawn: the card's time for it, from when the last work ended.
 static void tm_charge_us(double us) {
     if (!tm_enabled()) return;
@@ -606,6 +664,7 @@ static inline bool tm_due(uint32_t at) { (void)at; return true; }
 static inline void tm_charge_us(double us) { (void)us; }
 static inline bool tm_scope_busy(void) { return false; }
 static inline void tm_scope_us(double us) { (void)us; }
+static inline void tm_turn_us(double us) { (void)us; }
 #define TM_FRACTAL_ROW_US(cols, iters, type) 0.0
 #endif
 
@@ -645,6 +704,9 @@ void copro_reset(void) {
     canvas_new = true;
     ext_reset();
     late_reset();
+    engine_want = 0;
+    place_out.reset = 1;                        // (copro_reset_3d: core 0's)
+    bus_set_read(PORT(COPRO_P_LOCK), 0);
     publish();
 }
 
@@ -713,6 +775,7 @@ void UB_FAST(copro_write)(uint8_t p, uint8_t data) {
     case 0x7: tex_addr = (tex_addr & 0xFFFF00) | data; break;
     case 0x8: tex_addr = (tex_addr & 0xFF00FF) | (uint32_t)data << 8; break;
     case 0x9: tex_addr = (tex_addr & 0x00FFFF) | (uint32_t)data << 16; break;
+    case COPRO_P_LOCK: bus_set_read(PORT(COPRO_P_LOCK), data); break;
     default: break;
     }
     publish();
@@ -808,7 +871,7 @@ static int64_t UB_HOT(clamp64)(int64_t v, int64_t lo, int64_t hi) {
 static uint64_t UB_HOT(mag64)(int64_t v) { return v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v; }
 
 // an integer result; RAW: `bytes` long, signed or unsigned
-static void UB_HOT(out_int)(int64_t v, int bytes, bool is_signed) {
+static void out_int(int64_t v, int bytes, bool is_signed) {
     if (out_format == COPRO_FMT_INT) { res16((uint16_t)(int16_t)clamp64(v, -32768, 32767)); return; }
     if (out_format == COPRO_FMT_REAL) { res_real(v < 0, mag64(v), 0); return; }
     const int bits = bytes * 8;
@@ -878,16 +941,16 @@ static int64_t UB_HOT(fdiv)(int64_t a, int64_t b) {                      // 16.1
 }
 
 // |(x, y, z)| in 16.16: the squares are 32.32 (up to 3 * 2^62, fits 64 bits unsigned)
-static int64_t UB_HOT(vec_len)(int64_t x, int64_t y, int64_t z) {
+static int64_t vec_len(int64_t x, int64_t y, int64_t z) {
     const uint64_t sq = mag64(x) * mag64(x) + mag64(y) * mag64(y) + mag64(z) * mag64(z);
     return (int64_t)isqrt64(sq);
 }
 
-static void UB_HOT(push_matrix)(const int64_t m[4][4]) {
+static void push_matrix(const int64_t m[4][4]) {
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) out_fix(m[r][c]);
 }
 
-static void UB_HOT(rot_matrix)(int axis, uint8_t angle) {
+static void rot_matrix(int axis, uint8_t angle) {
     const int64_t c = (int64_t)sin_table[(angle + 64) & 0xFF] * 256;  // -255..255 -> 16.16
     const int64_t s = (int64_t)sin_table[angle] * 256;
     int64_t m[4][4] = { { FP_ONE, 0, 0, 0 }, { 0, FP_ONE, 0, 0 }, { 0, 0, FP_ONE, 0 }, { 0, 0, 0, FP_ONE } };
@@ -957,8 +1020,19 @@ static inline bool fd_slow(void) {             // the old way everywhere (the A/
     return false;
 #endif
 }
+// SURFACE: the picture everything draws into, in card memory (sf_mode 0: the V9990's)
+static uint8_t sf_mode;
+static uint32_t sf_at;
+static __attribute__((noinline)) void fd_surface(void) {   // laid out as VRAM is, so all that follows is the same
+    fd_vram = mem_ptr_nz(sf_at); fd_fast = 0; fd8 = 0;
+    fd_bpp = (sf_mode & 1) ? 8 : 16;
+    const int w = 256 << ((sf_mode - 1) >> 1);
+    fd_lb = w * fd_bpp / 8; fd_wm = w - 1; fd_hm = 0x80000 / fd_lb - 1;
+    fd8_row = (uint32_t)fd_lb >> 1;
+}
 static inline __attribute__((always_inline)) void fd_resolve(void) {
     int b = 8, w = 256, h = 2048;
+    if (sf_mode) { fd_surface(); return; }
 #if !(defined(UB_DEVICE) && UB_DEVICE)
     if (fd_off < 0) { const char *e = getenv("CPCSE_ULTRABOOST_SLOWDOTS"); fd_off = e && *e && *e != '0'; }
     if (fd_off) { fd_vram = 0; return; }
@@ -1019,6 +1093,11 @@ static inline unsigned c8_16(unsigned c) {
     return (g << 2 | g >> 1) << 10 | (r << 2 | r >> 1) << 5 | (b << 3 | b << 1 | b >> 1);
 }
 static inline unsigned c16_8(unsigned c) { return (c >> 12 & 7) << 5 | (c >> 7 & 7) << 2 | (c >> 3 & 3); }    // (c8_16's own back exactly)
+// W_COLOURS: a program's own 256 colours for those numbers (0: the BD8 ones), in card memory: 2 bytes each, then
+// spread out as e16_c8 is (4 each)
+#define C8_MEM 0x62F000u
+static const uint16_t *c8_pal;
+static __attribute__((noinline)) unsigned c8_col(unsigned c) { return c8_pal ? c8_pal[c & 255] : c8_16(c); }   // (from flash: SRAM has no room to have it in each place)
 static void UB_HOT(put_strided)(uint8_t *dst, const uint8_t *src, int step, int n);
 static __attribute__((noinline)) void fd_span16(int y, int x0, int x1, unsigned c) {
     const uint32_t l = (uint32_t)(y & fd_hm) * (uint32_t)fd_lb + (uint32_t)x0 * 2u;
@@ -1038,7 +1117,7 @@ static __attribute__((noinline)) void fd_run8_16(int y, int x0, int x1, const ui
     const uint32_t runs = copro_work.spans;
     for (int x = x0; x <= x1; x += 64) {
         const int n = x1 - x + 1 < 64 ? x1 - x + 1 : 64;
-        for (int i = 0; i < n; i++) t[i] = (uint16_t)c8_16(col[x - x0 + i]);
+        for (int i = 0; i < n; i++) { const uint8_t c = col[x - x0 + i]; t[i] = c8_pal ? c8_pal[c] : (uint16_t)c8_16(c); }
         fd_run16(y, x, x + n - 1, t);
     }
     copro_work.spans = runs + 1;
@@ -1047,7 +1126,7 @@ static void UB_NOLIB UB_HOT(fd_span)(int y, int x0, int x1, unsigned c) {
     if (x0 > x1) return;
     copro_work.dots += (uint32_t)(x1 - x0 + 1);
     copro_work.spans++;
-    if (fd_bpp == 16) { fd_span16(y, x0, x1, c8_on ? c8_16(c) : c); return; }
+    if (fd_bpp == 16) { fd_span16(y, x0, x1, c8_on ? c8_col(c) : c); return; }
     if (fd_bpp != 8) { for (int x = x0; x <= x1; x++) fd_put(x, y, c); return; }
     if (fd8 && x1 - x0 < 24) {                  // short, in SRAM (fd8): a byte at a time
         const uint32_t yy = (uint32_t)(y & fd_hm) * fd8_row;
@@ -1100,7 +1179,7 @@ static inline void wput_raw(int x, int y, unsigned c) {     // (raw: the mode's 
     if (fd_vram) fd_put(x, y, c); else v9990_put_dot(x, y, c);
 }
 static inline unsigned wget_raw(int x, int y) { copro_work.reads++; return fd_vram ? fd_get(x, y) : v9990_get_dot(x, y); }
-static inline void wput(int x, int y, unsigned c) { wput_raw(x, y, c8_on && fd_bpp == 16 ? c8_16(c) : c); }
+static inline void wput(int x, int y, unsigned c) { wput_raw(x, y, c8_on && fd_bpp == 16 ? c8_col(c) : c); }
 static inline unsigned wget(int x, int y) { const unsigned c = wget_raw(x, y); return c8_on && fd_bpp == 16 ? c16_8(c) : c; }
 // (vpx0 vpy0 vpw vph: the viewport, resolved for this command. In ub_hs)
 // the viewport and the image, as one rectangle (resolve_viewport): x - clip_x < clip_w, ...
@@ -1114,7 +1193,7 @@ static uint8_t *zb_base, *tx_base;               // the Z-buffer, the v7 texture
 // when its card memory is written (MEM_WRITE, ZBUF_CLEAR, any mem_wr8). Not copied: a texture in
 // VRAM, or one the copro's own areas (fonts to texture slots), or the Z-buffer, reach into.
 #define TEXV_MAX 16384u
-static uint8_t texv[TEXV_MAX] __attribute__((aligned(4)));   // (shared with texs_fast's copy: texc)
+static UB_3D_DATA uint8_t texv[TEXV_MAX] __attribute__((aligned(4)));   // (shared with texs_fast's copy: texc)
 static void texc_forget(void);
 static void scope_off(void);                    // (copro_scope.inc: the scope has this memory while it is on)
 static uint32_t texv_lo, texv_hi;               // the card memory copied, [lo, hi); hi 0: none
@@ -1136,10 +1215,10 @@ static inline void zr_mark(int c0, int c1, int r) {
 // just empties the rows; Z-tested drawing reads only the written part (zc_load) and widens it as
 // it writes, filling any gap it leaves with 0xFFFF (zv_extend), so each row's part stays one run.
 #define ZV_ROWS 512
-static int16_t zv_l[ZV_ROWS], zv_r[ZV_ROWS];
+static UB_3D_DATA int16_t zv_l[ZV_ROWS], zv_r[ZV_ROWS];
 static void UB_NOLIB UB_HOT(fill_run)(uint8_t *d, uint8_t v, size_t n);
 // dots a..b of row r about to be written, every one: the row's part widened to take them in
-static void UB_HOT(zv_extend)(int r, int a, int b) {
+static void UB_3D(zv_extend)(int r, int a, int b) {
     const int l = zv_l[r], h = zv_r[r];
     if (h < l) { zv_l[r] = (int16_t)a; zv_r[r] = (int16_t)b; return; }
     uint8_t *const row = zv_base + (uint32_t)r * (uint32_t)zv_w * 2u;
@@ -1151,6 +1230,7 @@ static void UB_HOT(zv_extend)(int r, int a, int b) {
 // the whole Z-buffer as it reads: every dot not written since the clear made 0xFFFF; lazy no more
 static void zv_flush(void) {
     if (!zv_on) return;
+    place_3d();
     zs_wait();
     zv_on = false; zv_hi_a = 0;
     for (int r = 0; r < zv_h; r++) {
@@ -1181,10 +1261,10 @@ static void texv_fill(void) {                   // tx_base (PSRAM) -> texv
 }
 // (every command starts here: in SRAM, with what it calls, so no command's start can miss the
 // flash cache however the code in flash happens to be laid out)
-static void UB_HOT(resolve_viewport)(void) {
+static void resolve_viewport(void) {
     fd_resolve();
-    imgw = v9990_image_width();
-    imgh = v9990_image_height();
+    if (sf_mode) { imgw = fd_wm + 1; imgh = 256; }
+    else { imgw = v9990_image_width(); imgh = v9990_image_height(); }
     if (vp_w > 0 && vp_h > 0) { vpx0 = vp_x; vpy0 = vp_y; vpw = vp_w; vph = vp_h; }
     else { vpx0 = 0; vpy0 = 0; vpw = imgw; vph = imgh; }
     const uint32_t zn = (uint32_t)(vpw > 0 ? vpw : 0) * (uint32_t)(vph > 0 ? vph : 0) * 2u;
@@ -1221,6 +1301,51 @@ static inline bool in_view(int x, int y) {
 // (double buffered) or page 0.
 #define PAGE_LINES 256
 // (pg_double; pg_draw: the hidden page, drawn into; pg_cur. In ub_hs)
+static uint8_t ov_taken;                        // OVERLAY_NEW: slots given out (a bit each)
+static void overlay_off(int i) { v9990_overlay(i, -1, 0, 0, 0, 0, false, 0, 0, 0, 0, false, false); }
+static void overlays_off(void) { for (int i = 0; i < V9990_OVERLAYS; i++) overlay_off(i); v9990_overlay_front(-1); }
+// The drawings' memory: columns of 128K (and 128K more, 256K after it), by the first one's 64K. The first three are what
+// OVERLAY_NEW always gave slots 0-2. 0-1, 4-5 and 7-6 are side by side: 256K, a drawing of 1024 dots at 16 bits. The last
+// used first holds textures (TEX_PTR's own &300000), so it is given last
+static const uint8_t ov_col[8] = { 0x08, 0x0A, 0x12, 0x20, 0x18, 0x1A, 0x32, 0x30 };
+static uint8_t ov_own[8];                       // whose: a slot + 1
+static uint8_t ov_who[8];                       // OVERLAY_OWNERS: the program each slot was given to
+static void scope_leave(uint32_t col);
+static void ov_free(int slot) {
+    for (int c = 0; c < 8; c++) if (ov_own[c] == slot + 1) scope_leave(ov_col[c]);
+    ov_taken &= (uint8_t)~(1u << slot);
+    for (int c = 0; c < 8; c++) if (ov_own[c] == slot + 1) ov_own[c] = 0;
+    overlay_off(slot);
+}
+// a slot below `slots` (3 is the desktop's), and room for n drawings of SURFACE's mode: their addresses in at -> it, or 255
+static int ov_open(int slots, int mode, int n, uint32_t at[2]) {
+    int slot = 0;
+    while (slot < slots && (slot == 3 || (ov_taken >> slot & 1))) slot++;
+    at[0] = at[1] = 0;
+    if (slot >= slots || mode < 1 || mode > 6 || n < 1 || n > 2) return 255;
+    const uint32_t size = 0x8000u << (((mode - 1) >> 1) + !(mode & 1));     // a drawing's bytes in each half
+    for (int i = 0; i < n; i++) {
+        int c = 0;
+        if (i && size * 2 <= 0x20000u) { at[1] = at[0] + size; break; }     // (in the same column)
+        if (size > 0x20000u) {
+            static const uint8_t pair[3][2] = { { 4, 5 }, { 0, 1 }, { 7, 6 } };
+            while (c < 3 && (ov_own[pair[c][0]] | ov_own[pair[c][1]])) c++;
+            if (c == 3) { ov_free(slot); at[0] = at[1] = 0; return 255; }
+            ov_own[pair[c][1]] = (uint8_t)(slot + 1); c = pair[c][0];
+        } else {
+            if (slot < 3 && !i && !ov_own[slot]) c = slot;
+            while (c < 8 && ov_own[c]) c++;
+            if (c == 8) { ov_free(slot); at[0] = at[1] = 0; return 255; }
+        }
+        ov_own[c] = (uint8_t)(slot + 1);
+        at[i] = (uint32_t)ov_col[c] << 16;
+        if (n == 1) at[1] = at[0];
+    }
+    ov_taken |= (uint8_t)(1u << slot);
+    ov_who[slot] = bus_get_read(PORT(COPRO_P_LOCK)) & 127;
+    v9990_overlay_front(slot);
+    return slot;
+}
 static bool flip_wait;                          // GFX_FLIP: waiting for the picture to show it
 static uint32_t flip_frame, flip_field;   // the display frame and the chip field the flip came in
 
@@ -1229,6 +1354,7 @@ static uint32_t flip_frame, flip_field;   // the display frame and the chip fiel
 static int scr_ax, scr_ay, scr_bx, scr_by;
 static bool p1_now(void) { return (v9990_get_reg(6) >> 6) == 0; }
 static void apply_scroll(int page) {            // inside v9990_lock
+    if (sf_mode) return;
     int r[8];
     if (p1_now()) {
         r[0] = scr_ay & 255; r[1] = (scr_ay >> 8) & 1; r[2] = scr_ax & 7; r[3] = (scr_ax >> 3) & 63;
@@ -1279,7 +1405,7 @@ static unsigned UB_HOT(get_pix)(int x, int y) {
 }
 
 // Z-tested dot: the Z-buffer is 16 bits a dot over the viewport, lower = nearer
-static void UB_HOT(pix_z)(int x, int y, uint16_t z, unsigned colour) {
+static void UB_3D(pix_z)(int x, int y, uint16_t z, unsigned colour) {
     if (!in_view(x, y)) return;
     zs_wait();
     const uint32_t zo = ((uint32_t)(y - vpy0) * (uint32_t)vpw + (uint32_t)(x - vpx0)) * 2u;
@@ -1334,7 +1460,7 @@ static void UB_HOT(span_flat)(int y, int xs, int xe, unsigned colour) {      // 
 // One span's Z values in SRAM: read from the Z-buffer (PSRAM) once, as words, tested here (as
 // pix_z tests them, dot by dot, the same order), and the part that changed written back as words.
 // A Z value read from PSRAM on its own is a transfer of its own (about 190 ns).
-static uint16_t zc_buf[1024];
+static UB_3D_DATA uint16_t zc_buf[1024];
 static uint16_t *zc = zc_buf;                   // the span's: a half of zc_buf (up to 512 dots), else all of it
 // The lazy clear's spans: the changed Z values go to the Z-buffer by DMA while the next span is
 // worked out (from the half of zc_buf the next span does not use). In flight: zs_lo..zs_hi of
@@ -1353,7 +1479,7 @@ static void UB_NOLIB UB_HOT(get_run)(uint8_t *dst, const uint8_t *src, int n) { 
     src = (const uint8_t *)w;
     while (n-- > 0) *dst++ = *src++;
 }
-static bool UB_NOLIB UB_HOT(zc_load)(int y, int xs, int xe) {   // the span [xs, xe) of line y; false: dot by dot
+static bool UB_NOLIB UB_3D(zc_load)(int y, int xs, int xe) {   // the span [xs, xe) of line y; false: dot by dot
     if (!zb_base || y < vpy0 || y >= vpy0 + vph || y < 0 || y >= imgh) return false;
     int lo = xs > vpx0 ? xs : vpx0, hi = xe - 1 < vpx0 + vpw - 1 ? xe - 1 : vpx0 + vpw - 1;
     if (lo < 0) lo = 0;
@@ -1391,7 +1517,7 @@ static inline bool zc_test(int x, uint16_t z) {
     if (i > zc_d1) zc_d1 = i;
     return true;
 }
-static void UB_HOT(zc_store)(void) {
+static void UB_3D(zc_store)(void) {
     if (zc_d1 < zc_d0) return;
     const int n = zc_d1 - zc_d0 + 1;
     if (zv_on) {                                // by DMA, while the next span is worked out
@@ -1439,7 +1565,7 @@ static void tex_run_out(int y, int x0, int x1, const uint8_t *col) {   // as pix
     if (pg_cur >= 0) fd_run8(y + PAGE_LINES * pg_cur, x0, x1, col);
     else { fd_run8(y, x0, x1, col); if (pg_double) fd_run8(y + PAGE_LINES, x0, x1, col); }
 }
-static void UB_HOT(span_tex)(int y, int xs, int xe, bool zt, uint16_t z0, uint16_t z1,
+static void UB_3D(span_tex)(int y, int xs, int xe, bool zt, uint16_t z0, uint16_t z1,
                      uint8_t u0, uint8_t u1, uint8_t v0, uint8_t v1) {
     if (tx_pending) texv_fill();
     if (xs > xe) {
@@ -1526,7 +1652,7 @@ static void sort3(vtx_t *a, vtx_t *b, vtx_t *c) {
 
 // v7's scan converter: edge 1-3 against 1-2 then 2-3, 8-bit interpolants.
 // kind: 0 flat, 1 flat + Z, 2 textured, 3 textured + Z.
-static void UB_HOT(triangle)(vtx_t p1, vtx_t p2, vtx_t p3, int kind, unsigned colour) {
+static void UB_3D(triangle)(vtx_t p1, vtx_t p2, vtx_t p3, int kind, unsigned colour) {
     sort3(&p1, &p2, &p3);
     const int total = p3.y - p1.y;
     if (total == 0) return;
@@ -1552,7 +1678,7 @@ static void UB_HOT(triangle)(vtx_t p1, vtx_t p2, vtx_t p3, int kind, unsigned co
     }
 }
 
-static void UB_HOT(line2d)(int x0, int y0, int x1, int y1, unsigned colour) {
+static void line2d(int x0, int y0, int x1, int y1, unsigned colour) {
     const int dx = abs(x1 - x0), dy = abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
     int err = dx - dy;
     for (;;) {
@@ -1580,7 +1706,7 @@ static void line3d(int x0, int y0, uint16_t z0, int x1, int y1, uint16_t z1, uns
 
 // The dot-at-a-time shapes' loops in SRAM: from flash, every pix() went through a long-jump stub
 // dots ya..yb (ya <= yb) of column x, as pix() puts them: in SRAM (fd8) a step of a line a dot
-static void UB_HOT(col_out)(int x, int ya, int yb, unsigned c) {
+static void col_out(int x, int ya, int yb, unsigned c) {
     if ((unsigned)(x - clip_x) >= clip_w) return;
     if (ya < clip_y) ya = clip_y;
     if (yb > clip_y + (int)clip_h - 1) yb = clip_y + (int)clip_h - 1;
@@ -1601,14 +1727,14 @@ static void UB_HOT(col_out)(int x, int ya, int yb, unsigned c) {
     }
     for (int y = ya; y <= yb; y++) pix(x, y, c);
 }
-static __attribute__((noinline)) void UB_HOT(vline)(int x, int y1, int y2, unsigned c) {
+static __attribute__((noinline)) void vline(int x, int y1, int y2, unsigned c) {
     col_out(x, y1 < y2 ? y1 : y2, y1 < y2 ? y2 : y1, c);
 }
 static __attribute__((noinline)) void UB_HOT(rect_sides)(int x, int y, int w, int h, unsigned c) {
     if (h <= 0) return;
     col_out(x, y, y + h - 1, c); col_out(x + w - 1, y, y + h - 1, c);
 }
-static __attribute__((noinline)) void UB_HOT(circle)(int cx, int cy, int r, unsigned col, bool fill) {
+static __attribute__((noinline)) void circle(int cx, int cy, int r, unsigned col, bool fill) {
     if (r <= 0) { pix(cx, cy, col); return; }
     int x = r, y = 0, err = 0;
     while (x >= y) {
@@ -1945,6 +2071,8 @@ static void font_save(int n) {
 #include "sound.h"
 #define SET_STORE (8u * 4096u)                  // (after the fonts' eight)
 static bool hc_mode;                            // setting 8: |GFX in 32768 colours
+static void vol_set(int i, uint8_t percent) { sound_gain[i] = (uint16_t)((percent * 128u + 50u) / 100u); }
+static int vol_get(int i) { return (int)((sound_gain[i] * 100u + 64u) / 128u); }
 void copro_settings_load(void) {                // power-on (the card: main.c, before the DVI starts)
 #if !(defined(UB_DEVICE) && UB_DEVICE)
     { const char *e = getenv("CPCSE_UB_COLOURS"); if (e) { hc_mode = *e == '1'; return; } }   // (the emulator's tests: setting 8 alone)
@@ -1959,8 +2087,10 @@ void copro_settings_load(void) {                // power-on (the card: main.c, b
     sound_hdmi = r[8] != 0;                     // (&FF: on)
     sound_jingle_on = r[9] != 0;
     hc_mode = r[10] == 1;                       // (&FF: off)
+    for (int i = 0; i < VOLS; i++) vol_set(i, r[11 + i] <= 200 ? r[11 + i] : 100);
 }
 bool copro_setting_set(int item, uint8_t v) {
+    if (item >= 9 && item < 9 + VOLS) { if (v > 200) return false; vol_set(item - 9, v); return true; }
     switch (item) {
     case 0: if (v >= DVI_OUTPUTS) return false; cpcvid_output = v; return true;
     case 1: if (v > 2) return false; cpcvid_shape = v; return true;
@@ -1974,6 +2104,7 @@ bool copro_setting_set(int item, uint8_t v) {
     }
 }
 int copro_setting_get(int item) {
+    if (item >= 9 && item < 9 + VOLS) return vol_get(item - 9);
     switch (item) {
     case 0: return cpcvid_output;
     case 1: return cpcvid_shape;
@@ -1985,7 +2116,9 @@ int copro_setting_get(int item) {
     case 8: return hc_mode;
     case 4: {
         const uint8_t *r = hal_store_read(SET_STORE);
-        if (!r || memcmp(r, "UBH1", 4) != 0) return !cpcvid_output && !cpcvid_shape && !cpcvid_start && splash_wanted && sound_hdmi && sound_jingle_on && !hc_mode;
+        const bool any = r && memcmp(r, "UBH1", 4) == 0;
+        for (int i = 0; i < VOLS; i++) if (vol_get(i) != (any && r[11 + i] <= 200 ? r[11 + i] : 100)) return 0;
+        if (!any) return !cpcvid_output && !cpcvid_shape && !cpcvid_start && splash_wanted && sound_hdmi && sound_jingle_on && !hc_mode;
         return r[4] == cpcvid_output && r[5] == cpcvid_shape && (r[6] < 3 ? r[6] : 0) == cpcvid_start && (r[7] != 0) == splash_wanted
             && (r[8] != 0) == sound_hdmi && (r[9] != 0) == sound_jingle_on && (r[10] == 1) == hc_mode;
     }
@@ -1998,6 +2131,7 @@ bool copro_settings_save(void) {
     memcpy(rec, "UBH1", 4);
     rec[4] = cpcvid_output; rec[5] = cpcvid_shape; rec[6] = cpcvid_start; rec[7] = splash_wanted;
     rec[8] = sound_hdmi; rec[9] = sound_jingle_on; rec[10] = hc_mode;
+    for (int i = 0; i < VOLS; i++) rec[11 + i] = (uint8_t)vol_get(i);
     return hal_store_write(SET_STORE, rec, 4096);
 }
 
@@ -2041,7 +2175,7 @@ static unsigned tget(int target, int x, int y) {
     return target == 0 ? get_pix(x, y) : (unsigned)cpc_get(target - 1, x, y);
 }
 
-static void UB_HOT(spr_draw)(int id, int x, int y, int target) {
+static void spr_draw(int id, int x, int y, int target) {
     if (id < 0 || id >= SPR_MAX || !spr[id].defined) return;
     const uint8_t *d = spr_data(id), *m = spr_mask(id);
     if (!d || !m) return;
@@ -2140,7 +2274,7 @@ static void texc_forget(void) { texc_slot = -1; }
 bool copro_idle(void) { return cmdq_r == cmdq_w && !executing; }
 void copro_mem_changed(void) { texv_hi = 0; texc_slot = -1; if (tx_base == texv) tx_base = 0; }
 // the texture copy's 16K, lent out (between commands: the next command copies again if it needs it)
-uint8_t *copro_scratch(void) { scope_off(); copro_mem_changed(); return texv; }
+uint8_t *copro_scratch(void) { place_3d(); scope_off(); copro_mem_changed(); return texv; }
 static const uint8_t *UB_NEAR(5, texs_fast)(int slot) {
     const uint8_t *t = texs_data(slot);
     if (!t || texs_wl[slot] == 255) return t;
@@ -2177,13 +2311,13 @@ static int mip_pick(int slot, float tex_per_dot);
 static int texm_n_of(int slot);
 static int texm_key_of(int slot);
 static uint8_t w_slot_now[16];                  // (copro_world2.inc: TEX_ANIM's slot this frame)
-static float w_su[16], w_sv[16];                // (TEX_SCROLL's slide)
+static UB_3D_DATA float w_su[16], w_sv[16];                // (TEX_SCROLL's slide)
 
 // The 3D world's span (tri_persp, tp_sub): w, u, v and Z exact at every 16th dot and straight
 // between (the divides a dot were most of a dot's time); Z tested against the span's Z values
 // (zc_load: all of x0..x1, in view), the dots that pass written as runs. Everything the dot loop
 // needs in registers: no global read a dot. A plain colour: its runs filled, no texel buffer.
-static void __attribute__((noinline)) UB_HOT(w_span)(int y, int x0, int x1, float ic, float uc, float vc, float di, float du, float dv,
+static void __attribute__((noinline)) UB_3D(w_span)(int y, int x0, int x1, float ic, float uc, float vc, float di, float du, float dv,
                                              const uint8_t *tex, int wl, int hm, int wm, const uint8_t *lut, unsigned colour) {
     uint8_t *const run = span_run - x0;         // run[x]
     uint16_t *const zb = zc - zc_lo;            // zb[x]
@@ -2338,11 +2472,12 @@ static const uint32_t e16_c8[256] = {      // E16(c8_16(c)): the 256 colours spr
     0x02407C00, 0x02407C0A, 0x02407C15, 0x02407C1F, 0x02C07C00, 0x02C07C0A, 0x02C07C15, 0x02C07C1F,
     0x03607C00, 0x03607C0A, 0x03607C15, 0x03607C1F, 0x03E07C00, 0x03E07C0A, 0x03E07C15, 0x03E07C1F,
 };
+static inline const uint32_t *e16_tab(void) { return c8_pal ? (const uint32_t *)(const void *)(c8_pal + 256) : e16_c8; }
 // One span's state, and its dots up to xe (at most 16): built once for each kind of span, so nothing is asked a dot
 enum { S16_FLAT, S16_TEX, S16_MAP };
 static bool w16_half;                          // the ground's colour once for two dots (WT_DRAW b1)
 typedef struct { int us, vs, dus, dvs, f, df, gr, rs, first, last, ya, yb, k, key, wl, hm, wm; float zs, dzs;
-                 const uint8_t *tex, *lut, *dith; uint32_t haze, flat, texels; } s16_t;
+                 const uint8_t *tex, *lut, *dith; const uint32_t *e16; uint32_t haze, flat, texels; } s16_t;
 static void s16_run(s16_t *s, int xe, const uint16_t *run) {
     fd_run16(s->ya, s->rs, xe, run + s->rs);
     if (s->yb >= 0) fd_run16(s->yb, s->rs, xe, run + s->rs);
@@ -2355,6 +2490,7 @@ static inline __attribute__((always_inline)) void s16_dots(const int kind, const
     const int dus = s->dus, dvs = s->dvs, df = s->df, gr = s->gr, k = s->k, key = s->key, wl = s->wl, hm = s->hm, wm = s->wm;
     const float dzs = s->dzs;
     const uint8_t *const tex = s->tex, *const lut = s->lut, *const dith = s->dith;
+    const uint32_t *const e16 = s->e16;
     const uint32_t haze = s->haze, flat = s->flat;
     const uint16_t *const map = w16_map;
     const bool half = w16_half;
@@ -2401,7 +2537,7 @@ static inline __attribute__((always_inline)) void s16_dots(const int kind, const
         } else if (kind == S16_TEX) {
             const unsigned col = tex[(((vs >> 16) & hm) << wl) | ((us >> 16) & wm)];
             if ((int)col == key) { if (s->rs >= 0) s16_run(s, x - 1, run); continue; }
-            e = e16_c8[lut ? lut[col] : col];
+            e = e16[lut ? lut[col] : col];
             if (k != 32) e = (e * (uint32_t)k + (fq ? 0 : d * E16_1)) >> 5 & E16_MASK;
             s->texels++;
         } else e = flat;
@@ -2416,16 +2552,17 @@ static void UB_NEAR(0, w_span16)(int y, int x0, int x1, float ic, float uc, floa
                                                const uint8_t *tex, int wl, int hm, int wm, const uint8_t *lut, unsigned colour) {
     uint16_t *const run = (uint16_t *)(void *)span_run - x0;
     uint16_t *const zb = zc - zc_lo;
+    const uint32_t *const e16 = e16_tab();
     const int key = tp_key, k = w16_k;
     const uint16_t *const map = tex ? 0 : w16_map;
     const uint8_t *const dith = w16_dith[y & 3];
     const bool fog = wsf_ftab != 0, edge = map && w16_map2;
-    const uint32_t haze = e16_c8[wcam.haze & 255], flat = e16_c8[colour & 255] * (uint32_t)k >> 5 & E16_MASK;
+    const uint32_t haze = e16[wcam.haze & 255], flat = e16[colour & 255] * (uint32_t)k >> 5 & E16_MASK;
     const float fk = wsf_k * (32.f * 65536.f / 7.999f), f0 = wsf_f0;
     const int ya = pg_cur >= 0 ? y + PAGE_LINES * pg_cur : y;
     const int yb = pg_cur < 0 && pg_double ? y + PAGE_LINES : -1;
     s16_t s = { .rs = -1, .first = 1 << 30, .last = -1, .ya = ya, .yb = yb, .k = k, .key = key, .wl = wl, .hm = hm, .wm = wm,
-                .tex = tex, .lut = lut, .dith = dith, .haze = haze, .flat = flat };
+                .tex = tex, .lut = lut, .dith = dith, .e16 = e16, .haze = haze, .flat = flat };
     float ica = ic > 1e-9f ? ic : 1e-9f;
     float wa = 1.0f / ica, za = 65535.0f / (1.0f + 16.0f * ica);
     if (za > 65534.0f) za = 65534.0f;
@@ -2476,7 +2613,7 @@ static void UB_NEAR(0, w_span16)(int y, int x0, int x1, float ic, float uc, floa
 // One triangle into the V9990 image (the viewport; the page as pix() picks it): slot's
 // texture (lut: each texel's dot value through it, or none), or colour when slot < 0.
 // Dots whose centres are inside (top-left rule), so triangles sharing an edge meet exactly.
-static void UB_HOT(tri_persp)(pvtx_t p0, pvtx_t p1, pvtx_t p2, int slot, bool ztest, const uint8_t *lut, unsigned colour) {
+static void UB_3D(tri_persp)(pvtx_t p0, pvtx_t p1, pvtx_t p2, int slot, bool ztest, const uint8_t *lut, unsigned colour) {
     pvtx_t t;
     if (p1.y < p0.y) { t = p0; p0 = p1; p1 = t; }
     if (p2.y < p0.y) { t = p0; p0 = p2; p2 = t; }
@@ -2752,7 +2889,7 @@ static void model_draw(int id, int target, uint8_t ax, uint8_t ay, uint8_t az, i
     const float sy = sin_table[ay] / 255.f, cyr = sin_table[(ay + 64) & 0xFF] / 255.f;
     const float sz = sin_table[az] / 255.f, czr = sin_table[(az + 64) & 0xFF] / 255.f;
     const float xs = (float)target_aspect(target), sc = size / 128.f;
-    static float rx[MODEL_VMAX], ry[MODEL_VMAX], rz[MODEL_VMAX], wv[MODEL_VMAX];   // static: core 0 only, and its stack is small
+    static UB_3D_DATA float rx[MODEL_VMAX], ry[MODEL_VMAX], rz[MODEL_VMAX], wv[MODEL_VMAX];   // static: core 0 only, and its stack is small
     for (int v = 0; v < m[MD_NV]; v++) {
         const float x0 = (int8_t)m[MD_VERTS + 3 * v], y0 = (int8_t)m[MD_VERTS + 3 * v + 1];
         const float z0 = (int8_t)m[MD_VERTS + 3 * v + 2];
@@ -2770,9 +2907,9 @@ static void model_draw(int id, int target, uint8_t ax, uint8_t ay, uint8_t az, i
     m[MD_TARGET + 2 * p] = (uint8_t)target;
     if (!m[MD_NF]) { model_lines(m, p, colour); m[MD_DRAWN + 2 * p] = 1; return; }
     // solid: the faces that face the viewer, the farthest first, each in its own colour
-    static int order[MODEL_FMAX];
+    static UB_3D_DATA int order[MODEL_FMAX];
     int n = 0;
-    static float depth[MODEL_FMAX];
+    static UB_3D_DATA float depth[MODEL_FMAX];
     for (int f = 0; f < m[MD_NF]; f++) {
         int px[4], py[4];
         const int k = face_pts(m, p, f, px, py);
@@ -2808,7 +2945,7 @@ static void model_draw(int id, int target, uint8_t ax, uint8_t ay, uint8_t az, i
         const int slot = m[MD_TEX];
         if (target == 0 && slot < TEXS_MAX && texs_wl[slot] != 255) {   // textured, perspective correct
             const uint8_t *uv = mem_ptr(MODEL_UV_MEM + (uint32_t)id * 512u + 8u * (uint32_t)f);
-            static uint8_t lut[256];
+            static UB_3D_DATA uint8_t lut[256];
             const uint8_t *lp = 0;
             if (m[MD_SHADE]) { for (int i = 0; i < 256; i++) lut[i] = (uint8_t)shade_bd8((unsigned)i, lit_k); lp = lut; }
             pvtx_t q[4];
@@ -2861,7 +2998,7 @@ static union {
         uint8_t faces[WFC_N * 15];
     } d;
     struct { float wpv[64][3]; wv_t cvv[64]; } m;
-} w_work __attribute__((aligned(4)));
+} w_work UB_3D_DATA __attribute__((aligned(4)));
 
 static unsigned UB_NEAR(4, mix_bd8)(unsigned c, unsigned h, float f) {   // c towards h by f (0-1)
     const int g = (int)((c >> 5) & 7), r = (int)((c >> 2) & 7), b = (int)(c & 3);
@@ -3013,7 +3150,7 @@ static void UB_NEAR(6, w_face)(const float (*wp)[3], const wv_t *cv, int n, unsi
 }
 static int w_page(void) { return pg_double ? pg_draw : 0; }
 static int wvw_lo = -1;                         // the window's first vertex (-1: none)
-void *copro_small_scratch(void) { wvw_lo = -1; return &w_work; }
+void *copro_small_scratch(void) { place_3d(); wvw_lo = -1; return &w_work; }
 static void wvw_load(int lo) {                  // the window from vertex lo
     if (lo + WVW_N > (int)WV_MAX) lo = (int)WV_MAX - WVW_N;
     if (lo < 0) lo = 0;
@@ -3204,7 +3341,7 @@ static void w_sprite(int slot, float x, float y, float z, float hs, int key, int
     w_light(nrm, c[0].z, flags & WF_FOG, &k, &f);
     pg_cur = w_page();
     tp_key = key;
-    w_poly(c, 4, slot, w_lut(1.f, f), 0);
+    w_poly(c, 4, slot, w_lut(1.f, c8_pal && wsf_ftab ? 0.f : f), 0);
     tp_key = -1;
     pg_cur = -1;
 }
@@ -3336,8 +3473,8 @@ static void w_line(const float *a, const float *b, unsigned colour) {
     }
 }
 
-static struct { float rz, uz, fz, ks, kg, yc; int ns, ng; const uint8_t *cols; int band, xs, y; unsigned col; } wsk;
-static int UB_HOT(w_band)(int x, unsigned *col) {       // the band at dot x of the row (wsk.yc): sky 0.., ground 1000..
+static UB_3D_DATA struct { float rz, uz, fz, ks, kg, yc; int ns, ng; const uint8_t *cols; int band, xs, y; unsigned col; } wsk;
+static int UB_3D(w_band)(int x, unsigned *col) {       // the band at dot x of the row (wsk.yc): sky 0.., ground 1000..
     w_tm_evals++;
     const float xc = (x + 0.5f - wcam.cx) / wcam.focal, yc = wsk.yc;
     const float e = (xc * wsk.rz + yc * wsk.uz + wsk.fz) / sqrtf(xc * xc + yc * yc + 1.f);   // sine of the height
@@ -3349,7 +3486,7 @@ static int UB_HOT(w_band)(int x, unsigned *col) {       // the band at dot x of 
 // the band changes between dot lo (band bl) and dot hi (band bh): found by halving (a band a few
 // dots wide still found: each half whose ends differ is halved again), the row's spans so far
 // drawn up to each change (wsk.xs, .band, .col: the span being built)
-static void UB_HOT(w_sky_split)(int lo, int bl, int hi, int bh, unsigned ch) {
+static void UB_3D(w_sky_split)(int lo, int bl, int hi, int bh, unsigned ch) {
     if (hi - lo <= 1) { span_flat(wsk.y, wsk.xs, hi, wsk.col); wsk.xs = hi; wsk.band = bh; wsk.col = ch; return; }
     const int mid = (lo + hi) >> 1;
     unsigned cm;
@@ -3455,10 +3592,10 @@ static void w_camera_rest(void) {               // W_CAMERA's operands after the
 #define P1_SPAT    0x3FE00u
 #define P1_SPRGEN  0x20000u
 #define HSPR_MAX   125
-static int16_t hs_x[HSPR_MAX], hs_y[HSPR_MAX];
-static bool hs_on[HSPR_MAX];
-static uint8_t hs_attr[HSPR_MAX];               // the sprite table's attribute byte, X's bits apart
-static int16_t hs_vx[HSPR_MAX], hs_vy[HSPR_MAX], hs_bx0[HSPR_MAX], hs_by0[HSPR_MAX], hs_bx1[HSPR_MAX], hs_by1[HSPR_MAX];
+static UB_3D_DATA int16_t hs_x[HSPR_MAX], hs_y[HSPR_MAX];
+static UB_3D_DATA bool hs_on[HSPR_MAX];
+static UB_3D_DATA uint8_t hs_attr[HSPR_MAX];               // the sprite table's attribute byte, X's bits apart
+static UB_3D_DATA int16_t hs_vx[HSPR_MAX], hs_vy[HSPR_MAX], hs_bx0[HSPR_MAX], hs_by0[HSPR_MAX], hs_bx1[HSPR_MAX], hs_by1[HSPR_MAX];
 static void hs_write(int n) {                   // its place into the sprite table; inside v9990_lock
     const uint32_t a = P1_SPAT + (uint32_t)n * 4u;
     const int x = hs_x[n] < -16 ? -16 : hs_x[n] > 1007 ? 1007 : hs_x[n];
@@ -3603,13 +3740,25 @@ static uint8_t m_pal[2][64] = { { 0x03, 0x07, 0x0B, 0x1F, 0x3E, 0x7C, 0xFC, 0xF8
 static uint8_t m_pal_n[2] = { 16, 15 }, m_pal_in[2] = { 0, 0 };
 static const double m_home[5][3] = { { -0.5, 0, 3 }, { 0, 0, 3.2 }, { -0.4, -0.5, 3.2 }, { -0.3, 0, 3.6 }, { 0, 0, 3 } };
 
+// FRACTAL_IMAGE: the picture into card memory (m_target M_IMAGE), its dots' shape and format
+#define M_IMAGE 4
+static uint32_t m_at;
+static double m_aspect = 1.0;
+static uint8_t m_fmt;
+// FRACTAL_SMOOTH: the colours a BD16 picture blends through, and the iterations once round them
+static uint16_t m_sm[16];
+static uint8_t m_sm_n;
+static uint16_t m_sm_cycle = 32;
+
 static double target_aspect(int target) {     // a dot's height over its width
+    if (target == M_IMAGE) return m_aspect;
     if (target == 0) return 1.0;                // B1: square dots
     return target == 1 ? 0.5 : target == 2 ? 1.0 : 2.0;   // CPC modes 0, 1, 2 on a 4:3 screen
 }
 
 static void mandel_size(int target, int *cols, int *rows) {
-    if (target == 0) { *cols = v9990_image_width() < 256 ? v9990_image_width() : 256; *rows = 212; }
+    if (target == 0 && sf_mode) { *cols = (int)clip_w; *rows = (int)clip_h; }
+    else if (target == 0) { *cols = v9990_image_width() < 256 ? v9990_image_width() : 256; *rows = 212; }
     else { *cols = 160 << (target - 1); *rows = 200; }
 }
 
@@ -3617,6 +3766,7 @@ static void mandel_size(int target, int *cols, int *rows) {
 static unsigned mandel_colour(int n, int target) {
     const int p = target != 0;
     if (n >= m_iter) return m_pal_in[p];
+    if (target == M_IMAGE) return m_pal[1][n % (m_pal_n[1] ? m_pal_n[1] : 1)];
     if (p) {                                    // the canvas: as many inks as the mode has
         const int inks = target == 1 ? 15 : target == 2 ? 3 : 1, k = m_pal_n[1] < inks ? m_pal_n[1] : inks;
         return m_pal[1][n % (k ? k : 1)];
@@ -3625,32 +3775,94 @@ static unsigned mandel_colour(int n, int target) {
 }
 
 // one dot's escape count n, in float (to deep zooms' limit) or double
-#define FRACTAL_LOOP(T, cr0, ci0)                                                                   \
+#define FRACTAL_LOOP(T, cr0, ci0, BAIL)                                                             \
     {   T zr, zi, kr, ki;                                                                           \
         if (m_type == 1) { zr = (T)cr0; zi = (T)ci0; kr = (T)m_kr; ki = (T)m_ki; }                    \
         else { zr = 0; zi = 0; kr = (T)cr0; ki = (T)ci0; }                                          \
         T r2 = zr * zr, i2 = zi * zi;                                                               \
         switch (m_type) {                                                                           \
-        case 2: while (n < m_iter && r2 + i2 <= 4) { const T a = zr < 0 ? -zr : zr, b = zi < 0 ? -zi : zi;   \
+        case 2: while (n < m_iter && r2 + i2 <= (BAIL)) { const T a = zr < 0 ? -zr : zr, b = zi < 0 ? -zi : zi;   \
                     zi = 2 * a * b + ki; zr = r2 - i2 + kr; r2 = zr * zr; i2 = zi * zi; n++; } break;   \
-        case 3: while (n < m_iter && r2 + i2 <= 4) { zi = -2 * zr * zi + ki; zr = r2 - i2 + kr; r2 = zr * zr; i2 = zi * zi; n++; } break;  \
-        case 4: while (n < m_iter && r2 + i2 <= 4) { const T nr = zr * (r2 - 3 * i2) + kr;              \
+        case 3: while (n < m_iter && r2 + i2 <= (BAIL)) { zi = -2 * zr * zi + ki; zr = r2 - i2 + kr; r2 = zr * zr; i2 = zi * zi; n++; } break;  \
+        case 4: while (n < m_iter && r2 + i2 <= (BAIL)) { const T nr = zr * (r2 - 3 * i2) + kr;              \
                     zi = zi * (3 * r2 - i2) + ki; zr = nr; r2 = zr * zr; i2 = zi * zi; n++; } break;   \
-        default: while (n < m_iter && r2 + i2 <= 4) { zi = 2 * zr * zi + ki; zr = r2 - i2 + kr; r2 = zr * zr; i2 = zi * zi; n++; } break;  \
+        default: while (n < m_iter && r2 + i2 <= (BAIL)) { zi = 2 * zr * zi + ki; zr = r2 - i2 + kr; r2 = zr * zr; i2 = zi * zi; n++; } break;  \
         }                                                                                           \
+        mag = (float)(r2 + i2);                                                                     \
     }
+// (in flash: in SRAM they are no faster, measured 2027-01-01)
+static float m_mag;                             // |z|^2 where it stopped
+static __attribute__((noinline)) int mandel_f(float cr, float ci, float bail) { int n = 0; float mag; FRACTAL_LOOP(float, cr, ci, bail) m_mag = mag; return n; }
+static __attribute__((noinline)) int mandel_d(double cr, double ci, float bail) { int n = 0; float mag; FRACTAL_LOOP(double, cr, ci, bail) m_mag = mag; return n; }
+// BD16's colour for an escape after n iterations with |z|^2 = mag: the count and its fraction (how far
+// past the bail-out it went), through FRACTAL_SMOOTH's colours
+static float log2_near(float v) {               // (to 1/1000: the library's would take 1.5K of SRAM)
+    union { float f; uint32_t u; } q = { v };
+    const int e = (int)(q.u >> 23) - 127;
+    q.u = (q.u & 0x7FFFFF) | 0x3F800000;
+    const float m = q.f;
+    return (float)e + (m - 1.f) * (1.4387257f + (m - 1.f) * (-0.6778370f + (m - 1.f) * (0.3218783f - 0.0827670f * (m - 1.f))));
+}
+static __attribute__((noinline)) unsigned mandel_smooth(int n, float mag) {
+    if (n >= m_iter) return 0;
+    const float l = log2_near(mag) * .5f;           // (log2 |z|: 4 or more, the bail-out being |z| = 16)
+    float mu = (float)n + 3.f - (m_type == 4 ? log2_near(l) * 0.63093f : log2_near(l));
+    if (!(mu > 0)) mu = 0;
+    const float t = mu * (float)m_sm_n / (float)m_sm_cycle;
+    const uint32_t f = (uint32_t)(t * 32.f), k = (f >> 5) % m_sm_n, w = f & 31;
+    const uint32_t p = m_sm[k], q = m_sm[(k + 1) % m_sm_n];
+    unsigned out = 0;
+    for (int s = 0; s <= 10; s += 5) out |= (((p >> s & 31) * (32 - w) + (q >> s & 31) * w + 16) >> 5) << s;
+    return out;
+}
+// a row of w colour numbers packed (0 a byte each, 1 two a byte, 2 as the CPC's mode 1): the bytes it makes
+static __attribute__((noinline)) int pack_row(uint8_t *row, int w, int fmt) {
+    int n = w;
+    if (fmt == 1) {
+        n = (w + 1) / 2;
+        for (int i = 0; i < n; i++) row[i] = (uint8_t)(row[2 * i] << 4 | (2 * i + 1 < w ? row[2 * i + 1] & 15 : 0));
+    } else if (fmt == 2) {
+        n = (w + 3) / 4;
+        for (int i = 0; i < n; i++) {
+            unsigned b = 0;
+            for (int k = 0; k < 4 && 4 * i + k < w; k++) { const unsigned c = row[4 * i + k]; b |= (c & 1) << (7 - k) | (c >> 1 & 1) << (3 - k); }
+            row[i] = (uint8_t)b;
+        }
+    }
+    return n;
+}
+static __attribute__((noinline)) void mandel_store(int y);
+static __attribute__((noinline)) void pack_store(uint32_t a, const uint8_t *row, int n) {   // into card memory
+    uint8_t *const p = mem_ptr(a), *const e = mem_ptr(a + (uint32_t)n - 1);
+    if (p && e == p + n - 1) { texv_wrote(a, (uint32_t)n); memcpy(p, row, (size_t)n); copro_work.mem += (uint32_t)n; }
+    else for (int i = 0; i < n; i++) mem_wr8(a + (uint32_t)i, row[i]);
+}
+static void mandel_deep(int y, int x) {         // (its format 3: the dots up to x of the row, 512 of them at the most, are in span_run)
+    const int from = (x - 1) & ~511;            // as SURFACE's 16 bits, 256, 512 or 1024 dots a line
+    const uint32_t a = m_at + (uint32_t)y * (m_cols > 512 ? 1024u : m_cols > 256 ? 512u : 256u) + (uint32_t)from;
+    pack_store(a, span_run, x - from); pack_store(a + 0x40000u, span_run + 512, x - from);
+}
+static void mandel_store(int y) {               // FRACTAL_IMAGE: the row in span_run into card memory
+    uint8_t *const row = span_run;
+    if (m_fmt == 3) { mandel_deep(y, m_cols); return; }
+    const int n = pack_row(row, m_cols, m_fmt);
+    pack_store(m_at + (uint32_t)y * (uint32_t)n, row, n);
+}
 static uint32_t m_iters;                        // iterations done (the timing model, the bench)
 // one row: each dot's place in float while the dots are far enough apart for float (to about a
 // millionth of the width), else double; the main cardioid and the period-2 bulb (Mandelbrot)
 // known to be inside without iterating; on the V9990 the row written as a run
-static void mandel_row(void) {
+static __attribute__((noinline)) void mandel_row(void) {
     const int y = m_row;
     const double step = m_w / m_cols, aspect = target_aspect(m_target);
     const double ci = m_cy + (y - m_rows / 2.0) * step * aspect;
     const bool fast = step > 1e-6;              // float is enough until deep zooms
     const double cr0 = m_cx - (m_cols / 2.0) * step;
     const float cr0f = (float)cr0, stepf = (float)step, cif = (float)ci;
-    const bool runs = m_target == 0 && m_cols <= 1024;
+    const bool image = m_target == M_IMAGE, deep = image && m_fmt == 3,
+               smooth = m_sm_n && (deep || (m_target == 0 && fd_bpp == 16 && !c8_on));
+    const float bail = smooth ? 256.f : 4.f;
+    const bool runs = (m_target == 0 && m_cols <= 1024 && !smooth) || (image && !deep);
     uint8_t *const row = span_run;
     uint32_t iters = 0;
     for (int x = 0; x < m_cols; x++) {
@@ -3661,26 +3873,102 @@ static void mandel_row(void) {
                 const float xq = cr - 0.25f, q = xq * xq + cif * cif;
                 if (q * (q + xq) <= 0.25f * cif * cif || (cr + 1) * (cr + 1) + cif * cif <= 0.0625f) n = m_iter;
             }
-            if (n == 0) { FRACTAL_LOOP(float, cr, cif) iters += (uint32_t)n; }
+            if (n == 0) { n = mandel_f(cr, cif, bail); iters += (uint32_t)n; }
         } else {
             const double cr = cr0 + x * step;
             if (m_type == 0) {
                 const double xq = cr - 0.25, q = xq * xq + ci * ci;
                 if (q * (q + xq) <= 0.25 * ci * ci || (cr + 1) * (cr + 1) + ci * ci <= 0.0625) n = m_iter;
             }
-            if (n == 0) { FRACTAL_LOOP(double, cr, ci) iters += (uint32_t)n; }
+            if (n == 0) { n = mandel_d(cr, ci, bail); iters += (uint32_t)n; }
         }
-        const unsigned c = mandel_colour(n, m_target);
-        if (runs) row[x] = (uint8_t)c; else tdot(m_target, x, y, c);
+        const unsigned c = smooth ? mandel_smooth(n, m_mag) : mandel_colour(n, m_target);
+        if (runs) row[x] = (uint8_t)c;
+        else if (deep) { const int k = x & 511; row[k] = (uint8_t)c; row[k + 512] = (uint8_t)(c >> 8); if (k == 511 && x + 1 < m_cols) mandel_deep(y, x + 1); }
+        else tdot(m_target, x, y, c);
     }
-    if (runs) row_put(0, y, m_cols, row);
+    if (image) mandel_store(y);
+    else if (runs) row_put(0, y, m_cols, row);
     m_iters += iters;
     m_row_iters = iters;
     if (++m_row >= m_rows) m_row = -1;          // done
 }
 #undef FRACTAL_LOOP
 
-static void ext_reset(void) { spr_reset(); model_reset(); texs_reset(); m_row = -1; w2_reset(); wt_reset(); rt_reset(); cpcbus_cancel(); }
+// ---------------------------------------------------------------- the drawing as a window's bitmap
+// IMAGE_PACK: each dot's colour (5 bits each) looked up in a table of the nearest of PACK_COLOURS' colours, 4 bits of
+// each part (4096 bytes in card memory, made when the colours change). Dithered with a 4 x 4 pattern
+#define PACK_MEM 0x644000u                      // card memory: the table
+static uint16_t pk_col[16];
+static uint8_t pk_n;
+static bool pk_made;
+static void pack_reset(void) {                  // SymbOS's own 16 colours (its first 4 are the CPC desktop's)
+#define PK(r, g, b) ((g) * 33 / 16 << 10 | (r) * 33 / 16 << 5 | (b) * 33 / 16)
+    static const uint16_t c[16] = { PK(15,15,8), PK(0,0,0), PK(15,8,0), PK(8,0,0), PK(0,15,15), PK(0,0,8), PK(8,8,15), PK(0,0,15),
+                                    PK(15,15,15), PK(0,8,0), PK(0,15,0), PK(15,0,15), PK(15,15,0), PK(8,8,8), PK(15,8,8), PK(15,0,0) };
+    memcpy(pk_col, c, sizeof c); pk_n = 16; pk_made = false;
+}
+static void pack_table(void) {
+    uint8_t *const t = mem_ptr(PACK_MEM);
+    if (!t) return;
+    for (int i = 0; i < 4096; i++) {
+        const int g = (i >> 8) * 33 / 16, r = (i >> 4 & 15) * 33 / 16, b = (i & 15) * 33 / 16;
+        int best = 1 << 30, k = 0;
+        for (int j = 0; j < pk_n; j++) {
+            const int dg = g - (pk_col[j] >> 10 & 31), dr = r - (pk_col[j] >> 5 & 31), db = b - (pk_col[j] & 31);
+            const int d = 4 * dg * dg + 3 * dr * dr + 2 * db * db;   // (the eye sees green best, blue worst)
+            if (d < best) { best = d; k = j; }
+        }
+        t[i] = (uint8_t)k;
+    }
+    pk_made = true;
+}
+static void image_pack(int x, int y, int w, int h, uint32_t a, int fmt, int dith) {
+    static const int8_t bayer[16] = { -15, 1, -11, 5, 9, -7, 13, -3, -9, 7, -13, 3, 15, -1, 11, -5 };
+    if (w < 1 || h < 1 || w > 1024 || h > 1024 || fmt > 3 || (fmt == 3 && w > 340)) return;
+    if (fmt == 3) {                             // 24 bits a dot, blue green red (a .BMP's)
+        for (int j = 0; j < h; j++) {
+            for (int i = 0; i < w; i++) {
+                const int xx = x + i, yy = y + j; const bool in = xx >= 0 && yy >= 0 && xx < imgw && yy < imgh && fd_bpp >= 8;
+                const unsigned v = in ? wget_raw(xx, yy + PAGE_LINES * (pg_cur >= 0 ? pg_cur : pg_double ? pg_draw : 0)) : 0, c = fd_bpp == 8 ? c8_16(v) : v;
+                const unsigned r = c >> 5 & 31, g = c >> 10 & 31, b = c & 31; uint8_t *const o = span_run + 3 * i;
+                o[0] = (uint8_t)(b << 3 | b >> 2); o[1] = (uint8_t)(g << 3 | g >> 2); o[2] = (uint8_t)(r << 3 | r >> 2);
+            }
+            pack_store(a + (uint32_t)j * (uint32_t)w * 3u, span_run, 3 * w);
+        }
+        return;
+    }
+    if (!pk_made) pack_table();
+    const uint8_t *const t = mem_ptr(PACK_MEM);
+    const int page = pg_cur >= 0 ? pg_cur : pg_double ? pg_draw : 0;
+    const bool colours = fd_bpp >= 8 && t;
+    const uint8_t blank = 0;
+    for (int j = 0; j < h; j++) {
+        uint8_t *const row = span_run;
+        const int8_t *const by = bayer + 4 * (j & 3);
+        const int yy = y + j;
+        for (int i = 0; i < w; i++) {
+            const int xx = x + i;
+            if (xx < 0 || yy < 0 || xx >= imgw || yy >= imgh) { row[i] = blank; continue; }
+            const unsigned v = wget_raw(xx, yy + PAGE_LINES * page);
+            if (!colours) { row[i] = (uint8_t)v; continue; }
+            const unsigned c = (fd_bpp == 8 ? c8_16(v) : v) & 0x7FFF;
+            const unsigned c4 = c >> 11 << 8 | (c >> 6 & 15) << 4 | (c >> 1 & 15);
+            const unsigned near = t[c4], nc = pk_col[near & 15];
+            if ((nc >> 11 << 8 | (nc >> 6 & 15) << 4 | (nc >> 1 & 15)) == c4) { row[i] = (uint8_t)near; continue; }   // one of its own: solid
+            const int d = by[i & 3] * dith;     // (in 1/256 of a step of 31, 15 x 64 being 3.75 steps)
+            int g = ((int)(c >> 10 & 31) * 256 + d + 256) >> 9, r = ((int)(c >> 5 & 31) * 256 + d + 256) >> 9, b = ((int)(c & 31) * 256 + d + 256) >> 9;
+            if (g < 0) g = 0; else if (g > 15) g = 15;
+            if (r < 0) r = 0; else if (r > 15) r = 15;
+            if (b < 0) b = 0; else if (b > 15) b = 15;
+            row[i] = t[g << 8 | r << 4 | b];
+        }
+        const int n = pack_row(row, w, fmt);
+        pack_store(a + (uint32_t)j * (uint32_t)n, row, n);
+    }
+}
+
+static void ext_reset(void) { spr_reset(); model_reset(); texs_reset(); m_row = -1; m_sm_n = 0; overlays_off(); ov_taken = 0; memset(ov_own, 0, sizeof ov_own); sf_mode = 0; pack_reset(); w2_reset(); wt_reset(); rt_reset(); cpcbus_cancel(); }
 
 // ---------------------------------------------------------------- the USB console (core 0)
 void copro_debug(copro_debug_t *d) {
@@ -3771,7 +4059,7 @@ static void UB_NOLIB UB_HOT(vout_real)(double v) {               // a result as 
     res_real_d(v);
     out_format = f;
 }
-static void UB_NOLIB UB_HOT(vout_int)(double v) {                // a BASIC integer, rounded as BASIC rounds
+static void UB_NOLIB vout_int(double v) {                // a BASIC integer, rounded as BASIC rounds
     copro_work.reals++;
     if (isnan(v)) { flags |= COPRO_ST_DIV0; v = 0.0; }
     double r = v >= 0 ? floor_x(v + 0.5) : -floor_x(-v + 0.5);
@@ -3798,7 +4086,7 @@ static bool UB_NOLIB UB_HOT(v_norm)(const double *a, double *r, int d) {
 }
 
 static void UB_NOLIB UB_HOT(m_ident)(double *m) { for (int i = 0; i < 16; i++) m[i] = (i % 5 == 0) ? 1.0 : 0.0; }
-static void UB_NOLIB UB_HOT(m_mul)(const double *a, const double *b, double *r) {
+static void UB_NOLIB UB_3D(m_mul)(const double *a, const double *b, double *r) {
     double t[16];
     for (int i = 0; i < 4; i++)
         for (int j = 0; j < 4; j++) {
@@ -3872,11 +4160,11 @@ static double UB_NOLIB UB_HOT(m_det)(const double *a) {
     return d;
 }
 // p (x y z w) through m
-static void UB_NOLIB UB_HOT(m_apply)(const double *m, const double *p, double *r) {
+static void UB_NOLIB UB_3D(m_apply)(const double *m, const double *p, double *r) {
     for (int i = 0; i < 4; i++) r[i] = m[i * 4] * p[0] + m[i * 4 + 1] * p[1] + m[i * 4 + 2] * p[2] + m[i * 4 + 3] * p[3];
 }
 // a point of d numbers through m: d 2/3 with w = 1 and divided by w after; d 4 as it is
-static void UB_NOLIB UB_HOT(m_point)(const double *m, const double *in, int d, double *out) {
+static void UB_NOLIB m_point(const double *m, const double *in, int d, double *out) {
     double p[4] = { in[0], in[1], d > 2 ? in[2] : 0.0, d > 3 ? in[3] : 1.0 }, r[4];
     m_apply(m, p, r);
     if (d < 4) {
@@ -3887,20 +4175,20 @@ static void UB_NOLIB UB_HOT(m_point)(const double *m, const double *in, int d, d
 }
 
 // quaternions: x y z w
-static void UB_NOLIB UB_HOT(q_mul)(const double *a, const double *b, double *r) {
+static void UB_NOLIB UB_3D(q_mul)(const double *a, const double *b, double *r) {
     const double x = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
     const double y = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
     const double z = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
     const double w = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
     r[0] = x; r[1] = y; r[2] = z; r[3] = w;
 }
-static void UB_NOLIB UB_HOT(q_axis)(const double *axis, double deg, double *q) {
+static void UB_NOLIB q_axis(const double *axis, double deg, double *q) {
     double a[3];
     if (!v_norm(axis, a, 3)) { q[0] = q[1] = q[2] = 0.0; q[3] = 1.0; return; }
     const double h = deg * VM_DEG / 2.0, s = sin(h);
     q[0] = a[0] * s; q[1] = a[1] * s; q[2] = a[2] * s; q[3] = cos(h);
 }
-static void UB_NOLIB UB_HOT(q_mat)(const double *q0, double *m) {
+static void UB_NOLIB q_mat(const double *q0, double *m) {
     double q[4];
     m_ident(m);
     if (!v_norm(q0, q, 4)) return;
@@ -4190,7 +4478,7 @@ static void UB_NOLIB vmath_run(int fn, int d, uint32_t n) {   // (from flash: 26
 // The small, frequent commands and v7's integer and 16.16 maths, in SRAM: execute (41K) is in
 // flash, and where in the flash cache each of its cases lands moves with every build (a case
 // could take a miss or two each time, about 0.3 us each). false: not one of these.
-static const uint8_t is_quick[256] UB_HOTDATA = {   // exec_quick's commands
+static const uint8_t is_quick[256] UB_HOTDATA = {   // 1: exec_quick's commands; 2: light ones (nothing of the 3D part, engine.h: checked by tools/light_ops.py); 0: the rest
     [CMD_ATAN2] = 1,
     [CMD_CLAMP16] = 1,
     [CMD_COS] = 1,
@@ -4232,7 +4520,67 @@ static const uint8_t is_quick[256] UB_HOTDATA = {   // exec_quick's commands
     [CMD_VEC_REFLECT] = 1,
     [CMD_VEC_SCALE] = 1,
     [CMD_VERSION] = 1,
+    [CMD_HELP] = 2, [CMD_TEX_SIZE] = 2, [CMD_SET_VGA_MODE] = 2, [CMD_SCREEN] = 2, [CMD_HDMI] = 2, [CMD_CONFIG] = 2,
+    [CMD_CONFIG_GET] = 2, [CMD_GFX_GET] = 2, [CMD_CPC_POKE] = 2, [CMD_CPC_FILL] = 2, [CMD_CPC_PIXEL_M0] = 2,
+    [CMD_CPC_PIXEL_M1] = 2, [CMD_CPC_PIXEL_M2] = 2, [CMD_CPC_LINE] = 2, [CMD_CPC_RECT_FILL] = 2,
+    [CMD_CPC_SCROLL_HW] = 2, [CMD_GFX_FILL] = 2, [CMD_GFX_CLS] = 2, [CMD_GFX_BLIT] = 2, [CMD_GFX_SCROLL] = 2,
+    [CMD_GFX_LINE] = 2, [CMD_GFX_PIXEL] = 2, [CMD_GFX_RECT] = 2, [CMD_GFX_CIRCLE] = 2, [CMD_GFX_CIRCLE_FILL] = 2,
+    [CMD_GFX_SPRITE] = 2, [CMD_GFX_HLINE] = 2, [CMD_GFX_VLINE] = 2, [CMD_FONT_WRITE] = 2, [CMD_FONT_SAVE] = 2,
+    [CMD_GTEXT] = 2, [CMD_CTEXT] = 2, [CMD_SPR_DEF] = 2, [CMD_SPR_ROW] = 2, [CMD_SPR_MAP] = 2, [CMD_SPR_GRAB] = 2,
+    [CMD_SPR_PUT] = 2, [CMD_FRACTAL_RESET] = 2, [CMD_FRACTAL_SET] = 2, [CMD_FRACTAL_VIEW] = 2,
+    [CMD_FRACTAL_PALETTE] = 2, [CMD_FRACTAL_ZOOM] = 2, [CMD_FRACTAL_DRAW] = 2, [CMD_SURFACE] = 2, [CMD_OVERLAY] = 2,
+    [CMD_OVERLAY_NEW] = 2, [CMD_OVERLAY_OPEN] = 2, [CMD_OVERLAY_FREE] = 2, [CMD_ENGINE] = 2, [CMD_OVERLAY_GET] = 2, [CMD_OVERLAY_OWNERS] = 2, [CMD_PACK_COLOURS] = 2,
+    [CMD_FILM_OPEN] = 2, [CMD_FILM_DATA] = 2, [CMD_FILM_SHOW] = 2, [CMD_FILM_CTRL] = 2, [CMD_FILM_STATUS] = 2,
+    [CMD_PROG_OPEN] = 2, [CMD_PROG_SHOW] = 2, [CMD_PROG_KEY] = 2, [CMD_PROG_STATUS] = 2, [CMD_PROG_CTRL] = 2, [CMD_PROG_PUT] = 2,
+    [CMD_PICTURE_OPEN] = 2, [CMD_PICTURE_DATA] = 2, [CMD_PICTURE_DRAW] = 2, [CMD_PICTURE_CTRL] = 2, [CMD_PICTURE_STATUS] = 2,
+    [CMD_IMAGE_PACK] = 2, [CMD_FRACTAL_IMAGE] = 2, [CMD_FRACTAL_SMOOTH] = 2, [CMD_FRACTAL_GET] = 2,
+    [CMD_CANVAS_DIRTY] = 2, [CMD_CANVAS_TOUCH] = 2, [CMD_GFX_FLIP] = 2, [CMD_MODEL_DEF] = 2, [CMD_TEX_DEF] = 2,
+    [CMD_TEX_GRAB] = 2, [CMD_MODEL_UV] = 2, [CMD_MODEL_FACES] = 2, [CMD_W_VERTS] = 2, [CMD_W_FACES] = 2,
+    [CMD_W_CAMERA] = 2, [CMD_W_PROJECT] = 2, [CMD_W_RECOLOUR] = 2, [CMD_W_COLOURS] = 2, [CMD_W_PATH] = 2, [CMD_W_PCAMERA] = 2,
+    [CMD_TEX_MIP] = 2, [CMD_TEX_ANIM] = 2, [CMD_TEX_SCROLL] = 2, [CMD_DRAW_MODE] = 2, [CMD_LIST_BEGIN] = 2,
+    [CMD_LIST_END] = 2, [CMD_LIST_POKE] = 2, [CMD_W_OPTIONS] = 2, [CMD_W_TINT] = 2, [CMD_W_DECAL] = 2,
+    [CMD_W_GRID] = 2, [CMD_RT_STOP] = 2, [CMD_RT_SPHERE] = 2, [CMD_RT_MATERIAL] = 2, [CMD_RT_CAMERA] = 2,
+    [CMD_RT_LIGHT] = 2, [CMD_RT_DEFAULT] = 2, [CMD_RT_SCENE] = 2, [CMD_RT_PART] = 2, [CMD_RT_TARGET] = 2,
+    [CMD_RT_PALETTE] = 2, [CMD_RT_PROGRESS] = 2, [CMD_RT_STATUS] = 2, [CMD_GFX_SCROLL_XY] = 2, [CMD_P_SHAPE] = 2,
+    [CMD_P_NAMES] = 2, [CMD_P_FILL] = 2, [CMD_P_TEXT] = 2, [CMD_H_SHAPE] = 2, [CMD_CON_SET] = 2, [CMD_CON_CHAR] = 2,
+    [CMD_CON_SCROLL] = 2, [CMD_CON_CLEAR] = 2, [CMD_CON_CURSOR] = 2, [CMD_MEM_WRITE] = 2, [CMD_SONG_SPACE] = 2,
+    [CMD_SONG_PLAY] = 2, [CMD_INFLATE] = 2, [CMD_BUS_PUT] = 2, [CMD_BUS_GET] = 2, [CMD_BUS_FILL] = 2,
+    [CMD_BUS_SHOW] = 2, [CMD_BUS_LOOK] = 2, [CMD_SONG_STOP] = 2, [CMD_SONG_STATUS] = 2, [CMD_MEM_READ] = 2,
 };
+// The pictures' commands (in flash: SRAM is short, and they are few)
+static __attribute__((noinline)) void picture_command(uint8_t op) {
+    switch (op) {
+    case CMD_PICTURE_OPEN: { uint32_t v = a16(); v |= (uint32_t)a8() << 16; res8((uint8_t)pict_open(v)); break; }
+    case CMD_PICTURE_DRAW: {
+        pict_draw_t d;
+        d.mode = a8();
+        uint32_t a = a16(); a |= (uint32_t)a8() << 16;
+        d.w = a16(); d.h = a16(); d.dx = s16(); d.dy = s16(); d.dw = a16(); d.dh = a16(); d.sx = s16(); d.sy = s16(); d.sw = a16(); d.sh = a16(); d.around = a16();
+        const uint32_t size = (128u << ((d.mode + 1) / 2 & 7)) * (uint32_t)d.h;
+        const bool ok = !(a & 3) && (a < 0x10000u ? d.mode == 2 && !(a & 255) && a + size <= 0x10000u : a >= 0x80000u && a + 0x40000u + size <= PICT_MEM - 0x10000u);
+        d.lo = mem_ptr(a); d.hi = mem_ptr(a + 0x40000u);
+        if (!ok || !pict_draw(&d)) flags |= COPRO_ST_OVF;
+        break;
+    }
+    case CMD_PICTURE_CTRL: { const int n = a8(); uint32_t v = a16(); v |= (uint32_t)a8() << 16; pict_ctrl(n, v); break; }
+    case CMD_PICTURE_STATUS: { uint8_t o[20]; pict_status(o); for (int i = 0; i < 20; i++) res8(o[i]); break; }
+    default: {                                  // CMD_PICTURE_DATA
+        uint32_t n = a16();
+        while (n) {                             // (a piece: to the end of the picture's room, or of the queue)
+            uint32_t m;
+            uint8_t *const to = pict_room(&m);
+            if (!m) { arg_at += n; if (pict_wants()) flags |= COPRO_ST_OVF; break; }
+            if (m > n) m = n;
+            const uint8_t *from = arg_src ? arg_src + arg_at : cmdq + (arg_at & (CMDQ_SIZE - 1));
+            if (!arg_src && m > CMDQ_SIZE - (arg_at & (CMDQ_SIZE - 1))) m = CMDQ_SIZE - (arg_at & (CMDQ_SIZE - 1));
+            memcpy(to, from, m);
+            pict_put(m);
+            arg_at += m; n -= m;
+        }
+        break;
+    }
+    }
+}
 // (-O2, not the file's -O3: 7K of SRAM, not 15K, and as quick on average; the most a command lost is 1.5 us)
 static bool __attribute__((optimize("O2","no-tree-loop-distribute-patterns"))) UB_HOT(exec_quick)(uint8_t op) {
     switch (op) {
@@ -4530,6 +4878,7 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
     }
     case CMD_GFX_GET: {
         const int x = s16(), y = s16();
+        if (sf_mode) { out_int(x < 0 || y < 0 || x >= imgw || y >= imgh ? 0 : wget_raw(x, y + PAGE_LINES * (pg_double ? pg_draw : 0)), 2, false); break; }
         unsigned c = x >= 0 && y >= 0 && x < v9990_image_width() && y < v9990_image_height() ? v9990_get_dot(x, y) : 0;
         if (c8_on && v9990_bits_per_dot() == 16) c = c16_8(c);
         out_int(c, 2, false);
@@ -4845,6 +5194,140 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         m_row = 0;                              // copro_task draws it a row at a time
         break;
     }
+    case CMD_SURFACE: {
+        uint32_t a = a8(); a |= (uint32_t)a8() << 8; a |= (uint32_t)a8() << 16;
+        const int m = a8();
+        const bool ok = m >= 1 && m <= 6 && !(a & 3) && a >= 0x80000u && a + 0x80000u <= 0x800000u;
+        if (m && !ok) { flags |= COPRO_ST_OVF; break; }   // (not a place for one: as it was)
+        sf_mode = (uint8_t)m; sf_at = a;
+        vp_x = vp_y = vp_w = vp_h = 0;
+        pg_double = false; pg_draw = 0; flip_wait = false;
+        zr_all = true;
+        break;
+    }
+    case CMD_OVERLAY: {
+        const int n = a8(), key = a8(), fl = a8(), x = s16(), y = s16(), w = a16(), h = a16();
+        uint32_t a = a8(); a |= (uint32_t)a8() << 8; a |= (uint32_t)a8() << 16;
+        if (film_on) a = film_page(n, a);
+        prog_hold(true);
+        if (prog_on) a = prog_page(n, a);
+        if (n == 255) { overlays_off(); prog_hold(false); break; }
+        if (key == 255) { overlay_off(n); prog_hold(false); break; }
+        const int line = fl & 32 ? 1024 : fl & 4 ? 512 : 256, bits = fl & 2 ? 16 : 8, half = line * bits / 16, most = line << (fl & 1);
+        const uint8_t *const p = mem_ptr(a);
+        if (n >= V9990_OVERLAYS || key > 15 || w < 1 || h < 1 || !p || (a & 3) || a + 0x40000u + (uint32_t)(half * h) > 0x800000u) { flags |= COPRO_ST_OVF; prog_hold(false); break; }
+        const uint8_t *px, *colours; int pw, ph;    // (a card program's large picture is shown as the program made it)
+        if (prog_on && prog_numbers(n, &px, &colours, &pw, &ph)) v9990_overlay(n, key, x, y, w > most ? most : w, h, false, ph << 8, px, colours, pw, fl & 16, fl & 64);
+        else v9990_overlay(n, key, x, y, w > most ? most : w, h, fl & 1, bits, p, p + 0x40000, half, fl & 16, fl & 64);
+        prog_hold(false);
+        v9990_overlay_alone(n, fl & 128);
+        if (fl & 8) { flip_wait = v9990_overlay_shown(); flip_frame = v9990_display_frame(); flip_field = v9990_field(); }
+        break;
+    }
+    case CMD_OVERLAY_NEW: {
+        uint32_t at[2];
+        res8((uint8_t)ov_open(3, 2, 2, at));
+        for (int k = 0; k < 24; k += 8) res8((uint8_t)(at[0] >> k));
+        break;
+    }
+    case CMD_OVERLAY_OPEN: {
+        const int m = a8(), d = a8();
+        uint32_t at[2];
+        res8((uint8_t)ov_open(8, m, d, at));
+        for (int i = 0; i < 2; i++) for (int k = 0; k < 24; k += 8) res8((uint8_t)(at[i] >> k));
+        break;
+    }
+    case CMD_OVERLAY_FREE: {
+        const int n = a8();
+        for (int i = 0; i < V9990_OVERLAYS; i++) if (i != 3 && (n == i || n == 255)) ov_free(i);
+        break;
+    }
+    case CMD_FILM_OPEN: res8((uint8_t)film_open()); break;
+    case CMD_FILM_DATA: {
+        uint32_t n = a16();
+        while (n) {                             // (a piece: to the end of the film's room, or of the queue)
+            uint32_t m;
+            uint8_t *const to = film_room(&m);
+            if (!m) { arg_at += n; flags |= COPRO_ST_OVF; break; }
+            if (m > n) m = n;
+            const uint8_t *from = arg_src ? arg_src + arg_at : cmdq + (arg_at & (CMDQ_SIZE - 1));
+            if (!arg_src && m > CMDQ_SIZE - (arg_at & (CMDQ_SIZE - 1))) m = CMDQ_SIZE - (arg_at & (CMDQ_SIZE - 1));
+            memcpy(to, from, m);
+            film_put(m);
+            arg_at += m; n -= m;
+        }
+        break;
+    }
+    case CMD_PROG_OPEN: { char t[64]; const int n = a8(); for (int i = 0; i < n; i++) { const char c = (char)a8(); if (i < 63) t[i] = c; } t[n < 63 ? n : 63] = 0; res8((uint8_t)prog_open(t)); break; }
+    case CMD_PROG_KEY: { const int k = a8(); prog_key(k, a8() != 0); break; }
+    case CMD_PROG_STATUS: { uint8_t o[12]; prog_status(o); for (int i = 0; i < 12; i++) res8(o[i]); break; }
+    case CMD_PROG_CTRL: if (!a8()) prog_close(); break;
+    case CMD_PROG_PUT: {
+        const int what = a8(); uint32_t n = a16(); bool ok = true;
+        if (what == 2) while (n) {              // (a piece: to the end of the queue)
+            const uint8_t *const from = arg_src ? arg_src + arg_at : cmdq + (arg_at & (CMDQ_SIZE - 1));
+            uint32_t m = n;
+            if (!arg_src && m > CMDQ_SIZE - (arg_at & (CMDQ_SIZE - 1))) m = CMDQ_SIZE - (arg_at & (CMDQ_SIZE - 1));
+            ok = prog_store(2, from, m) && ok;
+            arg_at += m; n -= m;
+        } else {
+            uint8_t s[4] = { 0 }; for (uint32_t i = 0; i < n; i++) { const uint8_t c = (uint8_t)a8(); if (i < 4) s[i] = c; }
+            ok = prog_store(what, s, n);
+        }
+        res8(ok);
+        break;
+    }
+    case CMD_PROG_SHOW:
+    case CMD_FILM_SHOW: {
+        const int n = a8(), m = a8(), w = a16(), h = a16();
+        uint32_t a[2];
+        for (int i = 0; i < 2; i++) { a[i] = a8(); a[i] |= (uint32_t)a8() << 8; a[i] |= (uint32_t)a8() << 16; }
+        uint8_t *lo[2], *hi[2];
+        for (int i = 0; i < 2; i++) { lo[i] = mem_ptr(a[i]); hi[i] = mem_ptr(a[i] + 0x40000u); }
+        if (!(op == CMD_PROG_SHOW ? prog_show : film_show)(n, m, w, h, a, lo, hi)) flags |= COPRO_ST_OVF;
+        break;
+    }
+    case CMD_FILM_CTRL: { const int n = a8(); uint32_t v = a16(); v |= (uint32_t)a8() << 16; film_ctrl(n, v); break; }
+    case CMD_FILM_STATUS: { uint8_t o[20]; film_status(o); for (int i = 0; i < 20; i++) res8(o[i]); break; }
+    case CMD_PICTURE_OPEN: case CMD_PICTURE_DATA: case CMD_PICTURE_DRAW: case CMD_PICTURE_CTRL: case CMD_PICTURE_STATUS: picture_command(op); break;
+    case CMD_ENGINE: {
+        const int e = a8();
+        if (e != 255) engine_ask(e);
+        res8(engine_want); res8(engine_now); res8((uint8_t)(engine_room() / 1024));
+        break;
+    }
+    case CMD_OVERLAY_OWNERS: for (int i = 0; i < 8; i++) res8(ov_taken >> i & 1 ? ov_who[i] : 255); break;
+    case CMD_OVERLAY_GET: out_int(v9990_overlay_shown() ? 1 : 0, 1, false); break;
+    case CMD_PACK_COLOURS: {
+        const uint8_t n = a8();
+        for (unsigned i = 0; i < n; i++) { const uint16_t v = a16(); if (i < 16) pk_col[i] = v & 0x7FFF; }
+        if (n) { pk_n = n > 16 ? 16 : n; pk_made = false; }
+        break;
+    }
+    case CMD_IMAGE_PACK: {
+        const int x = s16(), y = s16(), w = a16(), h = a16();
+        uint32_t a = a8(); a |= (uint32_t)a8() << 8; a |= (uint32_t)a8() << 16;
+        const int f = a8(), d = a8();
+        image_pack(x, y, w, h, a, f, d);
+        break;
+    }
+    case CMD_FRACTAL_IMAGE: {
+        uint32_t a = a8(); a |= (uint32_t)a8() << 8; a |= (uint32_t)a8() << 16;
+        const int w = a16(), h = a16(), asp = a16(), it = a16(), f = a8();
+        if (w < 1 || h < 1 || w > 1024 || h > 1024 || f > 3) break;
+        m_at = a; m_cols = w; m_rows = h; m_fmt = (uint8_t)f;
+        m_aspect = (asp ? asp : 256) / 256.0;
+        m_iter = it < 1 ? 1 : it > 4096 ? 4096 : it;
+        m_target = M_IMAGE;
+        m_row = 0;
+        break;
+    }
+    case CMD_FRACTAL_SMOOTH: {
+        const uint8_t n = a8(); const uint16_t cyc = a16();
+        for (unsigned i = 0; i < n; i++) { const uint16_t v = a16(); if (i < 16) m_sm[i] = v & 0x7FFF; }
+        m_sm_n = n > 16 ? 16 : n; m_sm_cycle = cyc ? cyc : 1;
+        break;
+    }
     case CMD_FRACTAL_GET: res_real_d(m_cx); res_real_d(m_cy); res_real_d(m_w); break;
 
     // ---- the canvas on the CPC's screen
@@ -4927,6 +5410,7 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         break;
     }
     case CMD_GFX_FLIP:
+        if (sf_mode) { if (pg_double) pg_draw ^= 1; break; }   // (not shown: the other page, that is all)
         if (pg_double) {
             v9990_lock();
             apply_scroll(pg_draw);              // the page drawn, with the scroll set since
@@ -4957,8 +5441,9 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
         }
         pg_double = false; pg_draw = 0; flip_wait = false; d2_mode = 0;
         vp_x = vp_y = vp_w = vp_h = 0;
+        sf_mode = 0;
         m_row = -1;
-        scope_off();
+        if (!sc_sf) scope_off();                // (one in a SURFACE is another program's as likely as not: it goes on)
         break;
     }
 
@@ -5312,6 +5797,15 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
     }
     case CMD_W_SKYTEX: w_frame_slots(); w_skytex(); break;
     case CMD_W_OPTIONS: { const int o = a8(); wsf_on = (o & 1) != 0; c8_opt = (o & 2) != 0; c8_on = c8_opt || c8_set; break; }
+    case CMD_W_COLOURS: {
+        const unsigned first = a8(), n = a8();
+        uint16_t *const p = (uint16_t *)(void *)mem_ptr(C8_MEM);
+        uint32_t *const e = (uint32_t *)(void *)(p + 256);
+        if (n && !c8_pal) for (unsigned i = 0; i < 256; i++) { p[i] = (uint16_t)c8_16(i); e[i] = e16_c8[i]; }   // (the rest stay as they were)
+        for (unsigned i = first; i < first + n; i++) { const unsigned c = a16() & 0x7FFFu; if (i < 256) { p[i] = (uint16_t)c; e[i] = E16(c); } }
+        c8_pal = n ? p : 0;
+        break;
+    }
     case CMD_W_TINT: { const uint8_t c = a8(), amt = a8(); w_tint(c, amt); break; }
     case CMD_W_DECAL: {
         const int x = s16(), y = s16(), z = s16(); const int8_t nx = (int8_t)a8(), ny = (int8_t)a8(), nz = (int8_t)a8();
@@ -5412,27 +5906,67 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
     // ---- the raytracer (copro_rt.inc)
     case CMD_RT_STOP: if (rt_y >= 0) { rt_y = -1; rt_us = rt_elapsed_us(); } break;
     case CMD_RT_SPHERE: {
+        rs_on &= (uint8_t)~1;
         const uint8_t i = a8(); const int x = s16(), y = s16(), z = s16(), r = s16(); const uint8_t m = a8();
-        if (i < RT_SPH) { rt_sph[i].x = x / 256.f; rt_sph[i].y = y / 256.f; rt_sph[i].z = z / 256.f; rt_sph[i].r = r / 256.f; rt_sph[i].m = m < RT_MAT ? m : 0; }
+        if (i < RT_SPH) { rt_sph_t *const p = &rt_kept()->sph[i]; p->x = x / 256.f; p->y = y / 256.f; p->z = z / 256.f; p->r = r / 256.f; p->m = m < RT_MAT ? m : 0; }
         break;
     }
     case CMD_RT_MATERIAL: {
+        rs_on &= (uint8_t)~1;
         const uint8_t i = a8(), r = a8(), g = a8(), b = a8(), re = a8();
-        if (i < RT_MAT) { rt_mat[i][0] = r / 255.f; rt_mat[i][1] = g / 255.f; rt_mat[i][2] = b / 255.f; rt_mat[i][3] = re / 255.f; }
+        if (i < RT_MAT) { float *const p = rt_kept()->mat[i]; p[0] = r / 255.f; p[1] = g / 255.f; p[2] = b / 255.f; p[3] = re / 255.f; }
         break;
     }
     case CMD_RT_CAMERA: {
+        rt_kept(); rs_on &= (uint8_t)~1;
         for (int k = 0; k < 3; k++) rt_cam[k] = s16() / 256.f;
         for (int k = 0; k < 3; k++) rt_tgt[k] = s16() / 256.f;
         const unsigned f = a16(); rt_fov = (f ? f : 450) / 1000.f;
         break;
     }
     case CMD_RT_LIGHT: {
+        rt_kept(); rs_on &= (uint8_t)~1;
         for (int k = 0; k < 3; k++) rt_lt[k] = s16() / 256.f;
         rt_soft = a8() / 256.f; rt_amb = a8() / 255.f;
         break;
     }
-    case CMD_RT_DEFAULT: rt_default(); break;
+    case CMD_RT_DEFAULT: rs_on &= (uint8_t)~1; rt_default(); break;
+    case CMD_RT_SCENE: {
+        uint32_t a = a8(); a |= (uint32_t)a8() << 8; a |= (uint32_t)a8() << 16;
+        const uint32_t n = a16(); const float clk = s16() / 256.f;
+        const int e = rs_read(mem_ptr(a), n, clk);
+        const rs_t *const s = RS; const char *const w = rs_errs[e];
+        rs_on = (uint8_t)((rs_on & ~1) | (e ? 0 : 1));
+        copro_work.mem += n;
+        out_int(e, 1, false); out_int(e ? s->err_line : s->line, 2, false); out_int(e ? s->err_at : n, 2, false); out_int(s->nobj, 1, false); out_int(s->nlight, 1, false);
+        int l = 0; while (w[l]) l++;
+        out_int(l, 1, false); for (int i = 0; i < l; i++) res8((uint8_t)w[i]);
+        break;
+    }
+    case CMD_RT_VIEW: {
+        rs_t *const s = RS; const unsigned asp = a16();
+        s->aspect = asp ? asp / 256.f : 1.0f; s->yaw = s16(); s->pitch = s16();
+        const unsigned z = a16(); s->zoom = z ? z / 256.f : 1.0f;
+        const uint8_t d = a8(); s->depth = d < 1 ? 5 : d > 9 ? 9 : d;
+        rs_on |= 2;
+        break;
+    }
+    case CMD_RT_PART: { rs_t *const s = RS; for (int i = 0; i < 4; i++) s->part[i] = a16(); if (s->part[0] > 0 && s->part[1] > 0) rs_on |= 4; break; }
+    case CMD_RT_PICK: case CMD_RT_WIRE: {
+        rs_view_t v; v.view = a8(); v.x = s16(); v.y = s16(); v.w = a16(); v.h = a16(); v.cu = s16() * 0.01f; v.cv = s16() * 0.01f; v.k = a16() / 16.f;
+        if (op == CMD_RT_PICK) {
+            const int dx = s16(), dy = s16(); const float plane = s16() * 0.01f; int16_t r[6];
+            out_int(rs_pick(&v, dx, dy, plane, r), 1, false);
+            for (int i = 0; i < 6; i++) res16((uint16_t)r[i]);
+        } else {
+            const uint8_t f = a8(), n = a8(); const uint16_t c = a16(), cp = a16(), cg = a16();
+            const int16_t a[4] = { (int16_t)vp_x, (int16_t)vp_y, (int16_t)vp_w, (int16_t)vp_h };   // (its lines end at the view's edges)
+            vp_x = v.x; vp_y = v.y; vp_w = v.w; vp_h = v.h; resolve_viewport();
+            rs_wire(&v, f, n, c, cp, cg);
+            vp_x = a[0]; vp_y = a[1]; vp_w = a[2]; vp_h = a[3]; resolve_viewport();
+        }
+        break;
+    }
     case CMD_RT_TARGET: { const uint8_t t = a8(); rt_target = t > 6 ? 0 : t; break; }
     case CMD_RT_PALETTE: { const uint8_t m = a8(); for (int i = 0; i < 16; i++) { const uint8_t c = a8(); if (m < 3) rt_inks[m][i] = c % 27; } break; }
     case CMD_RT_DRAW: {
@@ -5650,9 +6184,8 @@ static void execute_rest(uint8_t op, uint32_t len) {   // the rest (in flash), a
     case CMD_SONG_STOP: song_stop(); break;
     case CMD_SCOPE: {
         const unsigned kind = a16();
-        sc_ax = s16(); sc_ay = s16(); sc_aw = s16(); sc_ah = s16();
-        if (kind > 3 || (kind && (!fd_vram || fd_bpp < 8))) flags |= COPRO_ST_OVF;
-        else if (kind) scope_on((int)kind); else scope_off();
+        const int x = s16(), y = s16(), w = s16(), h = s16();
+        if (kind > 3 || !scope_set((int)kind, x, y, w, h)) flags |= COPRO_ST_OVF;
         break;
     }
     case CMD_SONG_STATUS: {
@@ -5694,7 +6227,13 @@ static void UB_HOT(execute)(uint8_t op, uint32_t len) {
     const bool hid = (d2_mode & 1) && pg_double && pg_cur < 0 && !w3d;
     if (hid) pg_cur = pg_draw;
     if ((d2_mode & 2) && !w3d) { vpx0 = 0; vpy0 = 0; vpw = imgw; vph = imgh; clip_x = 0; clip_y = 0; clip_w = (unsigned)imgw; clip_h = (unsigned)imgh; }
-    if (is_quick[op]) (void)exec_quick(op); else execute_rest(op, len);
+    const uint8_t kind = is_quick[op];
+    if (kind == 1) (void)exec_quick(op);
+    else {
+        if (!kind) place_3d();
+        execute_rest(op, len);
+        if (place_test) place_try();
+    }
     if (hid) pg_cur = -1;
 }
 
@@ -5721,6 +6260,19 @@ void copro_w_counts(uint32_t c[3]) { c[0] = w_tm_faces; c[1] = w_tm_tris; c[2] =
 int copro_fractal_row(void) { return m_row; }
 uint32_t copro_fractal_iters(void) { return m_iters; }
 int copro_tex_log2w(int slot) { return slot >= 0 && slot < TEXS_MAX ? texs_wl[slot] : -1; }
+// the console's "cmd": one command as the CPC would send it, run by the main loop's own steps here -> its results
+// (as many as fit in out), its time in us
+uint32_t copro_console_cmd(const uint8_t *c, uint32_t len, uint8_t *out, uint32_t max, uint32_t *n, void (*step)(void)) {
+    resq_r = resq_w;
+    const uint64_t t0 = (uint64_t)hal_now_cycles() / 4u;
+    copro_write(COPRO_P_CMD, c[0]);
+    for (uint32_t i = 1; i < len; i++) copro_write(COPRO_P_DATA_IN, c[i]);
+    while ((cmdq_r != cmdq_w || m_row >= 0 || rt_y >= 0) && (uint64_t)hal_now_cycles() / 4u - t0 < 60000000u) { copro_task(); step(); }
+    const uint32_t us = (uint32_t)((uint64_t)hal_now_cycles() / 4u - t0);
+    *n = 0;
+    while (resq_r != resq_w) { const uint8_t v = resq[resq_r & (RESQ_SIZE - 1)]; if (*n < max) out[(*n)++] = v; resq_r++; }
+    return us;
+}
 void copro_bench_canvas(uint8_t rom) { canvas = rom_canvas(rom); canvas_r1 = 40; canvas_new = true; }
 
 // The HDMI by itself (cpcvid_auto): the V9990's picture once its display has been on for 40 ms, the CPC's
@@ -5733,8 +6285,25 @@ static void auto_screen(void) {
     else if (now - since > 40000u) cpcvid_screen = cpc;
 }
 
+// A film's or a picture's turn (one of them is open): a piece of its work, 1 or 2 ms at the most
+static volatile bool film_stop;
+static uint32_t film_at;
+static __attribute__((noinline)) void film_turn(void) {
+    film_at = (uint32_t)hal_now_cycles();
+    if (film_stop) { film_stop = false; film_close(); pict_close(); prog_close(); return; }
+    if (tm_busy() || tm_scope_busy()) return;
+#if defined(UB_TIMING_MODEL) && UB_TIMING_MODEL
+    static bool turn;                           // (the model: a command that waits gets every other turn, as on the card)
+    if (turn && cmdq_r != cmdq_w) { turn = false; return; }
+    turn = true;
+#endif
+    const uint32_t us = prog_on ? prog_task(cmdq_r != cmdq_w ? 2000u : 3000u) : film_on ? film_task() : pict_on ? pict_task() : 0;
+    if (us && prog_on) tm_turn_us(us);
+    else if (us) tm_scope_us(us);                    // (the next command waits for it, results and STATUS don't)
+}
 void UB_HOT(copro_task)(void) {
     if (cpcvid_auto) auto_screen();
+    if (film_on | pict_on | prog_on) film_turn();
     if (flip_wait) {                            // GFX_FLIP: nothing more until the picture has it
         // shown (the display has started a picture since) and paced by the chip's own
         // fields: 50 or 60 a second whatever rate the card's DVI output runs at
@@ -5779,6 +6348,7 @@ void UB_HOT(copro_task)(void) {
         return;
     }
     while (cmdq_r != cmdq_w && m_row < 0 && !flip_wait && !bus_job) {
+        if ((film_on | pict_on | prog_on) && (uint32_t)hal_now_cycles() - film_at > 12000u) film_turn();     // (3 ms since its last)
         executing = 1;
         const uint32_t at = cmdq_r;
         if (!tm_due(at)) break;                 // (the timing model: the card has not got to it yet)
@@ -5818,11 +6388,24 @@ void UB_HOT(copro_task)(void) {
 // The CPC's reset: nothing drawn or waited for carries over (copro_reset, from core 1, before
 // core 0 runs a command again)
 static void late_reset(void) {
+    film_stop = film_on | pict_on | prog_on;              // (core 0 closes it)
     pg_double = false; pg_draw = 0; pg_cur = -1; flip_wait = false;
     scr_ax = scr_ay = scr_bx = scr_by = 0;
     con_on = false;
     scope_off();
     bus_job = bus_look = bus_show = false;
     canvas_quiet = false;
+}
+// The part of the reset that is the 3D part's memory: by core 0, before the next command that uses it (engine.h)
+void copro_reset_3d(void) {
     for (int n = 0; n < HSPR_MAX; n++) { hs_on[n] = false; hs_vx[n] = hs_vy[n] = 0; }
+    memset(w_su, 0, sizeof w_su); memset(w_sv, 0, sizeof w_sv);
+    memset(skyl, 0, sizeof skyl); memset(act, 0, sizeof act); memset(ps, 0, sizeof ps); memset(wg, 0, sizeof wg);
+    memset(ws_at, 255, sizeof ws_at);
+}
+// Can it be lent now? (Core 0, between commands.) Not in the middle of a job that uses it
+bool copro_idle_3d(void) {
+    if (sc_kind || rt_y >= 0 || bus_job) return false;
+    zs_wait(); hal_dma_wait(); dma_hi = 0;
+    return true;
 }

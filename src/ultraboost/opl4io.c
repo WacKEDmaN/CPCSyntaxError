@@ -1,5 +1,6 @@
 // opl4io.c - the OPL4's ports, timers and write queue (opl4io.h)
 #include "opl4io.h"
+#include "engine.h"
 #include "opl4.h"
 #include "song.h"
 #include "bus.h"
@@ -42,19 +43,23 @@ static void stage_pcm(void) {                   // what a read of &FF7F gives
 }
 static uint32_t period(int k) { return (256u - t_val[k]) * T1_TICKS_X10 * (k ? 4u : 1u) / 10u; }
 
-static void apply(uint32_t e) { if (e >> 17 & 1) opl4_pcm_write(e >> 8 & 0xFF, (uint8_t)e); else opl4_fm_write(e >> 8 & 0x1FF, (uint8_t)e); }
+static void apply(uint32_t e) { opl4_bus_write(e >> 8 & 0x3FF, (uint8_t)e); }
 static void FAST(put)(uint32_t t, uint32_t what) {
+    PLACE_OPL4_IN();
     if (oq_in - oq_out >= OQ) { apply(oq[oq_out % OQ]); oq_out++; opl4_full++; }   // (full: the oldest at once, none lost)
     oq[oq_in++ % OQ] = (t >> 6) << 18 | what;
     opl4_on = true;
+    PLACE_OPL4_OUT();
 }
 
 void opl4io_reset(void) {
     oq_in = oq_out = 0;
     fm_adr = 0; pcm_adr = pcm_mode = new2 = 0; mem_adr = 0; t_ctl = t_flags = 0;
     opl4_on = false;
+    PLACE_OPL4_IN();
     song_stop_now();
     opl4_reset();
+    PLACE_OPL4_OUT();
     stage_status(); stage_pcm();
 }
 void opl4io_init(void) {
@@ -117,6 +122,7 @@ __attribute__((optimize("Os"))) void FAST(opl4io_poll)(void) {
 }
 void FAST(opl4io_block)(int32_t out[8][2], uint32_t t) {
     if (!opl4_on) return;
+    PLACE_OPL4_IN();
     const uint32_t t0 = bus_now();
     while (oq_out != oq_in) {
         const uint32_t e = oq[oq_out % OQ];
@@ -124,8 +130,9 @@ void FAST(opl4io_block)(int32_t out[8][2], uint32_t t) {
         apply(e);
         oq_out++;
     }
-    song_block();
-    opl4_block(out);
+    if (place_out.opl4) place_opl4_want = 1;    // (its place is lent: heard from when core 0 has brought it back)
+    else { song_block(); opl4_block(out); }
+    PLACE_OPL4_OUT();
     const uint32_t took = bus_now() - t0;
     opl4_ticks += took;
     if (took > opl4_ticks_max) opl4_ticks_max = took;

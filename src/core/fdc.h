@@ -12,9 +12,9 @@
 //   - INT is not connected: the CPU polls the main status register (MSR).
 // A read or write goes sector by sector from R: each ID on the track compared with C, H, R
 // and N (all four); a deleted data mark (CM) ends a read after its sector unless SK skips
-// it; a CRC error in the data ends it (DE, DD); R = EOT ends it with EN, or with MT goes on
-// to the other side. A sector not found is ND, with WC (or WC and BC for &FF) when an ID
-// there had the right R and another cylinder; a track with no IDs at all is MA.
+// it; a CRC error in the ID ends it (DE), one in the data too (DE, DD); R = EOT ends it with
+// EN, or with MT goes on to the other side. A sector not found is ND, with WC when an ID there
+// had another cylinder, or BC when that cylinder was &FF; a track with no IDs at all is MA.
 //
 // TIME. The disc turns at 300 rpm, 200 ms a turn, under a 250 kbit/s MFM head: a byte every
 // 32 us, 6250 bytes from index to index. Each track's sectors are laid out on it as a
@@ -22,14 +22,16 @@
 // sync, ID, GAP 2, sync, data and GAP 3 -- the track's own GAP 3), squeezed to fit if they
 // would not. So:
 //   - a read's bytes come as its sectors' data fields pass the head, one each 32 us, and the
-//     MSR says so (RQM); a byte not taken before the next one is ready is an overrun (ST1
-//     OR) and ends the command -- a write's bytes are asked for the same way;
+//     MSR says so (RQM); a byte not taken within 31 us is an overrun (ST1 OR) and ends the
+//     command with its sector -- a write's bytes are asked for the same way;
 //   - a sector that is not there is ND only once the index hole has passed twice;
 //   - READ ID answers when the next ID field has passed; FORMAT runs index to index;
 //   - SPECIFY's times, doubled for the CPC's 4 MHz clock (the data sheet's are for 8 MHz):
 //     SRT a step every (16 - SRT) x 2 ms, HLT x 4 ms to load the head, HUT x 32 ms of idle to
 //     unload it; a SEEK steps a track at a time, the drive busy in the MSR meanwhile, and its
-//     interrupt comes when the head arrives;
+//     interrupt comes when the head arrives. How it does that (pollUnit, and what a data command
+//     does to a seek that was not sensed) is read from the chip's microcode, taken from the die
+//     by InfoSecDJ and decoded by dbalsom (github.com/dbalsom/uPD765);
 //     The chip's own answers (CB, drive busy, the ID registers, READ TRACK's counter, MT, the
 //     field lengths) are those of Kevin Thacker's "NEC765 Floppy Disc Controller Exerciser"
 //     (2002, run on a CPC+): its expected values were read from the real chip;
@@ -43,6 +45,23 @@
 
 namespace cpcse {
 
+
+// THE DRIVES. The controller is one chip; what is on its cable differs (docs: the FDC notes' measures of
+// ST3 and READY per drive). `readyHoldUs`: how long READY stays after the motor stops (the middle of the
+// measured range). `minStepUs`: a step pulse that comes sooner than this after the last one is lost.
+struct DriveType {
+    const char* id;                      // in the settings and on the command line
+    const char* label;
+    const char* note;
+    int lastTrack;                       // the head's stop, 0-based
+    int heads;
+    int minStepUs;
+    int readyHoldUs;
+    bool threeInch;                      // no disc in: write protect and two-side are on in ST3
+};
+enum DriveKind { DRIVE_AUTO, DRIVE_EME150, DRIVE_EME155, DRIVE_EME156, DRIVE_EXT3, DRIVE_PC35, DRIVE_40X2, DRIVE_NONE, DRIVE_KINDS };
+extern const DriveType DRIVE_TYPES[DRIVE_KINDS];
+int driveKindFromId(const std::string& id);  // -1: no such drive
 
 struct FdcDrive {
     int head = 0;
@@ -63,8 +82,36 @@ public:
     // ever to track 43.) An empty drive is a 3" drive.
     static constexpr int LAST_80_TRACK = 82;
     int lastTrack(int drive) const;
+
+    // What is on the cable. `d` is a drive (0 the one that is A with the A/B switch at rest, 1 the
+    // other), not a unit: the switch crosses the drive select lines, so unit 0 is then drive 1.
+    std::array<int, 2> driveKind{ DRIVE_AUTO, DRIVE_AUTO };
+    std::array<int, 2> driveSide{ -1, -1 };   // the side switch: -1 the controller's signal, 0 or 1 that side
+    bool swapDrives = false;                  // the A/B switch
+    // A PC 3.5" drive holds READY on, and the line is one for both drives: A looks ready too, with no
+    // disc and with the motor off. With this switch off its READY is as a CPC drive's.
+    bool readySwitch = false;
+    void configureDrives(const std::array<int, 2>& kind, const std::array<int, 2>& side, bool swap, bool readyOn);
+    const DriveType& type(int d) const { return DRIVE_TYPES[(size_t)driveKind[(size_t)(d & 1)]]; }
+    int driveOf(int unit) const { return (unit & 1) ^ (swapDrives ? 1 : 0); }   // DS1 is not connected
+    bool readyForced() const { return readySwitch && (driveKind[0] == DRIVE_PC35 || driveKind[1] == DRIVE_PC35); }
+    bool turning(int d) const;                // the index hole of its disc passes
+    long long speedAt(int d) const;           // when its disc is (or was) at full speed
+    bool driveReady(int d) const;             // the drive's own READY
+    int sideIndex(int d, int head) const;     // the disc's side under `head`
+    std::shared_ptr<Track> trackAt(int d, int head, int cylinder) const;
+    bool stalled = false;                     // a command waits for an index hole that does not come
+
+    // The last commands with their results, for the debugger. The same one again counts up.
+    struct LogEntry { long long at = 0; int times = 0; uint8_t sent = 0, got = 0; std::array<uint8_t, 9> command{}; std::array<uint8_t, 7> result{}; };
+    std::array<LogEntry, 32> log{};
+    unsigned logCount = 0;                    // entries ever made; the newest is log[(logCount - 1) % 32]
     static constexpr long long REVOLUTION_US = 200000;     // 300 rpm
     static constexpr int BYTE_US = 32;                     // 250 kbit/s MFM
+    // How long a byte can wait to be served. At 300 rpm the next one comes after 32 us, but a drive
+    // that turns a little fast brings it after 31. (Not the 27 of the notes: E-Motion's loader takes
+    // 30 at byte 56 of its 8K sectors, Defender of the Crown's 28.)
+    static constexpr int SERVICE_US = 31;
     static constexpr int TRACK_BYTES = (int)(REVOLUTION_US / BYTE_US);   // 6250
 
     int phase = 0, command = 0;
@@ -88,41 +135,47 @@ public:
     int scanCondition = 0;               // scans: 0x11 equal, 0x19 low or equal, 0x1d high or equal
     std::array<std::shared_ptr<Disk>, 4> drives{};
     std::array<int, 4> tracks{ 0, 0, 0, 0 };             // where each drive's head is
-    // PCN: where the chip believes each head is. It counts its own steps; the drive's stop is
-    // not seen by it (a SEEK to 45 answers 45 with the head at the stop).
-    std::array<int, 2> pcn{ 0, 0 };
     // The ID registers, kept from command to command: a READ ID that finds none gives them back.
-    int regC = 0, regH = 0, regR = 0, regN = 0;
+    // FOUR OF THEM HAVE A SECOND USE (the microcode's R00 to R03): they are the seek target of units
+    // 0 to 3, or the steps a RECALIBRATE has left. seekTarget() and pollUnit() below.
+    int regC = 0, regH = 0, regR = 0, regN = 0, regEot = 0;
     int sectorIndex = 0, activeDriveIndex = 0;
-    // The interrupt each drive has waiting for SENSE INTERRUPT STATUS: one ST0 a drive, the
-    // latest event's -- a seek ending replaces a READY change not yet sensed (-1: none).
-    std::array<int, 2> interrupts{ -1, -1 };
-    bool interruptPending() const { return interrupts[0] >= 0 || interrupts[1] >= 0; }
+    // THE FOUR UNITS, as the chip keeps them (its R08 to R0F). The CPC does not connect US1, so units
+    // 2 and 3 are drives 0 and 1 again: the same head, but a unit of their own to the chip.
+    struct Unit {
+        bool busy = false;               // the MSR's drive busy bit: a SEEK or RECALIBRATE, until its end is sensed
+        bool pending = false;            // an interrupt for SENSE INTERRUPT STATUS: the end of it, or READY changed
+        bool readySeen = false;          // READY as the chip last saw it
+        bool recal = false;              // the movement is a RECALIBRATE that has not met track 0
+        int count = 0;                   // polls towards the next step: it comes when this passes 15
+        int pcn = 0;                     // PCN: where the chip believes the head is. It counts its own steps;
+                                         // the drive's stop is not seen (a SEEK to 45 answers 45 at the stop)
+    };
+    std::array<Unit, 4> units{};
+    bool interruptPending() const { for (const Unit& u : units) if (u.pending) return true; return false; }
+    bool seeking() const { for (const Unit& u : units) if (u.busy && !u.pending) return true; return false; }
     std::function<void(std::shared_ptr<Disk>, int)> onDiskModified;
 
     // time (us since power on), the motor, the heads
     long long now = 0;
     long long motorSince = -1;           // when the disc last started to turn (-1: stopped)
     long long motorOffAt = -1;           // when the motor bit last went off (-1: not since reset)
-    int stepRateMs = 12, headLoadMs = 4, headUnloadMs = 32;   // SPECIFY's, at 4 MHz
-    long long headLoadedUntil = -1;      // the head stays loaded until then
-    // busy: the head moves. flag: the MSR's drive busy bit, set until SENSE INTERRUPT STATUS
-    // has given the end of the seek.
-    struct Seek { bool busy = false, flag = false, recal = false; long long startAt = 0, doneAt = 0; int steps = 0, moved = 0, direction = 0, st0 = 0; };
-    std::array<Seek, 2> seeks{};
-    // A seek not sensed yet follows the ID register. A READ or WRITE that ends at the end of
-    // the cylinder (EN: no TC on the CPC) leaves that register on the next cylinder, C + 1, and
-    // a drive whose SEEK or RECALIBRATE SENSE INTERRUPT STATUS has not yet given goes on
-    // seeking: once the result has been read, the head steps there by itself. The Benediction
-    // Coding Party 4 invitro loads its tracks this way, after one SEEK (roudoudou: "the FDC is
-    // changing track by itself"). AMSDOS senses every seek, so it never sees this. Deduced from
-    // that loader and the data sheet's C + 1 at the end of a cylinder; not read in the microcode.
-    int stepAfterResultUnit = -1, stepAfterResultTarget = 0;
-    void startSeek(int unit, bool recal, int target);
-    std::array<bool, 2> wasReady{ false, false };
+    // The chip's one timer: a tick every 2.048 ms at 4 MHz. All its long times are counts of it. Between
+    // commands a tick polls the four units (their steps, their READY); while the head-unload count
+    // runs it only counts that down, and nothing steps. One that falls in a command is kept, once.
+    static constexpr int TICK_US = 2048;
+    int srt = 10, hut = 1, hlt = 1;      // SPECIFY's fields as sent
+    long long nextTick = TICK_US;
+    std::array<long long, 2> lastStepAt{ -(1LL << 40), -(1LL << 40) };
+    bool tickKept = false;
+    int unloadCount = 0;                 // HUT x 16 from the start of a data command's results
+    bool headLoaded = false;
+    int selectedUnit = 0;                // the unit select lines
+    bool idResults = false;              // the results are the seven of a data command: ticks go on counting
     std::array<long long, 2> insertedAt{ -(1LL << 40), -(1LL << 40) };   // a disc turns from when it went in
-    long long lastPoll = 0;
     long long commandBusyUntil = -1;     // CB stays a moment after a SEEK's last byte (fdc.cpp)
+    long long resultsReadAt = -(1LL << 40);   // when the last result byte was read (the MSR after it)
+    bool nonDma = true;                  // SPECIFY's ND bit
     // Disc turbo (the host): the controller had a command or a seek running this recently.
     // A program reads a file sector after sector with short gaps; holdUs covers the gaps.
     long long lastBusyAt = -(1LL << 40);
@@ -130,7 +183,7 @@ public:
     // two turns of the disc, and a SEEK is there at once (AMSDOS's own motor and seek waits
     // are cut short too: GX4000::amsdosTrap).
     bool quickSpinUp = false;
-    bool busyWithin(long long holdUs) const { return phase != 0 /* idle */ || seeks[0].busy || seeks[1].busy || now - lastBusyAt < holdUs; }
+    bool busyWithin(long long holdUs) const { return (phase != 0 /* idle */ && !stalled) || seeking() || now - lastBusyAt < holdUs; }
 
     UPD765A() { reset(); }
     void reset();
@@ -147,7 +200,7 @@ public:
     void insert(std::shared_ptr<Disk> disk, int unit = 0);
     void eject(int unit = 0);
     void setMotor(int value);
-    bool ready(int drive) const;         // the drive's READY line
+    bool ready(int unit) const;          // the READY line with this unit selected
     int status();
     int read(int port);
     void write(int port, int value);
@@ -169,14 +222,25 @@ private:
     // One sector field the command moves, and the bytes it moves of it.
     struct Field { std::shared_ptr<Track> track; size_t sector = 0; long long start = 0; int c = 0, h = 0, r = 0; };
     void startTransfer(const std::vector<Field>& fields, bool toFdc);
-    void stepSeek(int drive);
+    int& seekTarget(int unit) { return unit == 0 ? regC : unit == 1 ? regH : unit == 2 ? regN : regEot; }
+    void startSeek(int unit, bool recal, int target);
+    void pollUnit(int unit);
+    void idleTick();
+    void selectUnit(int unit);
+    void beginDataCommand(int opcode);
     std::shared_ptr<Track> sideOf(int driveIndex, int head) const;
+    bool noIndex(int d);
+    bool tooSlowYet(int d, Outcome& o, long long& t);
+    void dataCommand(int opcode);
+    void logCommand();
+    void logResult();
     void finishScan();
     long long byteDue(int index) const;  // when transfer byte `index` is (or is wanted) at the head
     long long nextPass(int bytesFromIndex, long long from) const;   // the next time that place passes
     long long nextId(const Place& place, long long from) const;     // when the next whole ID field has passed
     long long nextIndex(long long from) const { return nextPass(0, from); }
     long long headReadyAt();             // the head loaded: now, or after HLT
+    void lateByte();
     void overrun();
 };
 

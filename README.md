@@ -9,6 +9,10 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
 > complete. Work continues on the user interface and on some expansions. Refer to
 > [Project status](#project-status).
 
+> **New in 0.33.0:** you can select the **type of each disc drive**, swap A and B, and select the side.
+> The disc controller is closer to the real chip. **Colour spread** can be off, for exact pixels. The
+> **Ultraboost** preview has SymbOS programs, and it runs programs on the card's own processor.
+
 > **New in 0.32.0:** a reset can **read the cartridge's file again**, for people who build cartridges.
 > The settings are saved a few seconds after a change, and are not lost in a folder that cannot be
 > written. The **PicoGX** has corrected saves, snapshots and size limits.
@@ -94,6 +98,8 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   its strength and size, and turn the mask 90 degrees. The **soft slot mask** keeps each
   pixel's colour whole under fine dark lines, as ACE-DL draws a CTM. A bloom adds a glow. A
   blur softens the edges of the pixels, as the round spot of the beam does.
+- **Colour spread** (**Video**, on by default): a colour monitor spreads the colour of each pixel a
+  little over the pixels beside it. Set it to off for exact pixels, also in screenshots and recordings.
 - **The Advanced CRT Filter** (**Video → Advanced CRT Filter**) draws the picture on the
   graphics card in two stages, each of which you can turn off. The signal stage decodes it as
   a PAL signal: the colour spreads over the pixels round it and alternate lines' colour
@@ -131,6 +137,11 @@ It runs on Windows, Linux and macOS. It has a cycle-level model of the chips of 
   - A seek takes the step rate that the program sets.
   - The drive is ready when the disc turns at full speed.
   - A program that is too slow for the bytes gets an overrun, as on a real CPC.
+- **Drive types and switches** (Discs window): the 3-inch drives of the CPC (EME-150, EME-155,
+  EME-156/157), the external FD-1, a 3.5-inch PC drive with 80 tracks, a 40-track drive with two
+  heads, or no drive. The default fits the disc. Each drive has a side switch. **Swap A and B**
+  and **Ready always on** (the Ready line of a 3.5-inch PC drive) are also in the Media menu. You
+  can change them while a program runs.
 - **Fast disc loading** (Discs window, Media menu; both off by default):
   - **Turbo**: while the disc drive works, the full CPC runs faster, up to 20 times or the
     maximum speed of your computer. All loaders work, protected loaders too.
@@ -287,6 +298,10 @@ Select the expansions in the **Expansions** menu or in the Settings window.
   Three games show its 3D engine: **SPEEDWAY** (a race on three tracks, `speedway.dsk`), **DARK BASE**
   (a first-person shooter, `darkbase.dsk`) and **COAST FLYER** (a flight simulator, the folder
   `disk_flight` on an M4 board). `|GFX` can show 256 or 32768 colours.
+  For **SymbOS** there are nine programs (`examples/ultraboost/symbos`), among them a picture viewer, a
+  film player and a 32768-colour desktop picture. The emulator also has the card's ARM processor, so
+  programs for the card itself run on Windows, Linux and macOS. **DOOM** is one of them: it is in the
+  [Ultraboost repository](https://github.com/WacKEDmaN/Ultraboost), and you need your own `DOOM.WAD`.
   Documents: [docs/ultraboost](docs/ultraboost/README.md); the discs and its ROM source:
   `examples/ultraboost`.
 - **OPL4 sound card** (YMF278B, on the AMSDAP at `&FFC4` and `&FF7E`): 18 FM channels and 24
@@ -610,6 +625,7 @@ cpcse.exe --shot out.bmp --model cpc6128 --frames 200 [--disk game.dsk] [--type 
           [--cart file.cpr] [--tape file.cdt] [--sna file.sna] [--savesna out.sna]
           [--crtc 0-5] [--gate-array 40007|40008|40010] [--z80 nmos|cmos] [--beam] [--ram 64-4160]
           [--gx4000-128k] [--plus-expansion classic|internal] [--roms <folder>]
+          [--disk-b <file>] [--drive-a <type>] [--drive-b <type>] [--drive-side-a 0|1] [--drive-side-b 0|1] [--drive-swap] [--drive-ready]
           [--disk-writeback] [--record-tape out.cdt] [--tape-fast <baud>|instant|off] [--disc-instant] [--raster-overlay]
           [--monitor-set <id>] [--hhold -79..79] [--vhold -50..50]
           [--brightness 0-100] [--contrast 0-100] [--intensity <R,G,B>]
@@ -871,7 +887,7 @@ third_party/   Dear ImGui (docking branch), RASM, ymfm, the SP0256 core, minimp3
 |---|---|
 | CRTC types 0 to 4, Gate Array, monitor | Complete. The rule sets come from the Compendium. Independent reference models and SHAKER check them. |
 | Z80 | Complete. It passes ZEXDOC, ZEXALL and all of z80test 1.2a. |
-| PSG, PPI, disc controller, tape | Complete. They agree with their data sheets and formats. The disc controller passes 94 of 97 tests whose answers come from a real chip. The CPC firmware checks the disc timing and the tape SAVE. |
+| PSG, PPI, disc controller, tape | Complete. They agree with their data sheets and formats. The disc controller passes 95 of 97 tests whose answers come from a real chip. The CPC firmware checks the disc timing and the tape SAVE. |
 | CPC Plus ASIC | Working. Its picture uses the same monitor model as the picture of a CPC. |
 | Disc images | DSK and extended DSK: read and write. HFE: read and write. IPF: read (with the SPS library). |
 | Dobbertin HD20 | Working, with X-DDOS 2.10. |
@@ -937,7 +953,8 @@ His SHAKER test suite checks it. The CSL and SSM formats are also his standards.
 - **AndyHOvine**: the Advanced CRT Filter, the TRSE options and the window placement (pull request 2), and the
   UK and other keyboard layouts (pull request 3).
 - **Renaud Guérin**: the ROM folder found from any start folder (pull request 5).
-- **Julien Cegarra**: the animated GIF recorder (pull request 6).
+- **Julien Cegarra**: the animated GIF recorder (pull request 6), and the disc controller's seek that
+  goes on after the end of a cylinder (pull request 15).
 - **flibblesan** ([sosborne-godaddy](https://github.com/sosborne-godaddy) on GitHub): the M4 Board's
   short names for long file names (pull request 7), the fast PicoGX folder list (pull request 8),
   the M4 Board's cartridge start, saves, snapshots and file handles (pull request 9), and the

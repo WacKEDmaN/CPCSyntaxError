@@ -4,6 +4,7 @@
 #include <string.h>
 #include "opl4.h"
 #include "opl4io.h"
+#include "engine.h"
 #if !(defined(UB_DEVICE) && UB_DEVICE)
 #define __compiler_memory_barrier() ((void)0)
 #endif
@@ -410,6 +411,7 @@ void song_stop(void) {
     loaded = 0;
 }
 int song_start(uint8_t *f, uint32_t len, uint8_t *end) {
+    place_opl4_back();
     song_stop();
     const bool on = opl4_on;
     opl4_on = false;                            // (core 1 leaves the chip alone while it is set up)

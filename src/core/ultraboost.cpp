@@ -15,6 +15,7 @@
 #include "bus.h"            // the firmware's headers (src/ultraboost: a copy of firmware/src)
 #include "splash.h"
 #include "copro.h"
+#include "engine.h"
 #include "devices.h"
 #include "hal.h"
 #include "roms_builtin.h"
@@ -37,6 +38,9 @@ std::vector<uint8_t> waveRom;                           // Yamaha's YRW801, when
 std::vector<uint8_t> cardMemory(8u * 1024 * 1024, 0);   // the card's PSRAM
 std::vector<uint8_t> cardStore(1024u * 1024u, 0xFF);    // the card's flash store (1 MB)
 std::string cardStoreFile;                              // where it is kept between runs
+constexpr size_t PROG_FROM = 0x140000, PROG_TO = 0xF00000;   // a card program's data and the program (card_prog.h), in a file beside it
+std::vector<uint8_t> progFlash;                         // the flash as they see it: 16 MB (made when it is first wanted)
+std::string progFile() { return cardStoreFile.empty() ? std::string() : std::filesystem::path(cardStoreFile).replace_filename("ultraboost_prog.bin").string(); }
 // The frame store dvi.c lends cpcvid on the card (the frame buffer less the CPC's line buffers)
 std::vector<uint8_t> cpcStore(153600 - 2 * (8 + 2 + 1 + 1280 + 2) * 4);
 }
@@ -80,6 +84,9 @@ void hal_v9990_lock(void) {}
 void hal_v9990_unlock(void) {}
 const uint8_t* hal_wave_rom(void) { return waveRom.size() == 0x200000 ? waveRom.data() : nullptr; }   // (the OPL4's sample ROM)
 uint8_t* hal_card_memory(void) { return cardMemory.data(); }
+const uint8_t* hal_card_cached(uint32_t at, uint32_t) { return cardMemory.data() + at; }
+uint8_t* hal_card_private(uint32_t at) { return cardMemory.data() + at; }
+void hal_card_private_end(void) {}
 uint32_t hal_card_memory_size(void) { return (uint32_t)cardMemory.size(); }
 const uint8_t* hal_store_read(uint32_t offset) { return offset < cardStore.size() ? cardStore.data() + offset : nullptr; }
 bool hal_store_write(uint32_t offset, const uint8_t* data, uint32_t len) {
@@ -87,6 +94,31 @@ bool hal_store_write(uint32_t offset, const uint8_t* data, uint32_t len) {
     std::copy(data, data + len, cardStore.begin() + offset);
     if (!cardStoreFile.empty()) { std::ofstream f(cardStoreFile, std::ios::binary); f.write((const char*)cardStore.data(), (std::streamsize)cardStore.size()); }
     return true;
+}
+
+uint8_t* hal_prog_flash(void) {
+    if (progFlash.empty()) {
+        progFlash.assign(0x1000000 + 8, 0xFF);
+        if (const std::string name = progFile(); !name.empty()) { std::ifstream f(name, std::ios::binary); if (f) f.read((char*)progFlash.data() + PROG_FROM, (std::streamsize)(PROG_TO - PROG_FROM)); }
+    }
+    return progFlash.data();
+}
+void hal_prog_write(uint32_t at, const void* data, uint32_t len) {
+    if (at < PROG_FROM || at > PROG_TO || len > PROG_TO - at || !hal_prog_flash()) return;
+    const uint8_t* const d = static_cast<const uint8_t*>(data);
+    if (std::equal(d, d + len, progFlash.begin() + at)) return;
+    std::copy(d, d + len, progFlash.begin() + at);
+    const std::string name = progFile();
+    if (name.empty()) return;
+    std::error_code none;
+    if (std::filesystem::file_size(name, none) != PROG_TO - PROG_FROM || none) {     // (a new file: whole)
+        std::ofstream f(name, std::ios::binary);
+        f.write((const char*)progFlash.data() + PROG_FROM, (std::streamsize)(PROG_TO - PROG_FROM));
+        return;
+    }
+    std::fstream f(name, std::ios::in | std::ios::out | std::ios::binary);
+    f.seekp((std::streamoff)(at - PROG_FROM));
+    f.write((const char*)d, (std::streamsize)len);
 }
 
 void hal_dma_fill32(void* dst, uint32_t word, uint32_t words) {   // (the card: a DMA channel)
@@ -152,6 +184,7 @@ void UltraboostCard::advance(long long cycles) {
     // command, and each Mandelbrot row, at the card's own time; until then this returns at once.
     busMayTake = true;
     copro_task();
+    engine_task();
     busMayTake = false;
 }
 
@@ -193,6 +226,7 @@ void UltraboostCard::powerUp() {
     std::fill(std::begin(io_read_table), std::end(io_read_table), 0xff);   // bus_init
     std::fill(cardMemory.begin(), cardMemory.end(), 0);
     std::fill(cardStore.begin(), cardStore.end(), 0xFF);   // the flash: as the file left it
+    if (storeFile != cardStoreFile) progFlash.clear();
     cardStoreFile = storeFile;
     if (!storeFile.empty()) { std::ifstream f(storeFile, std::ios::binary); if (f) f.read((char*)cardStore.data(), (std::streamsize)cardStore.size()); }
     selectedImage = nullptr;
@@ -202,6 +236,7 @@ void UltraboostCard::powerUp() {
     cardMicros = microsClock;
     sound_init();                       // (before devices_init: its reset quiets the chips)
     devices_init();
+    if (const char* t = std::getenv("CPCSE_UB_PLACE")) place_test = (uint8_t)std::atoi(t);   // (1: the 3D part and the OPL4 lent after every command, no one's memory then: engine.h)
     cpcvid_set_store(cpcStore.data(), (uint32_t)cpcStore.size());
     cpcvid_recording = 1;               // (its own store: always recording)
 }
@@ -235,6 +270,7 @@ int UltraboostCard::readPort(int port) {
     const bus_event_t ev{ true, (uint16_t)(port & 0x3fff), value, eventTicks(microsClock) };
     devices_event(&ev);                 // the read record comes after the byte was served
     copro_task();                       // core 0
+    engine_task();
     devices_poll();
     return value;
 }
@@ -260,6 +296,7 @@ void UltraboostCard::writePort(int port, int value) {
     const bus_event_t ev{ false, (uint16_t)(port & 0x3fff), (uint8_t)value, eventTicks(microsClock) };
     devices_event(&ev);
     copro_task();                       // core 0
+    engine_task();
     devices_poll();
 }
 
@@ -274,6 +311,7 @@ void UltraboostCard::tick() {
     frames++;                           // (a new HDMI picture: the GUI draws it again)
     cpcvid_run(eventTicks(microsClock));   // (core 1: the beam kept up between events)
     copro_task();
+    engine_task();
     devices_poll();
     // CPCSE_UB_COUNT=from,to: the commands run between those frames (a demo's rate), on stdout
     // (from,to,step: every step frames from there to there)
@@ -324,6 +362,11 @@ void UltraboostCard::hdmiPicture(std::vector<uint32_t>& px, int& w, int& h, bool
     static const int ow[4] = { 720, 640, 800, 1280 }, oh[4] = { 576, 480, 600, 720 };
     const int o = cpcvid_output < DVI_OUTPUTS ? cpcvid_output : 0;
     w = ow[dvi_size(o)]; h = oh[dvi_size(o)];
+    if (std::getenv("CPCSE_UB_REGS")) {    // the V9990's registers with each picture
+        std::printf("[v9990]");
+        for (int i = 6; i < 29; i++) std::printf(" %d:%02X", i, v9990_get_reg((uint8_t)i));
+        std::printf("\n");
+    }
     px.assign((size_t)w * (size_t)h, 0);
     const int shape = cpcvid_shape < 3 ? cpcvid_shape : 0;
     auto mean = [](uint32_t a, uint32_t b, uint32_t m) { return (a & b) + (((a ^ b) & m) >> 1); };
@@ -389,7 +432,30 @@ void UltraboostCard::hdmiPicture(std::vector<uint32_t>& px, int& w, int& h, bool
         }
         return;
     }
-    const int depth = v9990_depth();
+    const int depth = v9990_depth(), even = depth >= 3 ? v9990_even() : 0;
+    if (even) {                         // the wide desktop modes: their own dots, fitted once (dvi.h, dvi_even)
+        int sw = 0, ew = 0, eh = 0;
+        dvi_even(o, shape, even, &sw, &ew, &eh);
+        const int x0 = (w - ew) / 2, y0 = (h - eh) / 2;
+        uint16_t lut[64];
+        v9990_palette15(lut);
+        std::vector<uint8_t> packed((size_t)sw * 3 / 4);
+        std::vector<uint16_t> dots((size_t)sw), out((size_t)ew);
+        for (int r = 0; r < 240; r++) {
+            if (depth == 3) v9990_render_row16(dots.data(), sw, r, 240);
+            else {
+                v9990_render_even(packed.data(), sw, r, 240);
+                for (int x = 0; x < sw; x++) {
+                    const size_t at = (size_t)x / 4 * 3;
+                    dots[(size_t)x] = lut[(packed[at] | packed[at + 1] << 8 | packed[at + 2] << 16) >> x % 4 * 6 & 63];
+                }
+            }
+            dvi_even_row(out.data(), dots.data(), sw, ew);
+            for (int y = 0; y < eh; y++)
+                if (y * 240 / eh == r) for (int x = 0; x < ew; x++) px[(size_t)(y0 + y) * (size_t)w + (size_t)(x0 + x)] = col15(out[(size_t)x]);
+        }
+        return;
+    }
     if (depth == 2) {                   // the palette modes: entries, their own colours looked up as a line goes out
         uint16_t lut[256] = {};
         v9990_palette15(lut);

@@ -64,4 +64,9 @@ along with the others.
   data (2021) processed by the ESA WorldCover consortium, CC BY 4.0, changed by us to a
   coarser grid. Heights: the Mapzen / Tilezen terrain tiles (SRTM and others). The race
   tracks of SPEEDWAY are from OpenStreetMap too. `docs/ultraboost/README.md` has the details.
+- **The command times of the Ultraboost's V9990** (`src/ultraboost/v9990_core.cpp`, the tables
+  `LMMV_T` to `BMLL_T`; `v9990_timing.h`): speeds that the openMSX project (openmsx.org) measured on a
+  real V9990. openMSX is under GPL v2; only these numbers are from it, no code.
+- **The raytracer's scene** (`src/ultraboost/copro_rt.inc`): after FTB's `raytracer.h`, which credits
+  Paul Heckbert's "business card raytracer". The scene and the method are from it, no code.
 - No other software is included.

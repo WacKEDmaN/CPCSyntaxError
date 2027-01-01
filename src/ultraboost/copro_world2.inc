@@ -25,7 +25,7 @@ static uint8_t texm_n[TEXS_MAX];                // levels made (0: none)
 static int16_t texm_key[TEXS_MAX];              // the see-through value used (-1 none)
 #define MIPC_MAX 1376u                          // a 64 x 64 slot's levels (1024 + 256 + 64 + 16) in SRAM;
                                                 // a bigger slot's are read from card memory
-static uint8_t mipc[MIPC_MAX] __attribute__((aligned(4)));
+static UB_3D_DATA uint8_t mipc[MIPC_MAX] __attribute__((aligned(4)));
 static int mipc_slot = -1;
 static uint32_t texm_ofs(int slot, int l) {     // level l's offset in the slot's copies (l >= 1)
     uint32_t o = 0;
@@ -53,6 +53,16 @@ static unsigned rgb_bd8(int r, int g, int b) {
     G = G < 0 ? 0 : G > 7 ? 7 : G; R = R < 0 ? 0 : R > 7 ? 7 : R; B = B < 0 ? 0 : B > 3 ? 3 : B;
     return (unsigned)(G << 5 | R << 2 | B);
 }
+// the nearest of the program's own colours (W_COLOURS) to r g b (0-31 each, x 8); key is not one of them
+static unsigned c8_near(int r, int g, int b, int key) {
+    int best = 1 << 30; unsigned at = 0;
+    for (int i = 0; i < 256; i++) {
+        if (i == key) continue;
+        const int c = c8_pal[i], dg = g - (c >> 10 & 31) * 8, dr = r - (c >> 5 & 31) * 8, db = b - (c & 31) * 8, d = 3 * dr * dr + 4 * dg * dg + 2 * db * db;
+        if (d < best) { best = d; at = (unsigned)i; }
+    }
+    return at;
+}
 static void tex_mip(int slot, int key) {
     if (slot < 0 || slot >= TEXS_MAX || texs_wl[slot] == 255) return;
     texm_forget(slot);
@@ -72,12 +82,15 @@ static void tex_mip(int slot, int key) {
                 for (int j = 0; j < 4; j++) {
                     const unsigned c = prev[(2 * y + (j >> 1)) * pw + 2 * x + (j & 1)];
                     if ((int)c == key) { k++; continue; }
-                    int cr, cg, cb; bd8_rgb(c, &cr, &cg, &cb); r += cr; g += cg; b += cb; n++;
+                    int cr, cg, cb;
+                    if (c8_pal) { const int v = c8_pal[c]; cg = (v >> 10 & 31) * 8; cr = (v >> 5 & 31) * 8; cb = (v & 31) * 8; }
+                    else bd8_rgb(c, &cr, &cg, &cb);
+                    r += cr; g += cg; b += cb; n++;
                 }
-                dst[y * w + x] = (uint8_t)(k >= 2 || n == 0 ? (unsigned)key : rgb_bd8(r / n, g / n, b / n));
+                dst[y * w + x] = (uint8_t)(k >= 2 || n == 0 ? (unsigned)key : c8_pal ? c8_near(r / n, g / n, b / n, key) : rgb_bd8(r / n, g / n, b / n));
             }
         prev = dst;
-        copro_work.mem += (uint32_t)(w * h * 5);
+        copro_work.mem += (uint32_t)(w * h * (c8_pal ? 5 + 130 : 5));
     }
     texm_key[slot] = (int16_t)key;
     if (mipc_slot == slot) mipc_slot = -1;
@@ -111,12 +124,12 @@ static void w_frame_slots(void) {                // the slots' frame and slide n
 // ---------------------------------------------------------------- haze every 16 dots
 // W_OPTIONS b0: the haze worked out along each span (w_span picks a table every 16 dots by the
 // depth there) instead of once a face; the face's own table then lights only
-static uint8_t wsf_tab[8][256];                  // the colours hazed by q/7 (q 0-7)
+static UB_3D_DATA uint8_t wsf_tab[8][256];                  // the colours hazed by q/7 (q 0-7)
 static int wsf_haze = -1;
 static bool wsf_on;
 static void wsf_prepare(void) {                  // (at a W_DRAW... when on): the table for this haze
     wsf_ftab = 0;
-    if (!wsf_on || !(wcam.fog1 > wcam.fog0)) return;
+    if ((!wsf_on && !(c8_pal && fd_bpp == 16)) || !(wcam.fog1 > wcam.fog0)) return;   // (own colours: a table of BD8 numbers cannot haze them)
     if (wsf_haze != (int)wcam.haze) {
         for (int q = 0; q < 8; q++) for (int c = 0; c < 256; c++) wsf_tab[q][c] = (uint8_t)mix_bd8((unsigned)c, wcam.haze, q / 7.f);
         wsf_haze = (int)wcam.haze;
@@ -248,7 +261,7 @@ static void w_plane(float zp, int slot, int flags, float scale, float uo, float 
 // draws the layers that are on, 0 first, over the whole viewport (no Z): before the world.
 #define SKYL_MAX 8
 typedef struct { uint8_t slot, flags, key; uint16_t turn; int16_t hor, vscale, drift; int8_t par; } skyl_t;
-static skyl_t skyl[SKYL_MAX];
+static UB_3D_DATA skyl_t skyl[SKYL_MAX];
 static void UB_HOT(sky_run)(int y, int x0, int x1, float u, float du, float v, float dv, const uint8_t *t, int wl, int hl, int key, bool clampv, uint8_t *run) {
     const int wm = (1 << wl) - 1, h = 1 << hl;
     int rs = -1;
@@ -268,6 +281,7 @@ static void UB_HOT(sky_run)(int y, int x0, int x1, float u, float du, float v, f
 }
 // b3, in BD16: blended between the texels; where some of the four are see-through, that much of the picture behind shows
 static __attribute__((noinline)) void sky_run16(int y, int x0, int x1, float u, float du, float v, float dv, const uint8_t *t, int wl, int hl, int key, bool clampv) {
+    const uint32_t *const e16 = e16_tab();
     uint16_t *const run = (uint16_t *)(void *)span_run - x0;
     const int wm = (1 << wl) - 1, h = 1 << hl, ya = y + PAGE_LINES * pg_cur;
     int us = (int)((u - 0.5f) * 1024.f), vs = (int)((v - 0.5f + 64.f) * 1024.f);
@@ -285,7 +299,7 @@ static __attribute__((noinline)) void sky_run16(int y, int x0, int x1, float u, 
             const int a = cu & wm, b = (a + 1) & wm;
             for (int n = 0; n < 4; n++) {
                 const int r = n & 2 ? v1 : v0, c = r < 0 || r >= h ? -1 : t[(r << wl) | (n & 1 ? b : a)];
-                on[n] = c >= 0 && c != key; q[n] = on[n] ? e16_c8[c] : 0;
+                on[n] = c >= 0 && c != key; q[n] = on[n] ? e16[c] : 0;
             }
             all = on[0] + on[1] + on[2] + on[3];
             same = all == 4 && q[0] == q[1] && q[0] == q[2] && q[0] == q[3];
@@ -371,7 +385,7 @@ static void w_skytex(void) {
 static void w_tint(unsigned c, int a) {
     if (a <= 0 || !fd_vram) return;
     if (fd_bpp == 16) {
-        const uint32_t k = (uint32_t)(a * 32 + 128) >> 8, to = E16(c8_16(c)) * k;
+        const uint32_t k = (uint32_t)(a * 32 + 128) >> 8, to = E16(c8_col(c)) * k;
         uint16_t *const t = (uint16_t *)(void *)span_run;
         const int pw = vpw < 512 ? vpw : 512;
         for (int y = vpy0; y < vpy0 + vph; y++) {
@@ -442,9 +456,9 @@ static void w_decal(float x, float y, float z, float nx, float ny, float nz, flo
 // byte (a code); MAP_KIND gives each code's kind: b0 solid (stops moving), b1 opaque (stops sight
 // and rays). At MAP_DEF all cells are 0, code 0 open, every other code solid and opaque.
 #define MAP_MAXW 64
-static uint8_t map_c[MAP_MAXW * MAP_MAXW];
-static uint8_t map_dist[MAP_MAXW * MAP_MAXW];   // MAP_FLOW: steps to the target (255: none)
-static uint8_t map_kind[256];
+static UB_3D_DATA uint8_t map_c[MAP_MAXW * MAP_MAXW];
+static UB_3D_DATA uint8_t map_dist[MAP_MAXW * MAP_MAXW];   // MAP_FLOW: steps to the target (255: none)
+static UB_3D_DATA uint8_t map_kind[256];
 static int map_w, map_h;
 static float map_cell = 64, map_ox, map_oy;
 static int map_tx = -1, map_ty;                  // the flow's target cell
@@ -561,7 +575,7 @@ static int map_dir(float x, float y) {
 // the time since the last ACT_DRAW (at most 0.1 s) and draws them.
 #define ACT_MAX 64
 typedef struct { uint8_t on, slot, nfr, fps, flags, key, hit; float x, y, z, vx, vy, vz, hs, ft; } act_t;
-static act_t act[ACT_MAX];
+static UB_3D_DATA act_t act[ACT_MAX];
 static uint64_t act_last;
 static float w_dt(uint64_t *last) {              // seconds since *last (0.1 at most), and now kept
     const uint64_t now = w_now_us();
@@ -599,7 +613,7 @@ static void act_draw(void) {
 // moves them by the time since the last PS_DRAW and draws them (squares facing the camera)
 #define PS_MAX 96
 typedef struct { float x, y, z, vx, vy, vz, life, g; uint8_t c, sz; } ps_t;
-static ps_t ps[PS_MAX];
+static UB_3D_DATA ps_t ps[PS_MAX];
 static int ps_next;
 static uint64_t ps_last;
 static uint32_t ps_rng = 0x12345678u;
@@ -635,7 +649,7 @@ static void ps_draw(void) {
 #define WG_MAX 16
 #define WG_MEM 0x5B0000u                         // card memory: each group's vertices as defined, g x 4K
 typedef struct { uint16_t first, n; float ox, oy, oz, tx, ty, tz, speed; bool moving; } wg_t;
-static wg_t wg[WG_MAX];
+static UB_3D_DATA wg_t wg[WG_MAX];
 static uint64_t wg_last;
 static void wg_write(int g) {
     const wg_t *G = &wg[g];
@@ -672,7 +686,7 @@ static void wg_step(void) {
 #define GRID_MEM 0x5D0000u                       // card memory: the start of each cell's list (4096 x 2 + 2), then face numbers
 static uint16_t grid_first, grid_count;
 static bool grid_on;
-static uint8_t grid_seen[MAP_MAXW * MAP_MAXW / 8];
+static UB_3D_DATA uint8_t grid_seen[MAP_MAXW * MAP_MAXW / 8];
 static void w_face_one(unsigned fi);
 static void w_grid(unsigned first, unsigned count) {
     grid_on = false;
@@ -797,14 +811,12 @@ static void w2_reset(void) {
     texm_forget(-1);
     memset(tan_n, 0, sizeof tan_n); memset(tan_fps, 0, sizeof tan_fps);
     memset(tsc_du, 0, sizeof tsc_du); memset(tsc_dv, 0, sizeof tsc_dv);
-    for (int s = 0; s < TEXS_MAX; s++) { w_slot_now[s] = (uint8_t)s; w_su[s] = w_sv[s] = 0; texm_key[s] = -1; }
+    for (int s = 0; s < TEXS_MAX; s++) { w_slot_now[s] = (uint8_t)s; texm_key[s] = -1; }
     wsf_on = false; wsf_ftab = 0; c8_opt = false; c8_on = c8_set;
-    memset(skyl, 0, sizeof skyl);
+    c8_pal = 0;
     decal_next = decal_used = 0;
     map_w = map_h = 0; map_tx = -1;
-    memset(act, 0, sizeof act); act_last = 0;
-    memset(ps, 0, sizeof ps); ps_last = 0;
-    memset(wg, 0, sizeof wg); wg_last = 0;
+    act_last = ps_last = wg_last = 0;           // (and the 3D part's own: copro_reset_3d)
     grid_on = false;
     memset(list_len, 0, sizeof list_len); list_rec = -1;
     d2_mode = 0;

@@ -1071,7 +1071,8 @@ asp_s:  ld a,(ix+1)
 
 ;; ---------------------------------------------------------------- the card's settings
 ;; |CFG,n,v: setting n now v: 0 the HDMI output (0-7), 1 its shape (|ASPECT), 2 what it shows after
-;; power-on and a reset (0 the V9990, 1 the CPC, 2 the CPC but the V9990 while it is on), 3 the start-up logo (0, 1)
+;; power-on and a reset (0 the V9990, 1 the CPC, 2 the CPC but the V9990 while it is on), 3 the start-up logo (0, 1),
+;; 9-13 volume levels in per cent (0-200)
 ;; |CFGGET,n,@v%: what it is (n = 4: 1 when all are as kept). |CFGSAVE: keep them all in flash
 rsx_cfg:
         cp 2
@@ -1081,7 +1082,7 @@ rsx_cfg:
         jp nz,err_arg
         ld d,(ix+2)
         ld a,d
-        cp 9                            ; (0-3, 5-8: the card turns down 4, which is only read)
+        cp 14                           ; (0-3, 5-13: the card turns down 4, which is only read)
         jp nc,err_arg
         ld e,(ix+0)
         ld a,C_CONFIG

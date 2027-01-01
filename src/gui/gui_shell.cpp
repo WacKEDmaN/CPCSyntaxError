@@ -1186,6 +1186,8 @@ void GuiShell::menuMedia() {
             ImGui::EndMenu();
         }
     }
+    ImGui::MenuItem("Swap drives A and B", nullptr, &host.driveSwap);
+    ImGui::MenuItem("Ready always on (3.5\" PC drive)", nullptr, &host.driveReadyOn, host.driveReadyUsable());
     if (ImGui::MenuItem("Disc turbo loading", nullptr, host.discTurbo > 1))
         host.discTurbo = host.discTurbo > 1 ? 1 : EmuHost::TAPE_TURBO_UNLIMITED;
     if (ImGui::MenuItem("Instant disc loading", nullptr, host.discInstantLoad)) { host.discInstantLoad = !host.discInstantLoad; host.applyTapeOptions(); }
@@ -1610,6 +1612,39 @@ void GuiShell::windowMachine() {
     }
 }
 
+void GuiShell::driveCombo(int d, const char* id) {
+    int& kind = host.driveKind[(size_t)d];
+    if (ImGui::BeginCombo(id, DRIVE_TYPES[(size_t)kind].label)) {
+        for (int k = 0; k < DRIVE_KINDS; k++) {
+            if (ImGui::Selectable(DRIVE_TYPES[(size_t)k].label, k == kind)) kind = k;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", DRIVE_TYPES[(size_t)k].note);
+        }
+        ImGui::EndCombo();
+    } else if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", DRIVE_TYPES[(size_t)kind].note);
+}
+void GuiShell::sideCombo(int d, const char* id) {
+    int& side = host.driveSide[(size_t)d];
+    const bool oneHead = DRIVE_TYPES[(size_t)host.driveKind[(size_t)d]].heads < 2;
+    const char* names[3] = { oneHead ? "Side A up" : "Side: the computer", oneHead ? "Side A up" : "Side: A (0)", oneHead ? "Side B up" : "Side: B (1)" };
+    if (ImGui::BeginCombo(id, names[side + 1])) {
+        for (int s = oneHead ? 0 : -1; s < 2; s++)
+            if (ImGui::Selectable(names[s + 1], s == side || (oneHead && side < 0 && s == 0))) side = oneHead && s == 0 ? -1 : s;
+        ImGui::EndCombo();
+    } else if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(oneHead ? "This drive has one head: side B is the disc turned over\n(an image with two sides)."
+                                  : "The side switch of an external drive: the side that the computer selects,\nor always the one chosen here.");
+}
+void GuiShell::driveSwitches() {
+    checkboxWrapped("Swap A and B", &host.driveSwap);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("The A/B switch: the computer's drive A is then the second drive, and B the first.\nThe discs stay where they are.");
+    ImGui::BeginDisabled(!host.driveReadyUsable());
+    checkboxWrapped("Ready always on (3.5\" PC drive)", &host.driveReadyOn);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("A PC drive holds the Ready line on, and the line is one for both drives:\nA and B are then ready with no disc and with the motor off, as on a real CPC.\n"
+                          "Some programs stop or wait for ever with it. Off: Ready as on a CPC drive.\nFor it, one of the drives must be the 3.5\" PC drive.");
+}
+
 void GuiShell::windowMedia() {
     // Every slot the same way: what is in it (wrapping), then its buttons (a row that wraps),
     // Eject among them.
@@ -1624,6 +1659,7 @@ void GuiShell::windowMedia() {
                 ImGui::PushID(d);
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(kAccent, "%c:", 'A' + d);
+                if (host.driveSwap) { ImGui::SameLine(); ImGui::TextDisabled("(now %c)", 'B' - d); }
                 ImGui::SameLine();
                 loaded(host.diskName[d], "(empty)");
                 FlowRow row;
@@ -1634,9 +1670,18 @@ void GuiShell::windowMedia() {
                 if (row.smallButton("Edit")) { dskEditor->takeFromDrive(d); panelOpen("DSK editor") = true; }
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Open the disc in the DSK editor");
                 ImGui::EndDisabled();
+                {
+                    FlowRow which;
+                    which.field(190.0f, "##drivekind");
+                    driveCombo(d, "##drivekind");
+                    which.field(150.0f, "##driveside");
+                    sideCombo(d, "##driveside");
+                }
                 ImGui::PopID();
             }
             textWrappedDisabled("Drop a .DSK or .EDSK onto the window");
+            ImGui::Separator();
+            driveSwitches();
             // Fast loading: turbo (the whole machine faster while the disc works: every loader)
             // and instant (a file the firmware loads in one piece goes into memory at once).
             ImGui::Separator();
@@ -1910,6 +1955,7 @@ void GuiShell::windowAbout() {
         ImGui::TextWrapped("M4 Board accuracy (short names, saves, snapshots, cartridge start) and the "
                            "PicoGX folder list, saves and snapshots: flibblesan");
         ImGui::TextDisabled("https://github.com/sosborne-godaddy");
+        ImGui::TextUnformatted("GIF recorder, a disc controller seek rule: Julien Cegarra");
         ImGui::Separator();
         // ACCC §2.2 "Attribution Directive": the compendium the CRTC emulation is built
         // from asks for its mention "within the About / Credits window or documentation

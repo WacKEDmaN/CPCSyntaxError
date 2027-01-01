@@ -30,7 +30,7 @@ The V9990 picture goes out on DVI (HSTX, GPIO 12-19). The CPC keeps its own moni
 | Folder | What |
 |---|---|
 | `firmware/` | the RP2350B firmware (see [Build](#build)) |
-| `examples/ultraboost/` | the card's CPC ROM, the demos and games, the two ready-made discs (`.dsk`) and the tools that make them |
+| `examples/ultraboost/` | the card's CPC ROM, the demos and games, the ready-made discs (`.dsk`), COAST FLYER's folder for an M4 Board (`disk_flight`) and the tools that make them |
 | `hardware/` | [HARDWARE.md](HARDWARE.md), the wiring sheets, the KiCad board, the USB console and test scripts |
 
 The emulator and its tests (`emulator/`, `emulator-tests/`), the HDMI capture viewer (`hdmiview/`) and
@@ -169,9 +169,11 @@ How the card drives it (`v9990_port.cpp`):
 - **Core 1** applies every port write, and the side effect of every port read, at the chip's
   current time. Then it stages all 16 read values in the bus read table with `peekPort()`,
   because the bus answers a read before core 1 hears of it.
-- **Core 0** moves the chip's clock (raster, HI/VI interrupts, the command engine) 4 us at a time
-  under a spin lock, so core 1 never waits long. If the command engine is slower than a real
-  V9990, the chip's clock falls behind real time, not the bus.
+- **Core 0** moves the chip's clock (raster, HI/VI interrupts) and draws its commands in short slices under a spin lock: LMMV,
+  LMMM, CMMM, LMMC, CMMC and LMCM a word or a row at a time (`runEngine`), the rest by the dot. A tiny one (a letter, an icon's edge)
+  is drawn by core 1 at once. Every command is faster than a real V9990's ("The V9990's speed", below).
+- **Core 1 draws too** when core 0 is away for more than 20 us, at a coprocessor's command (`v9990_core1`). So SymbOS keeps its speed
+  while the card renders something else.
 - **/INT** follows the chip's interrupt level.
 - **No /WAIT.** The card does not hold the Z80. Software must poll TR (P#5 bit 7) before it moves
   LMMC/LMCM/POINT data, as most GFX9000 software does. (READY is free on GPIO39 if needed.)
@@ -213,12 +215,12 @@ code carries over. Changes:
 - **STATUS b4 HIGH (new):** the command queue is over 7/8 full; a program sending many commands
   without waiting (`|GLIST`) waits for it to clear, since a command that does not fit is dropped
   (QFULL).
-- **STATUS b6 DATA (new):** result bytes are waiting at &FF42. Version 2.7 (2.7: the maths engine and perspective-correct textures).
+- **STATUS b6 DATA (new):** result bytes are waiting at &FF42. Version 2.8 (2.7: the maths engine and perspective-correct textures; 2.8: drawings off the screen and over the desktop, for SymbOS; 2.9: up to seven of those at once, as large as the whole desktop; 2.10: films; 2.11: pictures; 2.12: whose each window is, a scope that stays in its own).
 - **Fixed (v7):** the CPC pixel packing. Measured with BASIC's own PLOT: in mode 0 the left
   dot's ink bits 0,1,2,3 are byte bits 7,3,5,1 and the right dot's 6,2,4,0; in mode 1 dot n has
   ink bit 0 in byte bit 7-n and ink bit 1 in bit 3-n. v7 had mode 0 mixed up and mode 1's two
   bits swapped, so inks came out wrong.
-- **Not ported:** v7's bouncing-ball demo (`&70`/`&71` are accepted and do nothing),
+- **Not ported:** v7's bouncing-ball demo (its `&70` and `&71` are the films' now),
   `SET_VGA_MODE` (no VGA; accepted and ignored).
 - **Queues:** core 1 collects commands into a 4 KB queue and core 0 runs them. Results come back
   through a 1 KB queue. STATUS shows BUSY until the queue is empty.
@@ -751,6 +753,18 @@ while the card traces).
 | `RT_STOP` &17 | - | The job stopped |
 | `RT_TARGET` &29 | t | Where it draws: 0 the V9990, 1-3 the CPC canvas in mode 0-2 (its own dots: 160, 320 or 640 across, wide or narrow), 4-6 both (traced once at the V9990's size; each canvas dot the colour nearest it) |
 | `RT_PALETTE` &2A | mode, then 16 inks | The canvas's inks for that mode (the firmware's colour numbers 0-26; mode 1 uses 4, mode 2 two): each canvas dot is the nearest of them after a 4 x 4 ordered dither. Mode 0's start as 16 picked for the scene (purples, reds, greys, greens, cyans) |
+| `RT_SCENE` &49 | address(3) length(2) clock(2, x 256) -> error, line(2), place(2), objects, lights, n, its words | A scene as text in card memory, drawn by `RT_DRAW` until `RT_DEFAULT` |
+| `RT_VIEW` &4A | dot's shape(2, x 256) yaw pitch(2 each, degrees) zoom(2, x 256) bounces | That scene from somewhere else, without reading it again |
+| `RT_PART` &4B | w h ox oy(2 each) | The next `RT_DRAW` is the part at ox, oy of a w x h picture, of any size |
+| `RT_PICK` &4C | V dx dy plane(2 each) -> object, x y z on it, x y z on the plane (2 each) | What is under a dot of view V |
+| `RT_WIRE` &4D | V flags picked, 3 colours(2 each) | The scene's edges in view V: a plan, or a cage round the picked object |
+
+**A scene as text** is a part of POV-Ray's language, read by the card's own code (`copro_scene.inc`; its head lists all
+of it): camera, lights with soft shadows, sky and fog; spheres, boxes, planes, cylinders, cones, tori, discs and
+triangles, turned and moved; checker, gradient, marble, wood and bozo; reflection, glass, bumps; `#declare`, `#if`,
+`#while`, `#for` and `clock`. 32 objects, 4 lights. `examples/ultraboost/symbos/scenes` has five. On the card, 248 x 124 dots at one ray
+take 0.3 s (balls) to 1.2 s (water), at four-dot blocks 35 to 90 ms. `V` is view(1: 0 the camera's, 1 from above, 2 in
+front, 3 the right) x y w h, the middle (2 each) and dots a unit(2, x 16); places are in hundredths.
 
 On the card (384 MHz, the console's `rt`): **0.24 s** at one ray a dot (256 x 212, 556,000 sphere
 tests), **1.82 s** at eight (antialiased). The STM32 the scene came from took 30 s for 320 x 240 at
@@ -1110,6 +1124,337 @@ sprites. The CPC screen keeps the hits and the frame rate.
 | TILES.BAS: 8 balls (`\|HVEL`/`\|HMOVE`) and a ship | 15 (5 when BASIC moved 4 balls itself) |
 | TILESMC: 64 balls and a ship, moved by the Z80 | 48 |
 
+## SymbOS: 32768 colours over its desktop (coprocessor 2.9; films 2.10; pictures 2.11; the service 2.12; DOOM and other card programs 2.14)
+
+`examples/ultraboost/symbos` has nine programs for [SymbOS](https://www.symbos.org) (made by `make_symbos.py` with RASM) and
+the include file they share. SymbOS itself is not here. Run it from the M4 board: `run"symg9k"` is the V9990
+version, whose desktop is on the card's HDMI; `run"sym"` keeps the CPC's own screen.
+
+| | |
+|---|---|
+| `FRACTAL.EXE` | Fractal Explorer: click zooms in, right click out, arrows (or W A S D) move, 1-5 the type, J the Julia set of the middle, C the colours, R the whole picture. With `symg9k` its window can be any size, up to the whole desktop |
+| `CARDWIN.EXE` | Card Window: 1 a turning model, 2 the sound, 3 the desktop's own 4 or 16 colours beside the card's 32768, O the window in 32768 colours or in SymbOS's 16, P stop. Any size too |
+| `UBVIEW.EXE` | Ultraboost Pictures: JPEG, PNG, GIF (moving ones too) and BMP in a 32768-colour window, straight from the M4's card (below) |
+| `UBDESK.EXE` | Ultraboost Desktop: a 32768-colour picture behind the desktop: any JPEG, PNG, GIF or BMP, or a `.UBW` (`make_wallpaper.py picture.jpg OUT.UBW`). File, Open; or named after the program; or `UBDESK.UBW` beside it. *Keep for the next time* (File) writes the picture's path to `UBDESK.CFG` beside the program. Closing its window leaves it running as an icon in the task bar (a click opens it again); File, Quit ends it. It is also a service for other programs (below) |
+| `ASKDESK.EXE` | Ask Desktop: asks UBDESK everything it answers and shows the bytes; its source is the example to start from |
+| `RAYSTUDI.EXE` | Ray Studio: a scene editor for the raytracer, with films (below) |
+| `UBFILM.EXE` | Ultraboost Film: video with sound in a window, read from the M4's card as it plays (below) |
+| `UBDOOM.EXE` | DOOM, the real one, in a window or on the whole screen: the card runs it, from your own `DOOM.WAD` (below) |
+| `UBVOL.EXE` | Ultraboost Volume: how loud the CPC's AY, PlayCity, the OPL4's FM, its wavetable, and samples and films each are on HDMI. *Keep* writes it into the card's flash |
+
+- **With `symg9k`** SymbOS draws 16 colours and no more: its V9990 desktops and its picture format have 16. The
+  card lays its own drawing over that on HDMI, wherever the desktop has a chosen *key* colour, so what SymbOS puts
+  in front of a window (another window, a menu, the pointer) stays in front. Menus, text and icons stay at 16
+  colours. A real GFX9000's own output shows the key colour.
+- **With `sym`** the windows are drawn by the card, dithered to the desktop's 4 colours and copied in, and the
+  fractal is on HDMI in 32768 colours at the same time. UBDESK needs `symg9k`.
+- **Several programs at once.** Port &FF4A reads back what was last written: b7 held, the rest who. `ub_lock` and
+  `ub_unlock` take turns with it; `ub_mine` = 0 says another program has drawn since, so the settings are sent again.
+  Seven windows can have an overlay at once, and UBDESK's picture is behind them all (key colour 11). They share three
+  key colours (14, 10, 9), so where two of the same colour overlap the card must know which is in front: a program calls
+  `ub_focus` with every message, and the window that comes to the front takes its overlay with it. A program ended from the Task Manager leaves
+  its slot behind; it is given back when another program finds no room, or when one starts with the same process number (coprocessor 2.12:
+  `OVERLAY_OWNERS` says whose each slot is, and SymbOS whether there is such a process).
+- **For your own program**, include `ubsym.inc` (its head says how): `ub_check` (is there a card with 2.9),
+  `ub_desktop`, `ub_colours`, `ub_surface` (any drawing command then goes to card memory), then `ub_picture` for
+  SymbOS's own colours on any desktop, or `ub_slot`, `ub_overlay`, `ub_show`, `ub_follow` and `ub_focus` for all of them. For a window wider than 256 dots
+  `ub_fit` says which mode holds it and `ub_slot_as` gets the room. `cardwin.asm` and `fractal.asm` show a window whose size
+  the user changes.
+- **Things to know** when writing one: a control of 0 dots across or down makes SymbOS fill "0" dots, which the V9990 takes as
+  all, and the desktop is gone, so give the parts their sizes before the window opens. RASM reads a label such as `ch` as the number &0C (`make_symbos.py`
+  refuses those). `rst #08` can miss a message that comes as the program falls asleep: `ub_wait` does not.
+- **How many, how large.** There is room for seven windows of up to 256 dots across, or four of 512, or one of 1024 and two
+  of 512, each with two drawings (one shown, one being made). With one drawing it is seven of 512, or three of 1024.
+
+**UBDESK as a service.** Any program can send it a message, also one that knows nothing of the card. `ubserv.inc` has the
+three calls: `serv_find` (carry: it runs), `serv_start` (starts it: `ubdesk.exe -s`) and `serv_call` (asks, waits, A = the status).
+`askdesk.asm` uses them all. In any other language: look for the program "Ultraboost D" (Program_SharedService, type 0), send the
+message to the process it names, and wait for the one that comes back, whose number is 8 higher.
+
+| Message | Bytes from 1 on | The answer's, from 1 on |
+|---|---|---|
+| 224 Wallpaper | path's address (2), its bank | 0 done, 1 no such file, 2 not a picture (the one before stays) |
+| 225 What is there | | 0, service version (1), b0 a picture is shown b1 there is one, windows free, coprocessor's version (2) |
+| 226 The picture | 0 off, 1 on, 2 kept for the next time | 0, or 1 there is none (or it could not be written) |
+| 227 Open in a window | path's address (2), its bank | Program_Run's status (0 started), application, process. A `.UBF` opens in UBFILM, the rest in UBVIEW; both must be beside UBDESK |
+| 228 A 32768-colour window | `SURFACE`'s mode (2: 256 dots of 16 bits, 4: 512), drawings (1 or 2) | 0 or 1 (no room), slot, address (3), the second's (3), the key colour to fill the window with |
+| 229 Window given back | slot | 0, or 1 it is not the sender's |
+| 230 Leftovers | 0; 1 also those in the sender's own number | 0, how many windows of ended programs were given back |
+| 231 UBDESK's own window | | 0 |
+
+- A path is a whole one (`c:\pics\boat.jpg`), up to 250 letters with a 0 behind them. Bytes 1-13 of an answer that are not named are 0.
+- It does one thing at a time, in the order asked. A large photo as wallpaper takes some seconds; the answer comes after it.
+- **Drawing stays direct to the card**: with the slot and the addresses a program sends `SURFACE`, its drawing commands and `OVERLAY` itself,
+  taking turns by port &FF4A. Messages would be far too slow for that. `ubsym.inc` still gets a slot without UBDESK.
+- It asks programs that own a window now and then whether they are there, with a message 240. Ignore it.
+- `ubdesk.exe -b [picture]` starts it with no window, `-s` with no picture either. Started twice, the second hands over to the first and ends.
+- It needs `symg9k`; under `sym` it ends at once, and `serv_call` comes back without carry.
+- An ended program's process number is given to the next one that starts. If that one never opens a card window, the old slot stays taken
+  until it ends too.
+
+**Card Window's sound view** (key 2) is drawn by the card on its own since 2027-01-01: the CPC only says once where. Before, the program turned
+it on and off for every picture. With a MOD playing in SymAmp, in the emulator: with `symg9k` 50 new pictures a second (10 before),
+with `sym` 9 (3 before), where each must be copied in. There the window also moves by a dot or two so that it starts on a whole
+byte of the screen (`ub_align`): SymbOS then copies a bitmap about five times as fast.
+
+**Ray Studio.** The camera's picture is traced beside plans from above and in front. The buttons put in a ball, box,
+cylinder, cone, ring or light. Click one and drag it: Move, Size or Turn is what a drag does, the right button moves it
+up and down (in the camera's picture), and a drag that starts on nothing turns the camera. Material, colours and three
+numbers are below; floor, sky, plans and 1, 4 or 16 rays a dot are in the menus. The picture is coarse while something
+moves and then gets finer. Keys: M S T, C copy, X delete, N the next, Z undo, arrows and U D a tenth of a unit, R record,
+Space play. *Rec* records what the mouse does; *Play* does it again **in the tracer**, and a film may be recorded over
+with another object's movement (420 places in all). It is as coarse as it must be to keep up: 8 pictures a second in the
+emulator on `symg9k`, 2 on the CPC's desktop, where each must be copied in. *Make its pictures first* (Film) makes up to
+30 and plays those smoothly. *Render* is the finished picture over the whole desktop (with `sym`, on HDMI), or a .BMP of
+320 x 240 or 640 x 480. A scene is saved as such a text with the editor's own numbers behind it in lines that begin `//:`,
+so it opens only its own files, not the ones in `scenes`. 20 objects, 4 of them lights.
+
+**Ultraboost Pictures** shows pictures as they are on a PC: nothing is converted first. The program passes the file on as it is and
+the card decodes it, so the picture grows from the top as it comes. It can be named in the Run box (`ubview.exe holiday.jpg`).
+
+| Key | |
+|---|---|
+| O | Open |
+| N, P | The folder's next, the one before (after the last, the first) |
+| F, 1 | All of it; dot for dot (right click: all of it) |
+| + - | Larger, smaller (double click: larger) |
+| Arrows, dragging | Another part of it |
+| S | A slide show of the folder, 8 seconds each |
+| Space | A moving GIF stops and goes on; else the next picture |
+| W | Behind the desktop (UBDESK, which is started if it does not run) |
+| R | From the file again |
+
+- **What it reads:** JPEG, baseline and progressive, grey, colour and CMYK, turned as its EXIF says; PNG of every depth, interlaced
+  too, with transparency over white; GIF; BMP without packing. A picture is *kept* smaller when it does not fit
+  the card's megabyte (a 4032 x 3024 photo as 504 x 378, a 1200 x 900 one as 600 x 450), and dot for dot is then of what was kept.
+- **A GIF moves** if its file and picture fit in that megabyte together; otherwise its first picture is shown.
+- **On the CPC's own desktop** (`sym`) the picture is the whole of HDMI and the window has its name and size.
+- **How long** (on the card, 720x576, without the time the M4 takes to bring the file): 640 x 360 JPEG 0.3 to 0.7 s, progressive
+  0.7 to 1.4 s; a 12-megapixel photo 1.8 to 2.1 s; 400 x 225 PNG 0.1 to 0.4 s. Drawing it in a 320 x 160 window 0.03 to 0.14 s.
+- A picture and a film use the same memory: opening one closes the other, and the program it was taken from says so or loads again.
+
+**Ultraboost Film** plays `.UBF` files in 32768 or 4096 colours, with sound on HDMI. Nothing is loaded first: the program
+reads the file from the M4 and passes it on, and the card keeps up to 512 KB of it ahead (12 to 16 seconds), so
+other programs can have the CPC meanwhile. The film can be named in SymbOS's Run box (`ubfilm.exe holiday.ubf`) or
+picked with File, Open.
+
+| Key | |
+|---|---|
+| Space | Play or pause |
+| Left, right | 10 seconds back or on (or click the line) |
+| R, L | From the start; again and again |
+| + - | Louder, softer |
+| C | 32768 or 4096 colours |
+| O | Open another |
+
+The window can be any size, up to the whole desktop, and the film keeps its shape. On the CPC's own desktop (`sym`) the film is the
+whole picture on HDMI and the window has the controls. One film plays at a time: a second player takes over and the first says so.
+
+*Making one:* `examples/ultraboost/symbos/makefilm.c` turns anything ffmpeg reads into a `.UBF` (its head says how to build it):
+`makefilm holiday.mp4 HOLIDAY.UBF --rate 36 --colours 4096 --name "Holiday"`. `--rate` is KB a second with the sound, which is what the CPC
+has to carry. It takes 15 pictures a second or fewer (half of a 24 or 25 a second film's) unless `--fps` says: more of them move better, fewer are each better. Pictures are 256 dots across. The coding (`filmcodec.h`) is this project's own:
+16 x 16 squares moved from the picture before, 8 x 8 cosine transforms and a range coder; sound at 4 bits a sample.
+
+*On the card* (2026-12-31, 720x576, a film of 256 x 144 at 24 pictures a second and 32 KB/s, SymbOS engine). One core decodes a
+picture (13 to 26 ms) while the other draws the one before at the window's size (8 to 29 ms) and makes the sound:
+
+| Desktop, window | Shown, of 24 |
+|---|---|
+| 384 x 240: 384 x 190 | 24 |
+| 384 x 240: 232 x 176 | 21 |
+| 512 x 212: 432 x 176 or 512 x 190, or with 2 more windows of the card's | 24 |
+| 768 x 240: 768 x 200 | 24 |
+| 1024 x 212: 640 x 176, 1024 x 200 | 24 |
+| 1024 x 212: 640 x 176 with 2 more windows | 12 |
+| The CPC's desktop, the film as the whole picture | 24 |
+| 512 x 212 with the normal engine (the player asks for SymbOS's) | 3 |
+
+Pictures it has no time for are left out and the sound goes on. No HDMI row was late in any of these. **Not yet
+known:** how fast a real M4 and CPC carry the file under SymbOS; the emulated M4 answers at once. If a film stops to load, make it with a lower `--rate`.
+
+| Command | Operands | |
+|---|---|---|
+| `SURFACE` &67 | address(3) mode | Drawing goes to card memory: 1 256 dots at 8 bits, 2 256 at 16, 3 512 at 8, 4 512 at 16, 5 1024 at 8, 6 1024 at 16; 0 the V9990 again |
+| `PACK_COLOURS` &68 | n, n colours(2 each) | What `IMAGE_PACK`'s numbers look like |
+| `IMAGE_PACK` &69 | x y w h(2 each) address(3) format dither | Part of a drawing in those colours, packed for the CPC (format 3: 24 bits a dot, as in a .BMP); `MEM_READ` fetches it |
+| `OVERLAY` &6A | slot key flags x y w h(2 each) address(3) | A drawing over the V9990's 4-bit picture where it has colour `key`. Flags b0 each dot twice, b1 16 bits, b2 512 dots a line, b3 wait until shown, b4 x y in the V9990's image, scrolling with it, b5 1024 dots a line (then not b2), b6 in front of the other slots from now on, b7 the V9990's cursors (SymbOS's pointer) are not shown while it is on (2.14). Slots 0-7; key 255 off, slot 255 all |
+| `OVERLAY_NEW` &6B | -> slot, address(3) | A slot (0-2, 255 none) and room for two drawings |
+| `OVERLAY_OPEN` &6E | mode drawings | -> slot, address(3), address(3): a slot (0-2, 4-7) with room for 1 or 2 drawings of `SURFACE`'s mode, in front of the others; 255: no slot or no room |
+| `OVERLAY_FREE` &6C | slot | Given back (255 all) |
+| `OVERLAY_GET` &6D | -> 1 | They show |
+| `OVERLAY_OWNERS` &6F | -> 8 | Whose each slot is: what port &FF4A's b6-0 said when it was given out (0: a program that writes nothing there), 255 nobody's (2.12) |
+| `ENGINE` &4E | which | -> wanted, now, KB free: the firmware's engine, 0 the normal one, 1 SymbOS's, 255 only ask (below) |
+| `FILM_OPEN` &70 | -> number | A new film; one that was open is gone. 0: it cannot |
+| `FILM_DATA` &71 | n(2, up to 4000), n bytes | The next bytes of the file, from its start on; `FILM_STATUS` says how much room there is |
+| `FILM_SHOW` &72 | slot mode w h(2 each) address address(3 each) | Where its pictures go: two drawings of w x h dots in `SURFACE`'s mode 2, 4 or 6, used in turn (the same twice: one). `slot` is the overlay that shows them (255 none); the card changes it at each picture. Addresses below &10000 at the start of a row, mode 2: the V9990's own 256-dot picture, black around the film; the second &10000 more: two pictures, changed by its scroll registers R#17 and R#18 |
+| `FILM_CTRL` &73 | what value(3) | 0 close; 1 play (it does from the start); 2 pause; 3 the whole file has been sent; 4 loudness 0-256; 5 go to key picture `value` (`FILM_DATA` then goes on from its place in the file); 6 colours: 1 32768, 2 4096, 0 the file's |
+| `FILM_STATUS` &74 | -> 20 bytes | number, state (0 none, 1 no picture yet, 2 filling up, 3 playing, 4 paused, 5 ended, 6 not a film; b7: a new size not drawn yet), room(2, x 256 bytes), picture(3), pictures(3), width, height, shape x 1000, pictures in 100 s, pictures left out(2 each) |
+| `PICTURE_OPEN` &75 | size(3) | -> number. A new picture file of so many bytes (0: not known); a picture or film that was open is gone. 0: it cannot |
+| `PICTURE_DATA` &76 | n(2), n bytes | The next bytes of the file; `PICTURE_STATUS` says how much room there is |
+| `PICTURE_DRAW` &77 | mode address(3) w h dx dy dw dh sx sy sw sh colour(2 each) | A drawing of w x h dots in `SURFACE`'s mode 2, 4 or 6: `colour`, and in it, at dx dy, dw x dh dots with the part sx sy sw sh of the picture, made smoothly larger or smaller. May be asked for while the file still comes |
+| `PICTURE_CTRL` &78 | what value(3) | 0 close; 1 go; 2 stop (a moving GIF); 3 the whole file has been sent |
+| `PICTURE_STATUS` &79 | -> 20 bytes | number, state (0 none, 1 not known yet, 2 coming, 3 there, 4 cut short, 5 moving, 6 cannot; b6 stopped, b7 being drawn), room(2, x 256 bytes), the file's w h, the kept picture's w h(2 each), sort (1 JPEG, 2 progressive, 3 PNG, 4 GIF, 5 BMP), a number that changes with the picture, per cent, why not (1 not a picture, 2 a sort it does not know, 3 too large, 4 the file is damaged), pictures shown(2), 2 spare |
+| `PROG_OPEN` &7A | n, n letters | -> 1. The program in the card's flash starts and is told the letters (up to 63); 0: there is none. Films and pictures are closed. It asks for engine 1 (2.14) |
+| `PROG_SHOW` &7B | as `FILM_SHOW` | Where its pictures go, scaled to that size. With a slot, 16 bits, two drawings and 200 rows or more the card keeps them as the program made them and gives them size and colours as HDMI's lines are drawn: much faster, and the drawings are then only the program's (nothing to draw into or read) |
+| `PROG_KEY` &7C | key, down | A key pressed (1) or let go (0); the numbers are the program's own |
+| `PROG_STATUS` &7D | -> 12 bytes | state (0 none, 1 starting, 2 running, 3 ended, 4 it went wrong), what is in the flash (b0 a program, b1 data), pictures(4), milliseconds(4), 0(2) |
+| `PROG_CTRL` &7E | what | 0 close it |
+| `PROG_PUT` &7F | what n(2), n bytes | -> 1 done, 0 it cannot. A program or its data into the flash: 0 a program begins, 1 its data begins (n 4: how many bytes, up to 768K and 11008K), 2 the next bytes (up to 4000), 3 that was all (n 0). What is the same already is not written again; one cut off half way does not count |
+| `FRACTAL_IMAGE` &BD | address(3) w h aspect(2 each) iterations(2) format | The fractal into card memory (format 3: `FRACTAL_SMOOTH`'s colours at 16 bits, up to 1024 dots across, laid out as `SURFACE`'s) |
+| `FRACTAL_SMOOTH` &BE | n cycle(2), n colours(2 each) | Colours blended from one to the next |
+
+Card memory: the slots' drawings &080000-&0BFFFF, &120000-&13FFFF, &180000-&1BFFFF, &200000-&21FFFF and &300000-&33FFFF
+(the last also holds textures, so it is given out last), UBDESK's picture &100000-&11FFFF, each with
+as much again 256K higher; the packed picture &270000. A film has the last megabyte, &700000-&7FFFFF, which is also
+the end of the OPL4's sample RAM. A picture has the same megabyte and &670000-&67FFFF. A song put at &100000 (`|SONGPUT`) and UBDESK's picture
+write over each other.
+
+**Card programs** (2.14) are code of their own in the card's flash, apart from the firmware: `firmware/src/card_prog.h` is all that
+the two know of each other (a picture of 256 colours, 8 sounds, the OPL4, keys, a place for what it saves). One runs on core 0
+between the firmware's own work, with SRAM lent by the 3D part and the film player and the last 1.4 MB of card memory; its pictures are
+copied by both cores and changed over while HDMI is outside the window; those of 200 rows and more are not blown up first but kept in
+256 colours, and change at the start of an HDMI picture. If it crashes or hangs, it alone is ended: the desktop goes on.
+
+### DOOM
+
+`doom/` in the [Ultraboost repository](https://github.com/WacKEDmaN/Ultraboost) (not in CPCSyntaxError) holds the game's engine (doomgeneric, from id Software's source) as a card program. It is under the GPL, and apart from the
+rest for that reason. **The game's data is not here**: `DOOM.WAD` is yours, from your own copy of the game (the shareware `DOOM1.WAD`
+under that name does too). Up to 11 MB fits: DOOM's 1.9 does (11.2 million bytes); The Ultimate DOOM's and DOOM II's are too large.
+
+1. Put `UBDOOM.EXE`, `doom/DOOM.UBP` and your `DOOM.WAD` into one folder on the M4's card.
+2. Start `UBDOOM.EXE` with `symg9k` (Start, Run). The first time it copies both into the card's flash, some minutes, with HDMI's
+   picture unsteady meanwhile; from then on it starts at once, and the two files are not needed any more. *File* puts another WAD or engine there.
+
+| Keys | |
+|---|---|
+| Arrows, Shift, Copy | walk and turn, run, sideways while held |
+| Z X | a step left, right |
+| Ctrl, Space | shoot, open |
+| The mouse | a click in the picture gives it to the game: left and right turn, the left button shoots, the right one opens. Esc gives it back. On the whole screen the game has it |
+| 1-7, Tab | the weapons, the map |
+| Esc, Return | the menu |
+| f0 | the whole screen, and the window again (*Game* has it too) |
+| f. | pictures a second, top right: off and on (`-nofps`: off from the start) |
+| f2 f3 f6 f9 | save, load, quick save, quick load |
+
+DOOM and a film or a picture cannot use the card at the same time: to open a film or a picture ends the game. While the game plays its music the OPL4 is its own, and SymbOS's own sounds from that chip are silent; when the game closes, SymbOS has the chip back as it was.
+
+Saved games and the settings stay in the card's flash (248 KB: a game takes some 10 to 60). The music comes from the OPL4's wave ROM if
+you have put it on the card ([the OPL4](#the-opl4-and-songs)), else from its FM part with the WAD's own instruments; `ubdoom.exe -fm` asks for FM.
+The card adds a chorus, a reverb and more low end to it: `-room 0` leaves that out, `-room 16` is the most (9 without it).
+With `run"sym"` the game has HDMI to itself, and the window on the CPC's screen only its menus.
+What follows the name goes to the game: `ubdoom.exe -warp 1 3 -skill 4`.
+
+The emulator runs the same `DOOM.UBP`, on Windows, Linux and macOS: it has the card's ARM processor too (`m33.c`). Its copy of the card's
+flash is the file `ultraboost_prog.bin`, with the saved games.
+
+Without a CPC: `prog store 0 <bytes>` and `prog store 1 <bytes>` on the USB console take the two files, `prog run` starts it.
+
+**SymbOS's four V9990 sizes** (its Control Panel's; its modes 8 to 11) all work, on every HDMI output, with the windows and
+the wallpaper over them, in the emulator and on the card:
+
+| SymbOS | On HDMI |
+|---|---|
+| 384 x 240 | each dot twice across, then fitted |
+| 512 x 212 (its standard) | its own dots, fitted once |
+| 768 x 240 | its own dots; at 640x480 five for six |
+| 1024 x 212 | dot for dot at 1280x720 (`\|ASPECT,1`: five for four). The other outputs have fewer than 1024 dots across: pairs are made one, spread evenly, so small text can be read but is thin. For this size use 1280x720 |
+
+SymbOS's *virtual desktop* (wider than the screen) works with each. Set to 1024 it is 1000 dots wide, so at 1024 x 212 the
+last 24 stay black but for a thin column of SymbOS's own, and at 768 x 240 a strip of the desktop's far end shows at the left.
+That is what is in the V9990's memory; a television hides it behind its edge.
+
+Tested in the emulator on every V9990 desktop size. On the real card (2026-12-30, driven over USB with the
+same commands: there is no CPC on it yet) an overlay's rows are made as they are shown. Measured on 2026-12-31 at 720x576, seven windows of 248 x 96 with a
+wallpaper, and one as large as the desktop with nothing behind it (time for a row, of the 83 us there are):
+
+| Desktop | Normal engine: 7 windows, 1 large | SymbOS engine |
+|---|---|---|
+| 384 x 240 | 31, 27 us, every 2nd row | 49, 33 us |
+| 512 x 212 | 43, 30 us | 36, 25 us |
+| 768 x 240 | 30, 19 us, every 2nd row | 48, 31 us |
+| 1024 x 212 | 41, 25 us, every 2nd row | 29 us, every 2nd row; 34 us |
+
+(With the flash at 96 MHz, as it is now; the tables further down are from before, at 128: rows took some 2 % less.) No row was late in any of them. What a row needs looked up comes on top, 12 to 17% of the processor. Where it is too much
+the windows stay, with every 2nd row shown twice. Drawing takes longer meanwhile: the rows go first, but never more than
+85% of the time.
+
+**The SymbOS engine** (`engine.c`, 2026-12-31; every program that opens a window through `ubsym.inc` asks for it, and UBDESK). Part of the card's fast memory is no longer always the
+same: an *engine* is code and data copied from flash, while the card runs, into the last 66 KB of the HDMI frame buffer.
+With SymbOS's there is no frame buffer: every V9990 mode's rows are made just before they are sent, in a ring of 84 KB
+(52 rows of 640 dots), by code in SRAM. A mode too heavy for that shows every 2nd row twice (up to every 32nd). It takes
+19 KB and 29 KB for the rows' bytes on their way from PSRAM and their interrupt's stack, so 18 KB are free there for commands made for SymbOS, and 76 KB
+more in the second place (below). `ENGINE` gives the sum. A change takes a few pictures, black. The CPC's reset, and the
+CPC's own screen on HDMI (it needs the frame buffer), bring the normal engine back. On the real card before 2.9, three windows,
+a wallpaper and a scene being traced (248 x 124):
+
+| Output | Before: a row, the trace | Normal engine now | SymbOS engine |
+|---|---|---|---|
+| 720x576 50 Hz | 44 us, 2.9 s | 42 us, 2.5 s | 43 us, 2.2 s |
+| 640x480 60 Hz | 44 us, 5.5 s | 42 us, 3.8 s | 41 us, 3.3 s |
+| 800x600 60 Hz | 47 us, 12.2 s | 45 us, 6.2 s | every 2nd row, 1.9 s |
+| 1280x720 50 Hz | 52 us, 6.8 s | 50 us, 4.6 s | 47 us, 4.1 s |
+| 1280x720 60 Hz | overlays given up | overlays given up | every 2nd row, 3.3 s |
+
+No row was late in any of them. The normal engine gained because its row code is now one block in flash (`UB_ROWS`).
+
+**The V9990's speed** (2027-01-01). SymbOS draws only through the V9990's commands, so these had to be quick. The card, with a 16-colour
+desktop on HDMI at 720x576 (the console's `vbench`), against the times of a real V9990, as the emulator's GFX9000 has them:
+
+| | before | now | a real V9990 | |
+|---|---|---|---|---|
+| Fill 200 x 150 | 190 ms | 0.63 ms | 4.2 ms | 6.7x its speed |
+| Fill 512 x 212 | | 1.20 ms | 15.2 ms | 13x |
+| Copy 244 x 118 (a window moved) | 239 ms | 1.50 ms | 6.0 ms | 4.0x |
+| Scroll 512 x 204 | | 2.86 ms | 21.9 ms | 7.6x |
+| Copy with a transparent colour, 32 x 32 | | 132 us | 215 us | 1.6x |
+| Letter or icon by CMMM, 8 x 64 | | 156 us | 286 us | 1.8x |
+| Copies by bytes (BMXL, BMLX, BMLL) | | 0.89-1.4 ms | 1.7 ms | 1.2-1.9x |
+| Line, 300 dots | | 137 us | 168 us | 1.2x |
+
+At the other HDMI sizes they take from 3 % less (640x480) to 21 % more (1280x720 at 60 Hz). On average they take 17 % longer with three 32768-colour windows on the desktop, and 24 % longer with the CPC's own screen on HDMI. A coprocessor's
+command running at the same time (a fractal) changes them by no more than -18 to +19 %, but for the smallest.
+
+SymbOS itself was tested by its own traffic: 74 seconds of `symg9k` (windows opened, moved, scrolled; 383,692 port accesses) recorded in
+the emulator and played to the V9990 on the real card at a CPC's pace (`vreplay`). The picture in VRAM was right to the bit
+in every run: alone, with three 32768-colour windows, PlayCity music, OPL4 music, and the coprocessor 90 % busy. No HDMI
+row was late, at 1280x720 with the windows and music neither. (`vbench` itself, one command back to back, can make some 60-200 rows late
+there, once in a run. There, with three windows, lines and copies with a transparent colour only equal the real chip; fills and copies
+are still 3 to 9 times faster.) An access takes the card 1.0-1.1 us. Of 3,526 bytes read back (LMCM) 1 to 6 were on the bus too late: a CPC would have had
+the byte before again, two wrong dots each. Limit found: with the OPL4 at its most (43 % of core 1) some sound samples come late in the densest picture transfers; an
+ordinary tune loses none.
+
+What that cannot show: the Z80's own time. It is most of what one waits for in SymbOS (next).
+
+**Next for SymbOS** (plans, nothing written of them):
+
+1. *Done:* the V9990's own fills and copies made faster ("The V9990's speed", above).
+2. **A screen driver of our own**, which hands the card whole jobs (text, windows, icons). SymbOS has its screen code built in and loads no
+   screen drivers, so this needs its author. It is worth it: nearly all of the drawing time is the Z80's (635 us a letter, 33 of them the
+   V9990's). Figures and details: `firmware/RESTRUCTURE_PLAN.md`. `symg9k` itself stays as it is.
+3. *Done:* UBDESK is a service other programs send messages to ("UBDESK as a service", above).
+
+Dropped: copying a drawing into SymbOS's own 16 colours. Windows in 32768 colours do it better, and a copy would go over the windows in front.
+
+**The second place** (`place_lend` in `engine.c`, 2026-12-31). The 3D world with the matrix maths (15.5 KB of code, 49 KB of
+data) and the OPL4's sound (6.6 and 6 KB) are no longer mixed with the rest of the firmware's SRAM. They have 76 KB side by
+side, just under the picture's memory. Both are there from the start. A film borrows the place while it
+is drawn (18 KB of it), and other commands made for SymbOS can:
+
+- **The 3D part** goes to card memory (&660000, 64 KB) and comes back by itself, as it was, before the next command that needs
+  it. About half of the commands never do (lines, fills, text, sprites, fractals, overlays, card memory, songs, the CPC's bus):
+  `is_quick` in `copro.c` marks them. So every command still works under SymbOS.
+- **The OPL4** is lent only while nothing has been written to it since the CPC's reset. Its registers stay. A program that starts to
+  play has it back at once, with the notes written meanwhile.
+- **What it costs** (on the card): 0.9 to 1.3 ms to lend, 1.3 to 1.9 ms to bring the 3D part back, 0.8 to 2 ms for the OPL4 (once 13, with
+  three windows at 60 Hz). A program that never uses 3D pays it once. Speed otherwise (194 cases of `bench`): 3D, fills and
+  triangles as before (a hundred-face model 5 % slower), the other commands 1.6 % slower on average, the smallest 0.1 us, and the
+  maths engine's 1 us each, as the code lies differently in flash.
+- **How it is checked:** the console's `place 1` lends both after every command and leaves rubbish there. In the emulator
+  `CPCSE_UB_PLACE=1` does it and makes that memory no one's, so a use without asking stops it at once.
+  The commands of all the discs' programs were replayed on the card with the part there and with it swapped out after every command
+  (up to 213,883 swaps a program): the V9990's memory and card memory came out the same for all 54 that send any.
+
 ## The V9990 as a text screen
 
 `|GCON,1` puts the V9990 in B3 (512 x 212, 16 colours) and mirrors the CPC's text on it, in 80,
@@ -1328,6 +1673,17 @@ the CPC's picture on HDMI). `|SONGPUT` reads its file this way too, and `RUN"BUS
   `|SCREEN`'s and `|CFG`'s numbers and SETUP's list too, and `|CFGSAVE` keeps the one in use. The CPC makes 50 a second always: each HDMI picture
   shows the newest whole one, so at 60 Hz one in five is shown twice, and none is torn (`cpctest 3` on
   the console moves a bar a byte each CPC frame, to see that).
+- **The V9990's wide desktop modes keep their own dots** (2026-12-30; `dvi_even` in `dvi.h`: 384, 512 and 768 dots
+  at 2 or 4 bits, SymbOS's among them). A monitor takes only the standard sizes, so the signal stays 720x576 or
+  whatever `|SCREEN` says and the picture is fitted into it. That was done twice (568 dots to 640, then 720), which
+  made letters uneven, and at 768 one dot in six was lost. Now the V9990's dots are kept as they are (palette
+  entries, 6 bits each: 768 x 240 is 138K) and fitted once: 720 is five for four of 576 or 15 for 16 of 768, 960 five
+  for three or five for four, 800 five for four or 768 dot for dot, 640 dot for dot or five for six. Each row is
+  exactly two lines at 720x576 and 800x600, the shape a 50 Hz television gives it (so black above and below), and
+  three at 1280x720. `|ASPECT,1` keeps its 16:9 band. 1024 dots (2026-12-31) are too many for the frame buffer, so
+  their rows are made as they are sent: dot for dot or five for four at 1280x720, and on the smaller outputs some pairs
+  made one, evenly (`dvi_fit1024`).
+  `emulator-tests/test_even.cpp` checks every output, shape and width dot by dot.
 - **The picture's shape** (`|ASPECT,s[,1]`, `CMD_HDMI` &2B; `dvi_picture` in `dvi.h` has the sizes):
   0, 4:3 at the output's full height (the default): the V9990 at 960x720 on 1280x720, black at the
   sides, 720x576 and 800x600 all filled; 1, 16:9 at its full width: all of 1280x720, a band across a
@@ -1384,7 +1740,7 @@ the CPC's picture on HDMI). `|SONGPUT` reads its file this way too, and `RUN"BUS
   interrupts on (it no longer blocks them for a 25 us line), the DMA interrupt goes first, and a
   picture far too quick restarts the stream (`dvistat` counts those: none seen). Measured: exactly
   50.0 and 60.0 pictures a second, from every start.
-- **Core 0's share** (`dvistat`, measured 2026-11-29): the V9990's picture 1.2% (720x576) / 2.2%
+- **Core 0's share** (`dvistat`, measured 2026-11-29; with sound in the stream since, 10.6% at 720x576): the V9990's picture 1.2% (720x576) / 2.2%
   (640x480) / 2.5% (800x600), the CPC's 38.5% / 35.8% / 47.2%. The emulator's timing model charges
   every command the difference, so coprocessor work runs slower while the CPC's screen is shown.
 
@@ -1419,6 +1775,12 @@ while it plays (the console's `sound`); core
 1's stack held 508 of its 1024 bytes at the most. No sample was short and no line late in any of them; at start-up
 about 30 ms go out silent while the ring fills. `|CFG,6,0` gives all of it back. (`sound core 0` makes the samples on
 core 0 again, by an interrupt every 16 lines, to compare.)
+
+**A flash of the picture, found and removed** (2026-12-31). With a PC talking to the card over USB, the OPL4 switched on and a
+desktop size of SymbOS shown, HDMI lost its step and started again about every 12 seconds. TinyUSB turns all interrupts off for a
+moment while its code comes from flash; under the picture the scan-out had only 5 us to spare, as a black line is one command and
+its transfer ended at once. Those lines are 12 commands now (`SPLIT_N` in `dvi.c`), so there are about 20 us. Since then: none in
+250 s where there were 17 in 200 s, and none in 12 s each of 32 combinations of output and mode with the OPL4 at its busiest.
 
 The emulator plays the same sound (the card's own `sound.c`), as the "Ultraboost HDMI" source in its sound
 levels: the jingle, the card's chip, PlayCity's two chips and the OPL4. It leaves out what the machine already plays: the
@@ -1494,11 +1856,13 @@ to do. Kind 1 is the wave of each channel that plays, in a grid that follows the
 CPC's own three yellow, PlayCity's six pink); a channel goes after three seconds of silence. Kind 2 is the spectrum of it
 all, 40 Hz to 11 kHz; kind 3 both. A song's name and time are on top. It works with any music the card can hear, not just songs, at 8 or 16
 bits a dot. It takes 3-4 ms of core 0 a picture (measured on the card) and 1% of core 1 (up to 24 channels at once). Its
-samples are kept in the texture copy's SRAM, so a textured drawing stops it, as `|GFX` and `|SCOPE,0` do.
+samples are kept in the texture copy's SRAM, so a textured drawing stops it, as `|GFX` and `|SCOPE,0` do. It stays in the picture it was
+turned on in: after `SURFACE` that is card memory, and it goes on there whatever is drawn elsewhere, `DRAW_RESET` included, until kind 0 or until that
+window's slot is given back (2.12). The same `SCOPE` sent again changes nothing, so a program can repeat it to be sure.
 
 `music.dsk` (`RUN"MUSIC"`) is the player with one original tune (`examples/ultraboost/tools/opltune.py`); keys 1, 2, 3 and 0 choose what HDMI shows. Each folder of `examples/ultraboost/songs/` with
-your own MOD, VGM or VGZ files makes a disc `music_<folder>.dsk`; neither the folder nor those discs go in the
-repository.
+your own MOD, VGM or VGZ files makes a disc `music_<folder>.dsk`; the folder does not go in the repository. Two such
+discs are here, `music_adlib.dsk` and `music_elekfunk.dsk`: their tunes belong to their authors (THIRD_PARTY.md).
 
 What it costs on core 1 (measured on the card): a MOD 14-15%, an AdLib tune 14%, the wave ROM's instruments 15%, all 36
 operators 20%, all 24 sample channels 28-33%, everything at once 41%. With everything at its busiest, a PlayCity
@@ -1605,13 +1969,12 @@ made them.
 | SRAM (512 KB) | |
 |---|---|
 | ROM slots (2) | 32 KB |
-| the OPL4 (its code, tables, channels and write queue) | about 14.5 KB |
+| the second place (`engine.h`): the 3D world and the matrix maths, with the texture being drawn (`texv`, 16 KB); then the OPL4's code, tables and channels | 76 KB |
 | the V9990's VRAM, the first 64K of each half (VRAM0 and VRAM1): both B1 pages, page 0 of the 512-wide modes | 128 KB |
-| DVI frame buffer (the CPC's line buffers borrow its start) | 150 KB |
-| the texture being drawn: a slot texture or v7's (`texv`, one buffer for both), up to 16 KB | 16 KB |
-| bus rings, read table, queues, line buffers, the console's cells, code run from SRAM (the drawing loops, the maths engine, the double and float routines, every command's start): the rest of .data and .bss | about 120 KB |
+| DVI frame buffer (the CPC's line buffers borrow its start; its last 66 KB are the engine's place, `engine.h`) | 150 KB |
+| bus rings, read table, queues, line buffers, the console's cells, code run from SRAM (the drawing loops, the maths engine, the double and float routines, every command's start): the rest of .data and .bss | about 108 KB |
 | the record rings with their times: events 512, writes 512 (the CPC's screen copy) | 7 KB |
-| heap (V9990 object, USB) | 6.8 KB, 4.4 KB of it used (the console's `info` shows it; under about 4.5 KB the card never comes up on USB) |
+| heap (V9990 object, USB) | 6 KB, 4.5 KB of it used (the console's `info` shows it; under about 4.5 KB the card never comes up on USB) |
 
 The V9990's VRAM is split (`V9990Vram` in `v9990_core.h`): physical addresses 0-&FFFF and
 &40000-&4FFFF (the first 64K of each half) are in SRAM, the rest in PSRAM. Every access goes through
@@ -1624,7 +1987,7 @@ by default, fonts 1-7 (&380000), sprite shapes (&400000), what each moving objec
 (&440000 for V9990 page 0, &450000 for page 1), the sprite masks (&480000) and the 3D
 models (&4C0000), their faces' texture corners (&4C8000), the texture slots (&520000, 16K each),
 the copy of the CPC's 64K (&580000), the 3D world's vertices (&600000), faces (&610000), sky
-colours and colour sets (&620000) and paths (&630000), the console's cells (&640000), and while the
+colours and colour sets (&620000) and paths (&630000), the console's cells (&640000), what the 3D part holds while its SRAM is lent (&660000), and while the
 console's `wprof` / `bprof` run, the profiler's samples (&700000). The OPL4's
 sample RAM (1.5 MB) is at &680000-&7FFFFF: the profilers write over its samples.
 
@@ -1681,8 +2044,9 @@ How (all on the card, the results the same to the byte: see below):
   line is its own transfer; a write reads its line first) and every PSRAM byte through it pushes
   code out. Through the uncached alias with 32-bit words: reads 23 ns a byte, writes 22. So all
   PSRAM use goes through that one alias (`psram_base()`), and nothing can see a stale copy.
-- **The flash at 126 MHz** (the boot set clk_sys / 3: 84 MHz at 252): every code fetch the cache
-  misses is a flash read.
+- **The flash at 96 MHz** (a quarter of 384): every code fetch the cache misses is a flash read. It ran at 128 until 2026-12-31,
+  inside its data sheet's 133, but about once in 100 MB of short reads mixed with PSRAM traffic one bit came wrong, always the same
+  column. At 96 none came in 1.7 GB, and commands take 0.6 % longer. The console's `soak 3` tests it.
 - **The texture being drawn copied to SRAM** (up to 64 x 64; a texel read at random from PSRAM is
   about 200 ns), the Z-buffer read 16 bits at a time, the CPC canvas a byte at a time per span,
   the maths engine's reals put together from the IEEE bits (not frexp/ldexp), and the hot loops in
@@ -1842,11 +2206,19 @@ different); P1/P2, YJK/YUV, 16 bits a dot and the cursors still take the old pat
 **The emulator runs the card at this pace.** `copro.c`'s timing model (`UB_TIMING_MODEL`, on in
 the emulator's build) charges each command the time `copro_timing.h` gives it. That file is
 fitted from the bench by `emulator-tests/fit_timing.py` (every command the card has, 141 of them,
-measured on the card on 2026-12-07; base cost + cost a dot of each kind, a
-canvas byte, a memory byte, a texel; within 6 % of every bench case). The coprocessor stays BUSY,
+measured on the card again on 2027-01-01; base cost + cost a dot of each kind, a
+canvas byte, a memory byte, a texel; within 11 % of every bench case). The coprocessor stays BUSY,
 with its results held back, until the card would have finished. A command that finds the card
 idle first waits half a DVI line, and pictures finish only as fast as the lines core 0 has left
-make them. `CPCSE_ULTRABOOST_FAST=1` gives the old instant card. The 3D world's commands and the
+make them. HDMI's share of core 0 is the one measured for the picture shown (`tm_dvi_share`: 11 % for 256 colours, 25 % SymbOS's desktop,
+31 % with 32768-colour windows, 43 % the CPC's screen).
+
+The card's **V9990** has the real card's time too (2027-01-01; before, the emulator gave its commands a real V9990's, and hid that the
+card was slow). `v9990_timing.h` holds what each command costs, how much longer it takes under each picture, and how long core 1 takes
+over an access: a byte read by the CPC too early is the old one, as on the card. It is within 1 % of `vbench` on the desktop for most
+commands and 20 % at worst with other pictures. `emulator-tests/bench_v9990.py` measures the card, `emulator-tests/fit_v9990.py` writes the file. The
+emulator's own GFX9000 (`--gfx9000`) keeps a real V9990's times.
+`CPCSE_ULTRABOOST_FAST=1` gives the old instant card. The 3D world's commands and the
 fractal rows have costs of their own in `copro.c` (`tm_cost`, `TM_FRACTAL_ROW_US`), fitted from
 `wbench` and `fbench`.
 
@@ -1941,6 +2313,7 @@ firmware/
   src/copro.c / .h                the coprocessor
   src/psram.c / .h                PSRAM init (QMI CS1)
   src/dvi.c / .h                  HSTX DVI out, frame buffer, HDMI's sound packets
+  src/engine.c / .h               the engines: loads one from flash into the frame buffer's end; the 3D part's and the OPL4's place, lent and brought back
   src/sound.c / .h                the CPC's AY, PlayCity, the mix (core 1)
   src/opl4.c / .h, opl4io.c / .h  the OPL4: its sound; its ports, timers and write queue
   src/song.c / .h                 the song player (MOD, VGM, gzip)
@@ -1995,7 +2368,7 @@ B1, 256x212, 8 bits a dot as G3 R3 B2: &E0 green, &1C red, &03 blue, &FF white.
 | `\|GCLS,c` | Clear to colour c |
 | `\|SCREEN,n[,o]` | What the card's HDMI output shows: n = 0 the V9990's picture, 1 the CPC's own screen (shown from power-on and after a reset); o = 0 720x576 at 50 Hz, 1 640x480 at 60 Hz, 2 800x600 at 60 Hz, 3 1280x720 at 50 Hz, 4 the same with a short blanking (a slower signal), 5 1280x720 at 60 Hz, 6 720x576 at 60 Hz, 7 is 4 at 60 Hz; none: as it is |
 | `\|ASPECT,s[,1]` | The HDMI picture's shape: s = 0 4:3 at the full height, 1 16:9 at the full width, 2 every dot the same size; with `,1` the shape and the output are kept in the card's flash for every start |
-| `\|CFG,n,v` / `\|CFGGET,n,@v%` / `\|CFGSAVE` | The card's settings: n = 0 the HDMI output (0-7), 1 the shape, 2 what HDMI shows after power-on and a reset (0 the V9990, 1 the CPC, 2 the CPC but the V9990 while a program has it on), 3 the start-up logo, 6 sound on HDMI (the CPC's chip plus an emulated PlayCity), 7 the start-up jingle, 8 the colours of `\|GFX` (0: 256, 1: 32768). `\|CFGSAVE` keeps them in flash; `\|CFGGET,4` says 1 when they all are (`CMD_CONFIG` &2C, `CMD_CONFIG_GET` &2D) |
+| `\|CFG,n,v` / `\|CFGGET,n,@v%` / `\|CFGSAVE` | The card's settings: n = 0 the HDMI output (0-7), 1 the shape, 2 what HDMI shows after power-on and a reset (0 the V9990, 1 the CPC, 2 the CPC but the V9990 while a program has it on), 3 the start-up logo, 6 sound on HDMI (the CPC's chip plus an emulated PlayCity), 7 the start-up jingle, 8 the colours of `\|GFX` (0: 256, 1: 32768), 9-13 how loud on HDMI, 0-200 per cent (2.14): 9 the CPC's AY, 10 PlayCity, 11 the OPL4's FM, 12 its wavetable, 13 the samples of films and card programs. `\|CFGSAVE` keeps them in flash; `\|CFGGET,4` says 1 when they all are (`CMD_CONFIG` &2C, `CMD_CONFIG_GET` &2D) |
 | `\|WAITKEY[,@k%]` | Wait for a key (was `CALL &BB18`) |
 | `\|VSYNC[,n]` | Wait for the CPC screen's flyback, n times (was `CALL &BD19`) |
 | `\|INKS` / `\|RESET` | The CPC's usual colours (was `CALL &BC02`) / start the CPC again (was `CALL 0`) |
@@ -2195,7 +2568,7 @@ assembles the machine code and builds the disc.
 | Program | What it shows |
 |---|---|
 | SELFTEST | Every command, PASS, FAIL or SKIP, each checked by reading the result back (79 checks; 78 on a 464 or 664, 77 and one SKIP without the bus wires). Two programs: SELFTEST runs the first half and then SELFTST2 (the whole was too big for the 16K below &4000 that `MEMORY &3FFF` leaves: "Memory full" once failures added their names). Each half starts clean (`MEMORY &3FFF`, ROM 20 unmapped, `\|GFX`); the counts go from one to the other at &9000 (fails), &9001 (passes), &9003 (skips), the failed names from &9400; &9002 = 170 when it finished |
-| SETUP | The card's settings: the HDMI resolution (it goes back after 10 seconds unless ENTER says you can see it), the shape, what HDMI starts as, the logo; S keeps them |
+| SETUP | The card's settings: the HDMI resolution (it goes back after 10 seconds unless ENTER says you can see it), the shape, what HDMI starts as, the logo; V the volume levels; S keeps them |
 | INFO | `\|UB`, `\|ROMS`, `\|COPRO`, the HDMI settings |
 | GFXTEST | The V9990 drawing commands, a key a step |
 | CANVAS | The CPC canvas in modes 0, 1, 2 |
@@ -2295,7 +2668,7 @@ SNAKE moves at its own pace (a step every few frames), so it gets steps a second
 
 ## Testing in the emulator
 
-`emulator/` is CPCSyntaxError v0.17.0 from GitHub, with the card added. The emulator compiles
+`emulator/` is CPCSyntaxError v0.32 from GitHub, with the card added. The emulator compiles
 the firmware's own `rom.c`, `devices.c`, `copro.c`, `v9990_port.cpp` and `v9990_core.cpp`, with a
 PC version of the bus and the HAL (`emulator/src/core/ultraboost.cpp`). So the device code it
 tests is the code on the card. Only the PIO + DMA bus engine and the two-core timing are replaced:
@@ -2317,7 +2690,7 @@ the RP2350"); `CPCSE_ULTRABOOST_FAST=1` in the environment makes the card instan
   start at the next reset (Machine > Reset). The card fits its V9990 too: with the GFX9000
   monitor on "switch" (the default) the screen shows the GFX9000 as soon as a program turns
   its display on (`|GFX`).
-- **Tests:** `python -I emulator-tests/run_test.py` runs six headless tests (no window):
+- **Tests:** `python -I emulator-tests/run_test.py` runs eleven headless tests (no window), these among them:
   1. ports, the ROM manager, and a pseudo ROM read back through `KL ROM SELECT`;
   2. the same with the card not fitted;
   3. the ROM's RSXs, including the error cases;
@@ -2357,7 +2730,7 @@ the RP2350"); `CPCSE_ULTRABOOST_FAST=1` in the environment makes the card instan
 
 CPCSyntaxError has the card as a preview (since 0.20.0). It compiles the card firmware's own device code
 (`src/ultraboost`: `rom.c`, `devices.c`, `copro.c`, `cpcvid.c`, `v9990_port.cpp`,
-`v9990_core.cpp`, `sound.c`, `opl4.c`, `song.c`, `scope.c`, `cpcbus.c`, `splash.c`, `help_text.c`) with a PC version of the bus and the HAL (`src/core/ultraboost.cpp`). So the
+`v9990_core.cpp`, `sound.c`, `opl4.c`, `song.c`, `scope.c`, `cpcbus.c`, `engine.c`, `film.c`, `pict.c`, `prog.c`, `splash.c`, `help_text.c`) with a PC version of the bus and the HAL (`src/core/ultraboost.cpp`). So the
 device code that runs is the code on the card. Only the PIO + DMA bus engine and the two cores
 are replaced:
 - the card sees only I/O cycles with A15 = A14 = 1;
@@ -2402,6 +2775,18 @@ Yamaha's sample ROM: `yrw801.rom` in the `roms` folder, the same file that the O
 **The CPC's bus:** the emulator does the card's bus cycles too (`|BPUT`, `|BGET`, `|BFILL`). The Z80
 stops, and the video, the sound and the interrupts go on. `CPCSE_UB_NOBUS=1` in the environment gives
 a card without the bus wires.
+
+**SymbOS, films and pictures:** the SymbOS programs are in `examples/ultraboost/symbos`. Put them in the
+folder of the M4 Board and start them from SymbOS.
+
+**Card programs (DOOM):** the emulator has the card's ARM processor (a Cortex-M33, `src/ultraboost/m33.c`), so it
+runs the same program file as the card, on Windows, Linux and macOS. Put `UBDOOM.EXE`, `DOOM.UBP` and
+the `DOOM.WAD` of your own copy in one folder of the M4 Board, and start `UBDOOM.EXE` from SymbOS. The
+first start copies the two files to the card's flash, which takes about three minutes. The emulator
+keeps that flash, with the saved games, in `ultraboost_prog.bin` beside its settings. `DOOM.UBP` and its
+source (GPL v2) are in the [Ultraboost repository](https://github.com/WacKEDmaN/Ultraboost), folder
+`doom`; they are not part of CPCSyntaxError. The speed is that of the card: each instruction and each
+cache miss has its time, and HDMI takes its share of the processor as measured on the card.
 
 **Timing:** each coprocessor command takes the time that the card's bench measured on the RP2350
 (`copro_timing.h`, measured at 378 MHz and scaled to the card's 384 MHz). A command starts when
@@ -2450,22 +2835,25 @@ Then the card on the bus, from the USB console: `busrq` (asks and gives back, dr
 
 ## Status
 
-- **Builds** with no warnings (pico-sdk 2.3.1). **Not tested on hardware.** The device code
-  (ROMs, ports, coprocessor, V9990 and its staging) is tested in the emulator. These can only be
-  tested on the board:
-  - the PIO/DMA timing;
-  - the PSRAM init;
-  - the DVI output;
-  - core 0's speed (V9990 clock + coprocessor + rendering).
+- **Builds** with no warnings (pico-sdk 2.3.1). **The module runs on its own**: its PSRAM, its HDMI
+  output and the speed of its commands are tested and measured there (see [Timing](#timing)). **It has
+  not been connected to a CPC yet**, so the timing of the bus (PIO and DMA) is not tested. The device
+  code (ROMs, ports, coprocessor, V9990 and its staging) is also tested in the emulator.
 - Done: pin plan, ROM path, ROMDIS, ROM select, ROM slots and manager ports, built-in ROMs, I/O
   decode, event rings, test/ID ports, /RESET, /INT (the V9990's frame interrupt, `|GINT`), the
   Ultraboost ROM, CPC number formats, the V9990 (shared with the emulator; B1 double buffer,
   hardware scroll, P1 tiles and sprites, B3 text console), the coprocessor (solid 3D models),
   PSRAM, DVI.
 - Next:
-  - measure on the board;
+  - connect the card to a CPC and test the bus;
   - a faster per-line renderer for DVI;
   - save pseudo ROMs to flash.
 - Known clash: the Amdrum decodes &FFxx only partly, so it clashes with &FF40-&FF7F.
 - ROMDIS: the card drives it high and releases it (no drive low), so another ROM board can share
   the line. GPIO20 also has its pull-down on, as a back-up for the CPC's own pull-down.
+
+## Licence
+
+BSD 3-Clause: see [LICENSE](https://github.com/WacKEDmaN/Ultraboost/blob/main/LICENSE). Use it, change it, build it and sell it, as long as the copyright notice stays with it.
+The parts that follow other people's work, and the track and map data (OpenStreetMap, ODbL; ESA WorldCover, CC BY 4.0), are listed in
+[THIRD_PARTY.md](https://github.com/WacKEDmaN/Ultraboost/blob/main/THIRD_PARTY.md).

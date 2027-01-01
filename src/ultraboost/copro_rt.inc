@@ -10,11 +10,17 @@ static const uint8_t rt_bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15
 #define RT_SPH 16
 #define RT_MAT 8
 typedef struct { float x, y, z, r; uint8_t m; } rt_sph_t;
-static rt_sph_t rt_sph[RT_SPH];
-static float rt_mat[RT_MAT][4];
+// The spheres and materials are kept in card memory (rt_kept: the default ones put there when first asked for), and
+// brought into the Z cache's SRAM, idle in the job, by rt_start: there from byte 768 (the inks' colours at 1792)
+typedef struct { rt_sph_t sph[RT_SPH]; float mat[RT_MAT][4]; } rt_things_t;
+#define RT_MEM 0x65F000u                        // card memory: rt_things_t (copro_scene.inc's 64K has it at its end)
+static rt_things_t *rt_kept(void);
+#define rt_run ((rt_things_t *)(void *)((uint8_t *)zc_buf + 768))
+#define rt_sph rt_run->sph
+#define rt_mat rt_run->mat
 static float rt_cam[3], rt_tgt[3], rt_fov, rt_lt[3], rt_soft, rt_amb;
 static int rt_y = -1;                           // the job: the next row (-1: none)
-static int rt_x0, rt_y0, rt_w, rt_h, rt_rays = 1, rt_step = 1;
+static int rt_x0, rt_y0, rt_w, rt_h, rt_rays = 1, rt_step = 1, rt_end;     // (rt_end: the row to stop before)
 static uint64_t rt_t0, rt_us;                   // its start (us), and its time when it finished
 static uint32_t rt_tests, rt_band_tests;        // sphere tests (all; the last band's): the timing model
 static int rt_rows_done;
@@ -24,8 +30,9 @@ static float rt_right[3], rt_up[3], rt_fwd[3], rt_pix, rt_xs = 1.0f;
 // canvas taking the colour nearest each of its dots); RT_PALETTE: each mode's inks (the firmware's
 // colour numbers 0-26) the canvas dots are dithered to
 static uint8_t rt_target;
+static uint8_t rs_on;                           // copro_scene.inc: b0 a scene is there, b1 RT_VIEW has been, b2 RT_PART too (for the next RT_DRAW), b3 the spheres' scene is in card memory
 static uint8_t rt_inks[3][16] = { { 0, 1, 4, 7, 8, 17, 3, 6, 16, 13, 26, 9, 18, 10, 20, 11 }, { 0, 7, 6, 26 }, { 0, 26 } };
-static float rt_ink_rgb[16][3];
+#define rt_ink_rgb ((float (*)[3])(void *)((uint8_t *)zc_buf + 1792))
 static int rt_nink, rt_cmode, rt_cw;             // the canvas: inks, mode, dots across (0: none)
 #define rt_rowrgb ((uint8_t *)zc_buf)               // (both: the V9990 row's colours, for the canvas: the Z cache's SRAM, idle in the job)
 static uint32_t rt_band_cdots;
@@ -51,19 +58,20 @@ static uint8_t rt_pen(float r, float g, float b, int x, int y) {
 }
 
 static void rt_default(void) {
-    memset(rt_sph, 0, sizeof rt_sph);
+    rt_things_t *const k = (rt_things_t *)(void *)mem_ptr_nz(RT_MEM);
+    memset(k, 0, sizeof *k); rs_on |= 8;
     static const float sp[4][5] = { { 5, 15, 8, 5, 0 }, { -6, 12, 4, 3, 0 }, { 1, 10, 2, 2, 1 }, { 0, 9, 5, 1, 2 } };
-    for (int i = 0; i < 4; i++) { rt_sph[i].x = sp[i][0]; rt_sph[i].y = sp[i][1]; rt_sph[i].z = sp[i][2]; rt_sph[i].r = sp[i][3]; rt_sph[i].m = (uint8_t)sp[i][4]; }
+    for (int i = 0; i < 4; i++) { rt_sph_t *const s = &k->sph[i]; s->x = sp[i][0]; s->y = sp[i][1]; s->z = sp[i][2]; s->r = sp[i][3]; s->m = (uint8_t)sp[i][4]; }
     static const float mt[3][4] = { { 0.8f, 0.8f, 0.8f, 0.5f }, { 0.0f, 1.0f, 0.0f, 0.2f }, { 0.0f, 0.8f, 0.8f, 0.3f } };
-    memset(rt_mat, 0, sizeof rt_mat);
-    for (int i = 0; i < 3; i++) for (int k = 0; k < 4; k++) rt_mat[i][k] = mt[i][k];
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) k->mat[i][j] = mt[i][j];
     rt_cam[0] = 0; rt_cam[1] = 0; rt_cam[2] = 5;
     rt_tgt[0] = 1; rt_tgt[1] = 8; rt_tgt[2] = 4;
     rt_fov = 0.45f;
     rt_lt[0] = 9; rt_lt[1] = 6; rt_lt[2] = 16;
     rt_soft = 0.125f; rt_amb = 0.05f;
 }
-static void rt_reset(void) { rt_y = -1; rt_us = 0; rt_rows_done = 0; rt_target = 0; rt_default(); }
+static rt_things_t *rt_kept(void) { if (!(rs_on & 8)) rt_default(); return (rt_things_t *)(void *)mem_ptr_nz(RT_MEM); }
+static void rt_reset(void) { rs_on = 0; rt_y = -1; rt_us = 0; rt_rows_done = 0; rt_target = 0; }
 
 static uint8_t UB_HOT(rt_rnd)(void) {
     ++rngX;
@@ -81,7 +89,7 @@ static inline void rtv_cross(float *o, const float *a, const float *b) { o[0] = 
 #define RT_SKY 255
 #define RT_FLOOR 254
 // the ray o + t d (d of length 1): the nearest of the floor (z = 0, going down) and the spheres
-static int UB_HOT(rt_trace)(const float *o, const float *d, float *dist, float *n) {
+static int UB_3D(rt_trace)(const float *o, const float *d, float *dist, float *n) {
     int hit = RT_SKY;
     float t = -o[2] / d[2];
     if (t > 0.01f) { hit = RT_FLOOR; *dist = t; n[0] = 0; n[1] = 0; n[2] = 1; }
@@ -106,7 +114,7 @@ static int UB_HOT(rt_trace)(const float *o, const float *d, float *dist, float *
 }
 static inline float rt_raise(float p, int k) { while (k--) p = p * p; return p; }
 // one bounce: the colour seen along o, d (o, d moved on for the next bounce) -> its reflectivity
-static float UB_HOT(rt_sample)(float *o, float *d, float *col) {
+static float UB_3D(rt_sample)(float *o, float *d, float *col) {
     float t, n[3];
     const int hit = rt_trace(o, d, &t, n);
     if (hit == RT_SKY) {
@@ -138,6 +146,8 @@ static float UB_HOT(rt_sample)(float *o, float *d, float *col) {
     return m[3];
 }
 
+#include "copro_scene.inc"
+
 static unsigned rt_dither(float r, float g, float b, int x, int y) {
     const float th = (rt_bayer[(y & 3) * 4 + (x & 3)] + 0.5f) / 16.0f;
     int R = (int)(r * 7.0f + th), G = (int)(g * 7.0f + th), B = (int)(b * 3.0f + th);
@@ -152,6 +162,7 @@ static unsigned rt_dither16(float r, float g, float b, int x, int y) {
     return (unsigned)(G << 10 | R << 5 | B);
 }
 static void rt_start(int x, int y, int w, int h, int rays, int step) {
+    { const rt_things_t *const k = rt_kept(); if (!(rs_on & 1)) memcpy(rt_run, k, sizeof *k); }
     rt_cw = 0; rt_xs = 1.0f;
     if (rt_target >= 1 && rt_target <= 3) {     // the canvas alone: its own dots (wide or narrow)
         rt_canvas_setup(rt_target - 1);
@@ -160,9 +171,10 @@ static void rt_start(int x, int y, int w, int h, int rays, int step) {
     } else {
         if (rt_target >= 4 && rt_target <= 6) { rt_canvas_setup(rt_target - 4); x = 0; y = 0; mandel_size(0, &w, &h); }   // (both: all of the V9990's picture)
         if (w <= 0 || h <= 0) { x = vpx0; y = vpy0; w = vpw; h = vph; }
-        if (w > 256) w = 256;
+        if (w > (rs_on & 1 ? 512 : 256)) w = rs_on & 1 ? 512 : 256;
     }
-    rt_x0 = x; rt_y0 = y; rt_w = w; rt_h = h;
+    if ((rs_on & 2) && !(rt_target >= 1 && rt_target <= 3)) rt_xs = 1.0f / RS->aspect;
+    rt_x0 = x; rt_y0 = y; rt_w = w; rt_h = h; rt_end = h;
     rt_rays = rays < 1 ? 1 : rays > 64 ? 64 : rays;
     rt_step = step < 1 ? 1 : step > 8 ? 8 : step;
     float fw[3] = { rt_tgt[0] - rt_cam[0], rt_tgt[1] - rt_cam[1], rt_tgt[2] - rt_cam[2] };
@@ -177,15 +189,19 @@ static void rt_start(int x, int y, int w, int h, int rays, int step) {
     rt_t0 = (uint64_t)hal_now_cycles() / 4u;
     rt_us = 0;
     rt_y = 0;
+    if (rs_on & 1) rs_begin(w, h, !rt_cw || (rt_target >= 1 && rt_target <= 3));
+    if (rs_on & 4) { rngA = (uint8_t)RS->part[2]; rngX = (uint8_t)(RS->part[3] * 7); rs_on &= (uint8_t)~4; }
 }
 // one band of rows (rt_step tall): traced, dithered, written (both pages when double buffered)
 static void rt_band(void) {
+    place_3d();
     rt_band_tests = 0;
     const int y = rt_y, dw2 = rt_w / 2, dh2 = rt_h / 2;
     uint8_t *const run = span_run;
     for (int x = 0; x < rt_w; x += rt_step) {
         float acc[3] = { 0, 0, 0 };
-        for (int p = 0; p < rt_rays; p++) {
+        if (rs_on & 1) rs_dot((float)(x - dw2), (float)(dh2 - y), rt_rays, acc);
+        else for (int p = 0; p < rt_rays; p++) {
             float xp = (float)(x - dw2) * rt_xs, yp = (float)(dh2 - y);
             if (rt_rays > 1) { xp += rt_rf(); yp += rt_rf(); }
             float o[3] = { rt_cam[0], rt_cam[1], rt_cam[2] }, d[3], col[3];
@@ -244,24 +260,27 @@ rt_done:
     rt_tests += rt_band_tests;
     rt_y += rt_step;
     rt_rows_done = rt_y > rt_h ? rt_h : rt_y;
-    if (rt_y >= rt_h) { rt_y = -1; rt_us = (uint64_t)hal_now_cycles() / 4u - rt_t0; }
+    if (rt_y >= rt_end) { rt_y = -1; rt_us = (uint64_t)hal_now_cycles() / 4u - rt_t0; }
 }
 static uint32_t rt_elapsed_us(void) { return (uint32_t)(rt_y >= 0 ? (uint64_t)hal_now_cycles() / 4u - rt_t0 : rt_us); }
 // the card's time for a band (the timing model): measured on the card (the console's "rt")
 #define TM_RT_TEST_US  0.405                    // (the card, 2026-12-07: 0.238 s one ray a dot, 1.815 s eight)
 #define TM_RT_DOT_US   0.238
+#define TM_RS_TEST_US  0.8                      // (a scene's object looked at, its share of the shading in it: the card's time for a few objects; it is up to twice as fast with many)
 #define TM_RT_CDOT_US  0.6                      // (a canvas dot: the nearest ink, cpc_plot; an estimate)
 #define TM_SCOPE_US    125.0                    // (a turn of the scope, 8 lines: 3.1-3.8 ms a picture on the card, 2026-12-24)
 static double rt_band_us(void) {
     const double v = rt_target >= 1 && rt_target <= 3 ? 0 : TM_RT_DOT_US * (double)rt_w / rt_step;
-    const double us = 5.0 + TM_RT_TEST_US * rt_band_tests + v + TM_RT_CDOT_US * rt_band_cdots;
+    const double us = 5.0 + (rs_on & 1 ? TM_RS_TEST_US : TM_RT_TEST_US) * rt_band_tests + v + TM_RT_CDOT_US * rt_band_cdots;
     rt_band_cdots = 0;
     return us;
 }
 
 // the console's "rt": the whole default picture traced here, timed -> us; tests -> *tests
 uint32_t copro_rt_bench(int rays, int step, uint32_t *tests) {
+    place_3d();
     resolve_viewport();
+    rs_on &= (uint8_t)~5;
     rt_default();
     rt_start(0, 0, 256, 212, rays, step);
     while (rt_y >= 0) rt_band();

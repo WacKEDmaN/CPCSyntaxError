@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include "core/fdc.h"
 #include "core/common.h"
 #include "core/cheats.h"
 #include "core/cpr_loader.h"
@@ -220,6 +221,16 @@ public:
     // The rest of the disc's work (AMSDOS's motor wait, the directory) runs at turbo speed:
     // the machine's time stays the real CPC's, only the clock on the wall is faster.
     bool discInstantLoad = false;
+    // The disc drives (fdc.h, DriveKind) and the switches on their cable. Put on the controller at the
+    // start of every frame (applyDrives), so a change here is all that is needed.
+    std::array<int, 2> driveKind{ DRIVE_AUTO, DRIVE_AUTO };
+    std::array<int, 2> driveSide{ -1, -1 };   // -1: the computer chooses, 0 or 1: that side
+    bool driveSwap = false;                   // the A/B switch
+    bool driveReadyOn = false;                // a PC 3.5" drive's READY held on, for both drives
+    void applyDrives();
+    bool driveReadyUsable() const { return driveKind[0] == DRIVE_PC35 || driveKind[1] == DRIVE_PC35; }
+    std::string driveSettings() const;                    // as text: "auto,auto,-1,-1,0,0"
+    void setDriveSettings(const std::string& text);
     bool fullscreen = false;
     // How each screen is shown (crt_filter.h): the CPC's monitor and the GFX9000's have
     // their own scaling, CRT effect and advanced CRT filter. The GFX9000's starts as a copy

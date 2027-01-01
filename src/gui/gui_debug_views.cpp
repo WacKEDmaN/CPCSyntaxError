@@ -968,6 +968,131 @@ static const char* fdcCommandName(int command) {
     }
 }
 
+// The disc controller, and the drives on its cable.
+void GuiShell::discTab() {
+    GX4000* e = host.emu;
+    if (!e->hasFdc || !e->fdc) { ImGui::TextDisabled("This machine has no disc controller."); return; }
+    UPD765A* fd = e->fdc;
+    ImGui::TextDisabled("uPD765A disc controller");
+    auto cell = [](const char* fmt, auto... v) { ImGui::TableNextColumn(); ImGui::PushTextWrapPos(-1.0f); ImGui::Text(fmt, v...); ImGui::PopTextWrapPos(); };
+    auto header = [](std::initializer_list<const char*> names) { for (const char* n : names) ImGui::TableSetupColumn(n); ImGui::TableHeadersRow(); };
+    const ImGuiTableFlags grid = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX;
+    // as high as its rows, and a scroll bar of its own for a narrow window
+    auto size = [](int rows) { return ImVec2(0.0f, (float)(rows + 1) * (ImGui::GetTextLineHeight() + 2.0f * ImGui::GetStyle().CellPadding.y) + ImGui::GetStyle().ScrollbarSize + 4.0f); };
+    static const char* phases[] = { "idle", "command", "execution (read)", "execution (write)", "result", "execution" };
+    if (beginFacts("##fdcf", 150)) {
+        fact("phase", "%s", fd->stalled ? "waits for an index hole that does not come" : fd->phase >= 0 && fd->phase < 6 ? phases[fd->phase] : "?");
+        fact("command", "&%02X  %s", fd->command & 0xff, fdcCommandName(fd->command));
+        std::string ps;
+        for (int p : fd->params) { char t[4]; std::snprintf(t, sizeof(t), "%02X ", p & 0xff); ps += t; }
+        fact("parameters", "%s", ps.empty() ? "-" : ps.c_str());
+        fact("transfer", "%d / %d bytes", fd->transferIndex, (int)fd->transfer.size());
+        fact("C H R N, EOT", "%02X %02X %02X %02X, %02X", fd->regC, fd->regH, fd->regR, fd->regN, fd->regEot);
+        fact("step time (SRT)", "&%X: %.1f ms", fd->srt, (16 - fd->srt) * UPD765A::TICK_US / 1000.0);
+        fact("head load (HLT)", "&%02X: %.0f ms", fd->hlt, (fd->hlt ? fd->hlt * 2 : 256) * UPD765A::TICK_US / 1000.0);
+        fact("head unload (HUT)", "&%X: %.0f ms", fd->hut, fd->hut * 16 * UPD765A::TICK_US / 1000.0);
+        fact("head", "%s", !fd->headLoaded ? "not loaded" : fd->unloadCount ? "loaded, unloads soon" : "loaded");
+        fact("motor", "%s", fd->motor ? "on" : "off");
+        endFacts();
+    }
+    const int msr = fd->status();
+    sectionHeading("MAIN STATUS");
+    ledGrid({ { msr & 0x80, "RQM" }, { msr & 0x40, "DIO" }, { msr & 0x20, "EXM" }, { msr & 0x10, "CB" },
+              { msr & 8, "D3 moves" }, { msr & 4, "D2 moves" }, { msr & 2, "D1 moves" }, { msr & 1, "D0 moves" } }, 130.0f);
+
+    sectionHeading("UNITS");
+    if (ImGui::BeginTable("##fdcunits", 7, grid, size(4))) {
+        header({ "unit", "drive", "movement", "PCN", "target", "Ready seen", "interrupt" });
+        for (int u = 0; u < 4; u++) {
+            const UPD765A::Unit& n = fd->units[(size_t)u];
+            const int target[4] = { fd->regC, fd->regH, fd->regN, fd->regEot };
+            ImGui::TableNextRow();
+            cell("%d", u);
+            cell("%d", fd->driveOf(u) + 1);
+            cell("%s", !n.busy ? "-" : n.pending ? "ended, not sensed" : n.recal ? "recalibrate" : "seek");
+            cell("%d", n.pcn);
+            if (!n.busy) cell("%s", "-");
+            else if (n.recal) cell("%d steps", target[u]);
+            else cell("%d", target[u]);
+            cell("%s", n.readySeen ? "yes" : "no");
+            cell("%s", n.pending ? "pending" : "-");
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextDisabled("US1 is not connected: units 2 and 3 are the drives of 0 and 1. The target of a unit is one of C, H, N, EOT.");
+
+    sectionHeading("DRIVES");
+    if (fd->readyForced()) ImGui::TextColored(kAccent, "The 3.5\" PC drive holds Ready on for both drives.");
+    for (int d = 0; d < 2; d++) {
+        ImGui::PushID(d);
+        const std::shared_ptr<Disk>& disk = fd->drives[(size_t)d];
+        const DriveType& type = fd->type(d);
+        ImGui::TextColored(kAccent, "Drive %d, the computer's %c", d + 1, 'A' + (d ^ (fd->swapDrives ? 1 : 0)));
+        if (beginFacts("##drivef", 150)) {
+            fact("type", "%s", type.label);
+            fact("disc", "%s%s", host.diskName[d].empty() ? disk ? "(no name)" : "(empty)" : host.diskName[d].c_str(), disk && disk->writeProtected ? ", write protected" : "");
+            if (disk) fact("image", "%d tracks, %d side%s%s", disk->tracks, disk->sides, disk->sides == 1 ? "" : "s", disk->modified ? ", modified" : "");
+            fact("head on track", "%d of 0 to %d", fd->tracks[(size_t)d], fd->lastTrack(d));
+            fact("side", "%s", type.heads < 2 ? fd->driveSide[(size_t)d] == 1 ? "B up (one head)" : "A up (one head)"
+                                              : fd->driveSide[(size_t)d] < 0 ? "the computer selects it" : fd->driveSide[(size_t)d] ? "B, by the switch" : "A, by the switch");
+            const bool turns = fd->turning(d);
+            fact("disc turns", "%s", !turns ? "no" : fd->now >= fd->speedAt(d) ? "at full speed" : "not yet at full speed");
+            if (turns) fact("angle", "%.0f degrees from the index", (double)(fd->now % UPD765A::REVOLUTION_US) * 360.0 / UPD765A::REVOLUTION_US);
+            fact("its own Ready", "%s", fd->driveReady(d) ? "on" : "off");
+            fact("last step", "%s", fd->lastStepAt[(size_t)d] < 0 ? "-" : (std::to_string((fd->now - fd->lastStepAt[(size_t)d]) / 1000) + " ms ago").c_str());
+            endFacts();
+        }
+        ledGrid({ { fd->ready(d ^ (fd->swapDrives ? 1 : 0)), "Ready line" }, { fd->driveKind[(size_t)d] != DRIVE_NONE && fd->tracks[(size_t)d] == 0, "Track 0" },
+                  { fd->driveKind[(size_t)d] != DRIVE_NONE && (disk ? disk->writeProtected : type.threeInch), "Write protect" } }, 130.0f);
+        // the track under each head, in the order it passes
+        const int first = fd->sideIndex(d, 0), second = fd->sideIndex(d, 1);
+        for (int side = 0; side < 2; side++) {
+            if (!disk || fd->driveKind[(size_t)d] == DRIVE_NONE || (side != first && side != second)) continue;
+            const std::shared_ptr<Track> track = fd->trackAt(d, side == first ? 0 : 1, fd->tracks[(size_t)d]);
+            char title[96];
+            std::snprintf(title, sizeof title, "Track %d, side %c: %d sectors###trk%d", fd->tracks[(size_t)d], 'A' + side, track ? (int)track->sectors.size() : 0, side);
+            if (!ImGui::TreeNode(title)) continue;
+            if (!track || track->sectors.empty()) ImGui::TextDisabled("Not formatted.");
+            else if (ImGui::BeginTable("##trksectors", 9, grid, size((int)track->sectors.size()))) {
+                header({ "C", "H", "R", "N", "ST1", "ST2", "bytes", "copies", "at ms" });
+                const std::vector<UPD765A::Place> places = UPD765A::layout(*track);
+                const int under = (int)(fd->now % UPD765A::REVOLUTION_US / UPD765A::BYTE_US);
+                for (size_t i = 0; i < track->sectors.size(); i++) {
+                    const Sector& x = track->sectors[i];
+                    ImGui::TableNextRow();
+                    if (fd->turning(d) && under >= places[i].id - 10 && under < places[i].end)
+                        ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, IM_COL32(60, 150, 70, 160));
+                    cell("%02X", x.c); cell("%02X", x.h); cell("%02X", x.r); cell("%02X", x.n); cell("%02X", x.st1); cell("%02X", x.st2);
+                    cell("%d", x.data.empty() ? 0 : (int)x.data[0].size());
+                    cell("%d", (int)x.data.size());
+                    cell("%.1f", places[i].id * UPD765A::BYTE_US / 1000.0);
+                }
+                ImGui::EndTable();
+            }
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+        ImGui::Spacing();
+    }
+
+    sectionHeading("LAST COMMANDS");
+    if (!fd->logCount) ImGui::TextDisabled("None yet.");
+    else if (ImGui::BeginTable("##fdclog", 5, grid, size((int)std::min<unsigned>(fd->logCount, (unsigned)fd->log.size())))) {
+        header({ "ago", "times", "command", "sent", "result" });
+        for (unsigned k = 0; k < std::min<unsigned>(fd->logCount, (unsigned)fd->log.size()); k++) {
+            const UPD765A::LogEntry& x = fd->log[(fd->logCount - 1 - k) % fd->log.size()];
+            auto hex = [](const uint8_t* b, int n) { std::string t; for (int i = 0; i < n; i++) { char h[4]; std::snprintf(h, sizeof h, "%02X ", b[i]); t += h; } return t; };
+            ImGui::TableNextRow();
+            cell("%.3f s", (double)(fd->now - x.at) / 1000000.0);
+            cell("%d", x.times);
+            cell("%s", fdcCommandName(x.command[0]));
+            cell("%s", hex(x.command.data(), x.sent).c_str());
+            cell("%s", x.got ? hex(x.result.data(), x.got).c_str() : "-");
+        }
+        ImGui::EndTable();
+    }
+}
+
 void GuiShell::chipTabsIo() {
     {
         GX4000* e = host.emu;
@@ -1097,38 +1222,7 @@ void GuiShell::chipTabsIo() {
             if (ImGui::BeginTabItem("Disc")) {
                 ImGui::BeginChild("##fdc");
                 ImGui::PushTextWrapPos(0.0f);    // the pane is a child window: its text wraps here
-                ImGui::TextDisabled("uPD765A disc controller");
-                if (e->hasFdc && e->fdc) {
-                    UPD765A* fd = e->fdc;
-                    static const char* phases[] = { "idle", "command", "execution (read)", "execution (write)", "result", "execution" };
-                    if (beginFacts("##fdcf", 150)) {
-                        fact("phase", "%s", fd->phase >= 0 && fd->phase < 6 ? phases[fd->phase] : "?");
-                        fact("command", "&%02X  %s", fd->command & 0xff, fdcCommandName(fd->command));
-                        std::string ps;
-                        for (int p : fd->params) { char t[4]; std::snprintf(t, sizeof(t), "%02X ", p & 0xff); ps += t; }
-                        fact("parameters", "%s", ps.empty() ? "-" : ps.c_str());
-                        fact("transfer", "%d / %d bytes", fd->transferIndex, (int)fd->transfer.size());
-                        fact("motor", "%s", fd->motor ? "on" : "off");
-                        if (!fd->interruptPending()) fact("interrupts", "none");
-                        else fact("interrupts", "A %s, B %s", fd->interrupts[0] >= 0 ? "pending" : "-", fd->interrupts[1] >= 0 ? "pending" : "-");
-                        fact("ready", "A %s, B %s", fd->ready(0) ? "yes" : "no", fd->ready(1) ? "yes" : "no");
-                        fact("active drive", "%c", 'A' + (fd->activeDriveIndex & 1));
-                        endFacts();
-                    }
-                    sectionHeading("DRIVES");
-                    for (int d = 0; d < 2; d++) {
-                        auto disk = fd->drives[d];
-                        ImGui::Text("%c:  track %2d   %s", 'A' + d, fd->tracks[d], host.diskName[d].empty() ? "(empty)" : host.diskName[d].c_str());
-                        if (disk) {
-                            int sect = 0, bytes = 0;
-                            for (auto& col : disk->trackData) { for (auto& t : col) if (t && !t->sectors.empty()) { sect = (int)t->sectors.size(); bytes = 128 << (t->sectors[0].n & 7); break; } if (sect) break; }
-                            ImGui::TextDisabled("    %d tracks, %d side%s, %d sectors of %d bytes%s", disk->tracks, disk->sides, disk->sides == 1 ? "" : "s",
-                                                sect, bytes, disk->modified ? ", modified" : "");
-                        }
-                    }
-                } else {
-                    ImGui::TextDisabled("This machine has no disc controller.");
-                }
+                discTab();
                 ImGui::PopTextWrapPos();
                 ImGui::EndChild();
                 ImGui::EndTabItem();

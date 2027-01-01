@@ -310,7 +310,7 @@ int main(int argc, char** argv) {
         std::string croMode;
         bool croIgnoreHint = false, croWideRom = false;
         std::string dandanatorArg, dandanatorButton;
-        std::string picoGxSd, picoGxFile, picoGxMenu; std::string shot, gifPath, modelId, snaPath, saveSnaPath, dumpRamPath, diskPath, cartPath, tapePath, typeStr, keysStr; int64_t croGroup = -1; int wantCrtc = -1, wantGa = 0, frames = 200, f1at = -1, gifFrames = 100, gifStep = 1; bool f1first = false; int wantRam = -1, seq = 0; bool beam = false, diag = false, gfx9000 = false, opl4 = false, playcity = false; std::string v9990Shot, video9000Shot, m4Folder, ideFolder, mouseScript, mouseInterface, cbuildPath, cbuildCpct, cbuildSdcc, wavPath, speechKind, mp3Card, dacType; int cbuildLoc = -1; bool cbuildForce = false; std::string cbuildZ88dk, sf3Usb, sf3Sd, hd20Image; int sf3RomBank = -2; bool cbuildSccz80 = false; bool cbuildUseZ88dk = false; std::string albireoArg[2], albireoUsbArg[2], albireoSerialArg, albireoSwitchArg; bool sf2 = false, sf3 = false, xmass = false, multiface = false, diskWriteBack = false, discInstant = false; int monitorHHold = std::getenv("CPCSE_MONITOR_HHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_HHOLD")) : 0; int monitorVHold = std::getenv("CPCSE_MONITOR_VHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_VHOLD")) : 0; std::vector<std::string> xroms; std::string serialLine, recordTape, tapeFast, recordPath, recordFormat = "mjpeg", recordSource = "shown", gfx9000Monitor; bool rasterOverlayOn = false; bool z80Cmos = false, gx4000Ram128 = false, plusExpansionClassic = true; std::string monitorSet; TubeKnobs monitorKnobs; std::array<int, 3> monitorIntensity = TubeKnobs().intensity;
+        std::string picoGxSd, picoGxFile, picoGxMenu; std::string shot, gifPath, modelId, snaPath, saveSnaPath, dumpRamPath, diskPath, cartPath, tapePath, typeStr, keysStr; int64_t croGroup = -1; int wantCrtc = -1, wantGa = 0, frames = 200, f1at = -1, gifFrames = 100, gifStep = 1; bool f1first = false; int wantRam = -1, seq = 0; bool beam = false, diag = false, gfx9000 = false, opl4 = false, playcity = false; std::string v9990Shot, video9000Shot, m4Folder, ideFolder, mouseScript, mouseInterface, cbuildPath, cbuildCpct, cbuildSdcc, wavPath, speechKind, mp3Card, dacType; int cbuildLoc = -1; bool cbuildForce = false; std::string cbuildZ88dk, sf3Usb, sf3Sd, hd20Image; int sf3RomBank = -2; bool cbuildSccz80 = false; bool cbuildUseZ88dk = false; std::string albireoArg[2], albireoUsbArg[2], albireoSerialArg, albireoSwitchArg; bool sf2 = false, sf3 = false, xmass = false, multiface = false, diskWriteBack = false, discInstant = false; int monitorHHold = std::getenv("CPCSE_MONITOR_HHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_HHOLD")) : 0; int monitorVHold = std::getenv("CPCSE_MONITOR_VHOLD") ? std::atoi(std::getenv("CPCSE_MONITOR_VHOLD")) : 0; std::vector<std::string> xroms; std::string serialLine, recordTape, tapeFast, recordPath, recordFormat = "mjpeg", recordSource = "shown", gfx9000Monitor; bool rasterOverlayOn = false, colourSpread = true; std::string diskPathB, drivesArg[2], driveSideArg[2]; bool driveSwap = false, driveReadyOn = false; bool z80Cmos = false, gx4000Ram128 = false, plusExpansionClassic = true; std::string monitorSet; TubeKnobs monitorKnobs; std::array<int, 3> monitorIntensity = TubeKnobs().intensity;
         std::string hdmiShot, cpcCopyShot, cpcCopyDump;   // the Ultraboost card's HDMI picture, its CPC screen, its copy of the CPC's 64K
         bool ultraboostOn = false; std::string ultraboostRomDir;
         bool m4LimitFlash256 = false;
@@ -325,6 +325,11 @@ int main(int argc, char** argv) {
             else if (a == "--savesna" && i + 1 < argc) saveSnaPath = argv[++i];   // dump RAM at the end
             else if (a == "--dumpram" && i + 1 < argc) dumpRamPath = argv[++i];  // raw RAM, no header
             else if (a == "--disk" && i + 1 < argc) diskPath = argv[++i];
+            else if (a == "--disk-b" && i + 1 < argc) diskPathB = argv[++i];
+            else if ((a == "--drive-a" || a == "--drive-b") && i + 1 < argc) drivesArg[a.back() - 'a'] = argv[++i];        // fdc.cpp, DRIVE_TYPES
+            else if ((a == "--drive-side-a" || a == "--drive-side-b") && i + 1 < argc) driveSideArg[a.back() - 'a'] = argv[++i];
+            else if (a == "--drive-swap") driveSwap = true;
+            else if (a == "--drive-ready") driveReadyOn = true;                  // a PC 3.5" drive holds READY on
             else if (a == "--cart" && i + 1 < argc) cartPath = argv[++i];
             else if (a == "--picogx" && i + 1 < argc) picoGxSd = argv[++i];          // the PicoGX's SD card folder
             else if (a == "--picogx-launch" && i + 1 < argc) picoGxFile = argv[++i]; // ...and the file it launches
@@ -371,6 +376,7 @@ int main(int argc, char** argv) {
             else if (a == "--seq" && i + 1 < argc) seq = std::atoi(argv[++i]);   // save this many CONSECUTIVE frames (motion) from --frames
             else if (a == "--diag") diag = true;
             else if (a == "--beam") beam = true;
+            else if (a == "--no-colour-spread") colourSpread = false;   // each pixel its ink's colour only
             else if (a == "--hhold" && i + 1 < argc) monitorHHold = std::atoi(argv[++i]);   // H. Hold, Pixel-M2 per line
             else if (a == "--vhold" && i + 1 < argc) monitorVHold = std::atoi(argv[++i]);   // V. Hold, lines
             else if (a == "--monitor-set" && i + 1 < argc) monitorSet = argv[++i];   // a monitor_model.h id: ctm644, gt65, mm12...
@@ -453,6 +459,21 @@ int main(int argc, char** argv) {
             if (!dandanatorArg.empty()) { host.dandanatorRom = dandanatorArg; host.dandanatorEnabled = true; }
             host.diskWriteBack = diskWriteBack;
             if (discInstant) host.discInstantLoad = true;
+            for (int d = 0; d < 2; d++) {
+                if (!drivesArg[d].empty()) {
+                    const int kind = driveKindFromId(drivesArg[d]);
+                    if (kind < 0) {
+                        std::printf("[drive] no drive '%s'; there are:", drivesArg[d].c_str());
+                        for (const DriveType& t : DRIVE_TYPES) std::printf(" %s", t.id);
+                        std::printf("\n");
+                        return 2;
+                    }
+                    host.driveKind[(size_t)d] = kind;
+                }
+                if (!driveSideArg[d].empty()) host.driveSide[(size_t)d] = driveSideArg[d] == "0" ? 0 : driveSideArg[d] == "1" ? 1 : -1;
+            }
+            host.driveSwap = driveSwap;
+            host.driveReadyOn = driveReadyOn;
             if (tapeFast == "off") host.tapeFastLoad = false;
             else if (tapeFast == "instant") host.tapeInstantLoad = true;
             else if (!tapeFast.empty())
@@ -514,6 +535,7 @@ int main(int argc, char** argv) {
             }
             if (wantCrtc >= 0 && host.emu && host.emu->crtc) host.emu->crtc->setType(wantCrtc);
             host.setBeamRenderer(beam);
+            host.cpcLook.colourSpread = colourSpread;
             if (rasterOverlayOn) host.setRasterOverlay(true);
             if (gfx9000) host.setV9990(true);
             if (opl4) host.setOpl4(true);
@@ -563,6 +585,7 @@ int main(int argc, char** argv) {
             if (!snaPath.empty() && snapshotAfterCart && !host.loadSnapshot(snaPath)) {
                 std::printf("[sna] %s\n", host.status.c_str()); return 2;
             }
+            if (!diskPathB.empty()) host.loadDiskFile(diskPathB, 1);
             if (!diskPath.empty()) { host.loadDiskFile(diskPath, 0); run(150); }  // let BASIC settle
             if (!cbuildPath.empty()) {
                 // A C program built (c_build.h) and started as from BASIC (EmuHost::startProgram);
@@ -690,7 +713,13 @@ int main(int argc, char** argv) {
                         }
                         break;
                     }
+                    case 'J': if (kb) kb->setJoystickEnabled(tok.size() > 1 && tok[1] == '1'); break;   // J0: the arrow keys are the CPC's cursor keys; J1: joystick 1 (as Input settings)
                     case 'c': click(); break;
+                    case 'R': host.mouseButton(1, true); run(3); host.mouseButton(1, false); run(3); break;   // R: the right button
+                    case 'D': host.mouseButton(0, true); run(4); break;      // D, U: the button down, up (a drag between them)
+                    case 'U': host.mouseButton(0, false); run(4); break;
+                    case 'P': host.mouseButton(1, true); run(4); break;      // P, Q: the right button down, up
+                    case 'Q': host.mouseButton(1, false); run(4); break;
                     case 'd': host.mouseButton(0, true); run(1); host.mouseButton(0, false); run(2); host.mouseButton(0, true); run(1); host.mouseButton(0, false); run(3); break;
                     case 't': typeText(tok.substr(1)); break;   // t<text>: typed (then kEnter)
                     case 'k': if (kb) {            // k<key>[+<key>...]: tap a key, or held together (kControl+kShift+kEscape)
@@ -703,6 +732,13 @@ int main(int argc, char** argv) {
                         for (auto& x : ks) kb->setKey(x, false);
                         run(4);
                     } break;
+                    case 'i': if (tok.size() > 2) {    // iA<file>, iB<file>: another disc in that drive
+                        const bool ok = host.loadDiskFile(tok.substr(2), tok[1] == 'B' ? 1 : 0);
+                        std::printf("[mouse] disc %s (%s)\n", tok.c_str() + 1, ok ? "ok" : host.status.c_str());
+                    } break;
+                    case 'K': if (kb) { kb->setKey(tok.substr(1), true); run(1); } break;    // K<key>, L<key>: a key down, up (pictures between them)
+                    case 'L': if (kb) { kb->setKey(tok.substr(1), false); run(1); } break;
+                    case 'X': if (host.emu && host.emu->memory) if (std::FILE* f = std::fopen(tok.c_str() + 1, "wb")) { std::fwrite(host.emu->memory->ram.data(), 1, host.emu->memory->ram.size(), f); std::fclose(f); } break;   // X<file>: all the RAM
                     case 'n': host.multifaceStop(); run(2); break;   // n: the Multiface II's STOP
                     case 'r': if (host.emu) { host.emu->reset(); run(2); } break;   // r: the machine's reset (as the window's)
                     case 's': host.render(); host.saveScreenshotBmp(tok.substr(1)); std::printf("[mouse] shot %s\n", tok.c_str() + 1); break;
@@ -1211,6 +1247,7 @@ int main(int argc, char** argv) {
     host.tapeTurbo      = std::clamp(geti("tapeturbo", 1), 1, (int)EmuHost::TAPE_TURBO_UNLIMITED);
     host.discTurbo      = std::clamp(geti("discturbo", 1), 1, (int)EmuHost::TAPE_TURBO_UNLIMITED);
     host.discInstantLoad = geti("discinstant", 0) != 0;
+    host.setDriveSettings(gets("drives", ""));
     host.cartReloadOnReset = geti("cartreloadonreset", 0) != 0;
     host.beamRenderer   = geti("beam", 0) != 0;
     {
@@ -1496,6 +1533,7 @@ int main(int argc, char** argv) {
             f << "tapeturbo=" << host.tapeTurbo << "\n";
             f << "discturbo=" << host.discTurbo << "\n";
             f << "discinstant=" << (host.discInstantLoad ? 1 : 0) << "\n";
+            f << "drives=" << host.driveSettings() << "\n";
             f << "cartreloadonreset=" << (host.cartReloadOnReset ? 1 : 0) << "\n";
             f << "beam=" << (host.beamRenderer ? 1 : 0) << "\n";
             f << "recordformat=" << host.recordFormat << "\n";

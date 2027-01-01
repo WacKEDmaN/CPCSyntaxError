@@ -98,6 +98,7 @@ bool ScreenLook::load(const std::map<std::string, std::string>& ini, const std::
     flag("integerscale", integerScale);
     flag("aspect", maintainAspect);
     flag("framemix", frameMix);
+    flag("colourspread", colourSpread);
     flag("crt", crtEffect);
     level("crtscanline", crtScanline);
     level("crtbloom", crtBloom);
@@ -115,6 +116,7 @@ void ScreenLook::save(std::ostream& out, const std::string& prefix) const {
     out << prefix << "integerscale=" << (integerScale ? 1 : 0) << "\n"
         << prefix << "aspect=" << (maintainAspect ? 1 : 0) << "\n"
         << prefix << "framemix=" << (frameMix ? 1 : 0) << "\n"
+        << prefix << "colourspread=" << (colourSpread ? 1 : 0) << "\n"
         << prefix << "crt=" << (crtEffect ? 1 : 0) << "\n"
         << prefix << "crtscanline=" << crtScanline << "\n"
         << prefix << "crtbloom=" << crtBloom << "\n"
